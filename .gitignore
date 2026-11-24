@@ -24,3 +24,7 @@ mail-outbox/
 # secrets
 .env.*
 !.env.example
+
+# Blue/green deploy state and the migration login, on the server (deploy/ec2).
+/.deploy/
+.env.migrate
