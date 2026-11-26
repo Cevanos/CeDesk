@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { TicketRow } from "@/components/tickets/list/ticket-row";
+import { TicketRow, waitingText } from "@/components/tickets/list/ticket-row";
 import { makeSummary } from "@/test/fixtures";
 
 describe("TicketRow", () => {
@@ -64,5 +64,40 @@ describe("TicketRow", () => {
   it("shows no waiting chip once the chat is accepted", () => {
     render(<TicketRow t={makeSummary({ accepted: true })} showStatus={false} />);
     expect(screen.queryByText("Waiting to accept")).not.toBeInTheDocument();
+  });
+
+  it("shows how long the customer has waited on us", () => {
+    const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+    render(<TicketRow t={makeSummary({ waiting_since: since })} showStatus={false} />);
+    expect(screen.getByText("Waiting 3h")).toBeInTheDocument();
+  });
+
+  it("shows no customer-waiting chip when we wrote last or it is resolved", () => {
+    const since = new Date(Date.now() - 3 * 3600_000).toISOString();
+    const { rerender } = render(
+      <TicketRow t={makeSummary({ waiting_since: null })} showStatus={false} />,
+    );
+    expect(screen.queryByText(/^Waiting \d/)).not.toBeInTheDocument();
+    rerender(
+      <TicketRow
+        t={makeSummary({ waiting_since: since, status: "resolved" })}
+        showStatus={false}
+      />,
+    );
+    expect(screen.queryByText("Waiting 3h")).not.toBeInTheDocument();
+  });
+});
+
+describe("waitingText", () => {
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+  it("reads short", () => {
+    expect(waitingText(ago(10_000))).toBe("Just replied");
+    expect(waitingText(ago(25 * 60_000))).toBe("Waiting 25m");
+    expect(waitingText(ago(2 * 86_400_000))).toBe("Waiting 2d");
+  });
+
+  it("gives a date when it is long ago", () => {
+    expect(waitingText(ago(60 * 86_400_000))).toMatch(/^Waiting since /);
   });
 });

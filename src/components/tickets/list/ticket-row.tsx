@@ -5,6 +5,7 @@ import {
   Mail,
   MessageCircle,
   MessageSquare,
+  Reply,
   Tag,
   UserRound,
   UsersRound,
@@ -22,7 +23,15 @@ import { SlaPill } from "@/components/tickets/sla";
 import { Badge } from "@/components/ui/primitives";
 import type { Priority, TicketSummary } from "@/lib/api/types";
 import { formatSnoozeTime } from "@/lib/snooze";
-import { cn, initials, timeAgo } from "@/lib/utils";
+import { cn, formatDateTime, initials, timeAgo } from "@/lib/utils";
+
+/** The "customer waiting" chip's text: "Waiting 3h", "Just replied", or a date when long ago. */
+export function waitingText(since: string): string {
+  const ago = timeAgo(since);
+  if (ago === "just now") return "Just replied";
+  if (ago.endsWith(" ago")) return `Waiting ${ago.slice(0, -" ago".length)}`;
+  return `Waiting since ${ago}`;
+}
 
 /** Left edge colour that makes priority scannable down a long list. */
 const PRIORITY_BAR: Record<Priority, string> = {
@@ -121,6 +130,15 @@ export function TicketRow({
               {t.contact?.vip && <VipBadge />}
               {t.source && <AiBadge source={t.source} />}
               {t.accepted === false && <Badge tone="warning">Waiting to accept</Badge>}
+              {t.waiting_since && t.status !== "resolved" && (
+                <Badge
+                  tone="danger"
+                  title={`The customer wrote last, ${formatDateTime(t.waiting_since)}`}
+                >
+                  <Reply className="mr-1 size-3" aria-hidden />
+                  {waitingText(t.waiting_since)}
+                </Badge>
+              )}
               {t.parent_id && (
                 <Badge tone="info" title={`Child of ${t.parent_id}`}>
                   Child ticket
