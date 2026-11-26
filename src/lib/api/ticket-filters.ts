@@ -8,9 +8,14 @@ export interface TicketFilters {
   q?: string;
   /** "" = all tickets, "any" = imported from anywhere, or one import source. */
   imported?: string;
-  sort?: "priority" | "newest" | "oldest" | "updated" | "sla";
+  sort?: "priority" | "newest" | "oldest" | "updated" | "sla" | "waiting";
   /** "true" = only snoozed tickets, "false" = hide them, "" = all. */
   snoozed?: "true" | "false" | "";
+  /**
+   * "true" = only unresolved tickets whose customer wrote last (the Awaiting-reply tab, any
+   * status: `status` is not sent), "false" = leave them out, "" = all.
+   */
+  waiting?: "true" | "false" | "";
 }
 
 const STATUS_VALUES: readonly TicketStatus[] = ["open", "pending", "resolved"];
@@ -27,7 +32,7 @@ export const IMPORT_SOURCES = [
   ["csv", "CSV file"],
 ] as const;
 const IMPORTED_VALUES = ["", "any", ...IMPORT_SOURCES.map(([v]) => v)] as const;
-const SORT_VALUES = ["priority", "newest", "oldest", "updated", "sla"] as const;
+const SORT_VALUES = ["priority", "newest", "oldest", "updated", "sla", "waiting"] as const;
 
 function oneOf<T extends string>(allowed: readonly T[], value: string | null, fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
@@ -47,7 +52,16 @@ export function filtersFromParams(sp: Pick<URLSearchParams, "get">): TicketFilte
     imported: oneOf<string>(IMPORTED_VALUES, sp.get("imported"), ""),
     sort: oneOf(SORT_VALUES, sp.get("sort"), "priority"),
     snoozed: oneOf<"true" | "false" | "">(["true", "false", ""], sp.get("snoozed"), ""),
+    waiting: oneOf<"true" | "false" | "">(["true", "false", ""], sp.get("waiting"), ""),
   };
+}
+
+/** The `GET /tickets` query for these filters: in the Waiting tab, every status. */
+export function listQuery(f: TicketFilters): Partial<TicketFilters> {
+  if (f.waiting !== "true") return f;
+  const rest: Partial<TicketFilters> = { ...f };
+  delete rest.status;
+  return rest;
 }
 
 /** The `GET /tickets` params a saved view may hold. */
@@ -60,11 +74,36 @@ export const VIEW_FILTER_KEYS = [
   "sort",
   "imported",
   "snoozed",
+  "waiting",
 ] as const;
+
+/** Saved-view keys the API takes as true/false, not text. */
+const BOOLEAN_VIEW_KEYS: readonly string[] = ["snoozed", "waiting"];
+
+/** Saved-view `filters` as the API wants them: "true"/"false" sent as booleans. */
+export function viewFiltersToApi(
+  filters: Record<string, string>,
+): Record<string, string | boolean> {
+  return Object.fromEntries(
+    Object.entries(filters).map(([k, v]) =>
+      BOOLEAN_VIEW_KEYS.includes(k) && (v === "true" || v === "false") ? [k, v === "true"] : [k, v],
+    ),
+  );
+}
+
+/** Saved-view `filters` from the API as text, the way the list's URL holds them. */
+export function viewFiltersFromApi(filters: Record<string, unknown>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(filters ?? {})) {
+    if (v !== null && v !== undefined) out[k] = String(v);
+  }
+  return out;
+}
 
 /** Current filters as saved-view `filters`: only set values, without the defaults the server drops. */
 export function filtersToView(f: TicketFilters): Record<string, string> {
-  const out: Record<string, string> = { status: f.status };
+  // The Waiting tab spans every status, so its view has none.
+  const out: Record<string, string> = f.waiting === "true" ? {} : { status: f.status };
   if (f.scope && f.scope !== "everyone") out.scope = f.scope;
   if (f.priority) out.priority = f.priority;
   if (f.team) out.team = f.team;
@@ -72,6 +111,7 @@ export function filtersToView(f: TicketFilters): Record<string, string> {
   if (f.imported) out.imported = f.imported;
   if (f.sort && f.sort !== "priority") out.sort = f.sort;
   if (f.snoozed) out.snoozed = f.snoozed;
+  if (f.waiting) out.waiting = f.waiting;
   return out;
 }
 

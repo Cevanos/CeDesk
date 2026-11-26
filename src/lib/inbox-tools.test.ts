@@ -77,6 +77,7 @@ describe("saved view filters", () => {
       sort: null,
       imported: null,
       snoozed: null,
+      waiting: null,
     });
   });
 

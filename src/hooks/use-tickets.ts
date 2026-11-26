@@ -23,7 +23,7 @@ import {
 import type { ResolutionInput } from "@/lib/api/differentiator-types";
 import { queryKeys } from "@/lib/api/query-keys";
 import { ticketSummarySchema, validateList } from "@/lib/api/schemas";
-import type { TicketFilters } from "@/lib/api/ticket-filters";
+import { listQuery, type TicketFilters } from "@/lib/api/ticket-filters";
 import type {
   Attachment,
   ContactTickets,
@@ -46,7 +46,7 @@ export function useTickets(filters: TicketFilters) {
     queryFn: async ({ pageParam, signal }): Promise<TicketList> => {
       const raw = await api.get<Record<string, unknown>>(
         "tickets",
-        { ...filters, limit: 30, cursor: pageParam } satisfies Query,
+        { ...listQuery(filters), limit: 30, cursor: pageParam } satisfies Query,
         signal,
       );
       return {
