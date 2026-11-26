@@ -1,13 +1,16 @@
-import { AlarmClock, CircleCheck, CircleDot, Clock } from "lucide-react";
+import { AlarmClock, CircleCheck, CircleDot, Clock, Reply } from "lucide-react";
 
 import { STATUSES, STATUS_LABEL } from "@/components/tickets/badges";
 import { Skeleton } from "@/components/ui/primitives";
 import type { TicketList, TicketStatus } from "@/lib/api/types";
 import { cn } from "@/lib/utils";
 
-/** The four tabs: the three statuses, and snoozed tickets (a filter, not a status). */
-export type ListTab = TicketStatus | "snoozed";
-const TABS: ListTab[] = [...STATUSES, "snoozed"];
+/**
+ * The five tabs: the three statuses, plus two filters that aren't statuses: tickets whose
+ * customer wrote last ("waiting", any status but Resolved) and snoozed tickets.
+ */
+export type ListTab = TicketStatus | "waiting" | "snoozed";
+const TABS: ListTab[] = ["open", "waiting", ...STATUSES.filter((s) => s !== "open"), "snoozed"];
 
 const STATUS_META: Record<
   ListTab,
@@ -18,6 +21,12 @@ const STATUS_META: Record<
     accent: "text-primary-ink bg-primary-soft",
     hint: "Needs attention",
     label: STATUS_LABEL.open,
+  },
+  waiting: {
+    icon: Reply,
+    accent: "text-danger bg-danger-soft",
+    hint: "Customer wrote last",
+    label: "Awaiting reply",
   },
   pending: {
     icon: Clock,
@@ -54,7 +63,7 @@ export function StatusTabs({
     <div
       role="tablist"
       aria-label="Ticket status"
-      className="mt-5 grid grid-cols-2 gap-2 min-[480px]:grid-cols-4 sm:gap-3"
+      className="mt-5 grid grid-cols-2 gap-2 min-[480px]:grid-cols-3 sm:gap-3 md:grid-cols-5"
     >
       {TABS.map((s) => {
         const meta = STATUS_META[s];
