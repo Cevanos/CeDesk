@@ -103,12 +103,16 @@ export function TicketDetail({ id }: { id: string }) {
         <span className="font-mono font-medium text-foreground-2">{ticket.label}</span>
       </nav>
 
-      <header className="relative overflow-hidden rounded-2xl border border-border bg-surface shadow-card">
-        <div aria-hidden className="absolute inset-x-0 top-0 h-1 bg-ai-gradient" />
+      {/* No overflow-hidden here: it would clip the action dropdowns (Macros, Snooze, More).
+          The decorations get their own clipped layer instead. */}
+      <header className="relative z-10 rounded-2xl border border-border bg-surface shadow-card">
         <div
           aria-hidden
-          className="pointer-events-none absolute -top-24 -right-16 size-56 rounded-full bg-ai-gradient opacity-[0.07] blur-3xl"
-        />
+          className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]"
+        >
+          <div className="absolute inset-x-0 top-0 h-1 bg-ai-gradient" />
+          <div className="absolute -top-24 -right-16 size-56 rounded-full bg-ai-gradient opacity-[0.07] blur-3xl" />
+        </div>
         <div className="relative flex flex-wrap items-start gap-4 p-4 sm:p-6">
           <div className="min-w-0 flex-1 basis-72">
             <div className="flex flex-wrap items-center gap-2">
