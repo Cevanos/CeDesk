@@ -1,6 +1,7 @@
 "use client";
 
-import { Unlink } from "lucide-react";
+import { Undo2, Unlink } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
 import {
@@ -14,6 +15,7 @@ import {
 } from "@/components/tickets/extras-shared";
 import { useConfirm } from "@/components/ui/confirm";
 import { Button, Input, Select } from "@/components/ui/primitives";
+import { useUnmerge } from "@/hooks/use-ticket-differentiators";
 import {
   useCreateChild,
   useLinkTicket,
@@ -23,6 +25,7 @@ import {
   type TicketRef,
 } from "@/hooks/use-ticket-extras";
 import { useTeams } from "@/hooks/use-workspace";
+import { ApiError } from "@/lib/api/client";
 import { bind, bindSelect, fieldError, useFormik, yup } from "@/lib/forms";
 
 /** Accepts a ticket id or a pasted ticket page URL. */
@@ -32,14 +35,62 @@ function parseTicketId(raw: string) {
   return m?.[1] ? decodeURIComponent(m[1]) : v;
 }
 
+/** Undo a merge (the source ticket comes back). 409 says why it can't, in a sentence. */
+export function UndoMergeButton({
+  sourceId,
+  onDone,
+  size = "sm",
+}: {
+  sourceId: string;
+  onDone?: () => void;
+  size?: "sm" | "md";
+}) {
+  const unmerge = useUnmerge();
+  const router = useRouter();
+  const { ask, dialog } = useConfirm();
+  return (
+    <>
+      {dialog}
+      <Button
+        size={size}
+        variant="outline"
+        loading={unmerge.isPending}
+        onClick={() =>
+          ask({
+            title: "Undo this merge?",
+            message:
+              "The copied messages leave the other ticket, tasks and approvals move back, and this ticket reopens.",
+            confirmLabel: "Undo merge",
+            tone: "warning",
+            run: () =>
+              unmerge.mutate(sourceId, {
+                onSuccess: () => {
+                  toast.success("Merge undone");
+                  onDone?.();
+                  router.push(`/tickets/${encodeURIComponent(sourceId)}`);
+                },
+                onError: (e) =>
+                  toast.error(e instanceof ApiError ? e.userMessage : "Couldn't undo the merge"),
+              }),
+          })
+        }
+      >
+        <Undo2 className="size-3.5" /> Undo merge
+      </Button>
+    </>
+  );
+}
+
 function Group({
   title,
   items,
   onUnlink,
+  undoMerge,
 }: {
   title: string;
   items: TicketRef[];
   onUnlink?: (id: string) => void;
+  undoMerge?: boolean;
 }) {
   if (!items.length) return null;
   return (
@@ -51,6 +102,7 @@ function Group({
             <div className="min-w-0 flex-1">
               <TicketLink t={t} />
             </div>
+            {undoMerge && <UndoMergeButton sourceId={t.id} />}
             {onUnlink && (
               <button
                 aria-label={`Remove link to ${t.label ?? t.id}`}
@@ -185,88 +237,91 @@ export function RelatedCard({ ticketId, canEdit }: ExtraProps) {
   const empty = r && !r.parent && !r.children.length && !r.links.length && !r.merges.length;
 
   return (
-    <ExtraCard title="Related">
-      {dialog}
-      <QueryState q={q} />
-      {r && (
-        <>
-          {empty && <Muted className="mb-2">No related tickets.</Muted>}
-          <Group title="Parent" items={r.parent ? [r.parent] : []} />
-          <Group title="Child tickets" items={r.children} />
-          <Group
-            title="Linked"
-            items={r.links}
-            onUnlink={
-              canEdit
-                ? (id) =>
-                    ask({
-                      title: "Remove this link?",
-                      message: "The two tickets are no longer linked.",
-                      detail: id,
-                      confirmLabel: "Remove link",
-                      run: () => unlink.mutate(id, { onError: toastError }),
-                    })
-                : undefined
-            }
-          />
-          <Group title="Merged in" items={r.merges} />
-          <div className="mt-2 flex flex-wrap gap-2">
-            <AddToggle label="Link" disabled={!canEdit}>
-              {(close) => (
-                <IdForm
-                  placeholder="Ticket ID to link"
-                  pending={link.isPending}
-                  close={close}
-                  submit={(id) =>
-                    link.mutate(
-                      { other_id: id },
-                      {
-                        onSuccess: () => {
-                          toast.success("Tickets linked");
-                          close();
-                        },
-                        onError: toastError,
-                      },
-                    )
-                  }
-                />
-              )}
-            </AddToggle>
-            <AddToggle label="Merge into…" disabled={!canEdit}>
-              {(close) => (
-                <IdForm
-                  placeholder="Open ticket ID to merge into"
-                  pending={merge.isPending}
-                  close={close}
-                  submit={(id) =>
-                    ask({
-                      title: "Merge this ticket?",
-                      message: "It is merged into the other ticket and can't be split apart again.",
-                      detail: `Into ${id}`,
-                      confirmLabel: "Merge",
-                      tone: "warning",
-                      run: () =>
-                        merge.mutate(
-                          { into_id: id },
-                          {
-                            onSuccess: () => {
-                              toast.success("Ticket merged");
-                              close();
-                            },
-                            onError: toastError,
+    <div id="card-related">
+      <ExtraCard title="Related">
+        {dialog}
+        <QueryState q={q} />
+        {r && (
+          <>
+            {empty && <Muted className="mb-2">No related tickets.</Muted>}
+            <Group title="Parent" items={r.parent ? [r.parent] : []} />
+            <Group title="Child tickets" items={r.children} />
+            <Group
+              title="Linked"
+              items={r.links}
+              onUnlink={
+                canEdit
+                  ? (id) =>
+                      ask({
+                        title: "Remove this link?",
+                        message: "The two tickets are no longer linked.",
+                        detail: id,
+                        confirmLabel: "Remove link",
+                        run: () => unlink.mutate(id, { onError: toastError }),
+                      })
+                  : undefined
+              }
+            />
+            <Group title="Merged in" items={r.merges} undoMerge={canEdit} />
+            <div className="mt-2 flex flex-wrap gap-2">
+              <AddToggle label="Link" disabled={!canEdit}>
+                {(close) => (
+                  <IdForm
+                    placeholder="Ticket ID to link"
+                    pending={link.isPending}
+                    close={close}
+                    submit={(id) =>
+                      link.mutate(
+                        { other_id: id },
+                        {
+                          onSuccess: () => {
+                            toast.success("Tickets linked");
+                            close();
                           },
-                        ),
-                    })
-                  }
-                />
-              )}
-            </AddToggle>
-            <AddToggle label="Child ticket" disabled={!canEdit}>
-              {(close) => <ChildForm ticketId={ticketId} close={close} />}
-            </AddToggle>
-          </div>
-        </>
-      )}
-    </ExtraCard>
+                          onError: toastError,
+                        },
+                      )
+                    }
+                  />
+                )}
+              </AddToggle>
+              <AddToggle label="Merge into…" disabled={!canEdit}>
+                {(close) => (
+                  <IdForm
+                    placeholder="Open ticket ID to merge into"
+                    pending={merge.isPending}
+                    close={close}
+                    submit={(id) =>
+                      ask({
+                        title: "Merge this ticket?",
+                        message:
+                          "It is merged into the other ticket. You can undo this for 30 days.",
+                        detail: `Into ${id}`,
+                        confirmLabel: "Merge",
+                        tone: "warning",
+                        run: () =>
+                          merge.mutate(
+                            { into_id: id },
+                            {
+                              onSuccess: () => {
+                                toast.success("Ticket merged");
+                                close();
+                              },
+                              onError: toastError,
+                            },
+                          ),
+                      })
+                    }
+                  />
+                )}
+              </AddToggle>
+              <AddToggle label="Child ticket" disabled={!canEdit}>
+                {(close) => <ChildForm ticketId={ticketId} close={close} />}
+              </AddToggle>
+            </div>
+          </>
+        )}
+      </ExtraCard>
+    </div>
   );
 }

@@ -77,40 +77,48 @@ function AskForm({ ticketId, close }: { ticketId: string; close: () => void }) {
 export function ApprovalsCard({ ticketId, canEdit }: ExtraProps) {
   const q = useApprovals(ticketId);
   return (
-    <ExtraCard title="Approvals">
-      <QueryState q={q} />
-      {q.data &&
-        (q.data.length ? (
-          <ul className="mb-3 space-y-2">
-            {q.data.map((a) => {
-              const status = (a.status ?? "pending").toLowerCase();
-              return (
-                <li key={a.id} className="text-sm">
-                  <div className="flex items-start gap-2">
-                    <span className="min-w-0 flex-1 wrap-break-word">{a.title ?? "Approval"}</span>
-                    <Badge tone={TONE[status as keyof typeof TONE] ?? "neutral"}>{status}</Badge>
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    {a.approver_name ? `Asked ${a.approver_name}` : "Awaiting approver"}
-                    {a.created_at && ` · ${formatDateTime(a.created_at)}`}
-                  </div>
-                  {a.decision_note && (
-                    <div className="text-xs text-muted-foreground">“{a.decision_note}”</div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          <Muted className="mb-3">No approval requests.</Muted>
-        ))}
-      {q.data && (
-        <div className="flex">
-          <AddToggle label="Ask for approval" disabled={!canEdit}>
-            {(close) => <AskForm ticketId={ticketId} close={close} />}
-          </AddToggle>
-        </div>
-      )}
-    </ExtraCard>
+    <div id="card-approvals">
+      <ExtraCard title="Approvals">
+        <QueryState q={q} />
+        {q.data &&
+          (q.data.length ? (
+            <ul className="mb-3 space-y-2">
+              {q.data.map((a) => {
+                const status = (a.status ?? "pending").toLowerCase();
+                return (
+                  <li key={a.id} className="text-sm">
+                    <div className="flex items-start gap-2">
+                      <span className="min-w-0 flex-1 wrap-break-word">
+                        {a.title ?? "Approval"}
+                      </span>
+                      <Badge tone={TONE[status as keyof typeof TONE] ?? "neutral"}>{status}</Badge>
+                    </div>
+                    <div className="text-xs text-muted-foreground">
+                      {a.asked_by_ai || a.key_name
+                        ? `Asked by AI agent${a.key_name ? ` (${a.key_name})` : ""}`
+                        : a.approver_name
+                          ? `Asked ${a.approver_name}`
+                          : "Awaiting approver"}
+                      {a.created_at && ` · ${formatDateTime(a.created_at)}`}
+                    </div>
+                    {a.decision_note && (
+                      <div className="text-xs text-muted-foreground">“{a.decision_note}”</div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <Muted className="mb-3">No approval requests.</Muted>
+          ))}
+        {q.data && (
+          <div className="flex">
+            <AddToggle label="Ask for approval" disabled={!canEdit}>
+              {(close) => <AskForm ticketId={ticketId} close={close} />}
+            </AddToggle>
+          </div>
+        )}
+      </ExtraCard>
+    </div>
   );
 }

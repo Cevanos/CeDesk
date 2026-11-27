@@ -17,7 +17,7 @@ import {
 } from "@/components/ui/primitives";
 import { SecretDialog } from "@/components/workspace/api-keys-secret-dialog";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
-import { useApiKeys, useCreateApiKey, useRevokeApiKey } from "@/hooks/use-workspace";
+import { useApiKeys, useCreateApiKey, useRevokeApiKey, useTeams } from "@/hooks/use-workspace";
 import type { ApiKeyAccess } from "@/hooks/workspace/api-keys";
 import { ApiError } from "@/lib/api/client";
 import { bind, bindSelect, fieldError, useFormik, yup } from "@/lib/forms";
@@ -43,6 +43,11 @@ const ACCESS: { value: ApiKeyAccess; label: string; help: string }[] = [
     label: "Admin",
     help: "Also teams, ticket types, saved replies, macros, rules and the help center.",
   },
+  {
+    value: "ai_agent",
+    label: "AI agent",
+    help: "Can read these teams' tickets and propose replies, notes and field changes. Can't send anything or change settings.",
+  },
 ];
 const accessLabel = (a?: string) => ACCESS.find((x) => x.value === a)?.label ?? a ?? null;
 
@@ -56,6 +61,8 @@ export function ApiKeysView() {
   const keys = useApiKeys();
   const revoke = useRevokeApiKey();
   const { ask, dialog: confirmDialog } = useConfirm();
+  const teams = useTeams();
+  const teamName = (id: string) => teams.data?.find((t) => t.id === id)?.name ?? id;
   const [creating, setCreating] = useState(false);
   const [shown, setShown] = useState<string | null>(null);
 
@@ -103,6 +110,11 @@ export function ApiKeysView() {
                           {access}
                         </span>
                       )}
+                      {k.access === "ai_agent" && (
+                        <span className="ml-2 rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                          {k.team_ids?.length ? k.team_ids.map(teamName).join(", ") : "All teams"}
+                        </span>
+                      )}
                       {isRevoked && (
                         <span className="ml-2 rounded-full bg-surface-2 px-2 py-0.5 text-xs font-medium text-danger">
                           Revoked
@@ -111,6 +123,11 @@ export function ApiKeysView() {
                     </div>
                     <div className="mt-0.5 text-xs text-muted-foreground">
                       {hint && <span className="font-mono">{hint}</span>}
+                      {k.created_by_name && (
+                        <span>
+                          {hint ? " · " : ""}By {k.created_by_name}
+                        </span>
+                      )}
                       {created && (
                         <span>
                           {hint ? " · " : ""}Made {created}
@@ -188,13 +205,20 @@ function KeyForm({
 }) {
   const create = useCreateApiKey();
   const [srv, setSrv] = useState<Record<string, string>>({});
+  const teams = useTeams();
+  const [teamIds, setTeamIds] = useState<string[]>([]);
   const form = useFormik({
     initialValues: { name: "", access: "" as ApiKeyAccess | "" },
     validationSchema: keySchema,
     onSubmit: (v) => {
       setSrv({});
       create.mutate(
-        { name: v.name.trim(), access: v.access as ApiKeyAccess },
+        {
+          name: v.name.trim(),
+          access: v.access as ApiKeyAccess,
+          // None ticked means every team. Only AI agent keys may carry teams (else 422).
+          ...(v.access === "ai_agent" ? { team_ids: teamIds } : {}),
+        },
         {
           onSuccess: (r) => {
             const secret = r.key ?? r.token ?? r.secret;
@@ -239,6 +263,33 @@ function KeyForm({
           ]}
         />
       </Field>
+      {access === "ai_agent" && (
+        <fieldset className="space-y-1.5">
+          <legend className="text-[13px] font-medium text-foreground-2">Teams</legend>
+          <p className="text-xs text-muted-foreground">
+            The agent reads only these teams&apos; tickets. None ticked means every team.{" "}
+            Developers: see the AI agent contract (docs/developers/10-ai-agent-contract-v1.md) for
+            how to connect one.
+          </p>
+          <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-border p-2">
+            {(teams.data ?? []).map((t) => (
+              <label key={t.id} className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4"
+                  checked={teamIds.includes(t.id)}
+                  onChange={(e) =>
+                    setTeamIds((ids) =>
+                      e.target.checked ? [...ids, t.id] : ids.filter((x) => x !== t.id),
+                    )
+                  }
+                />
+                {t.name}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
       <p className="text-xs text-muted-foreground">
         The key is shown once, right after you make it. Copy it then.
       </p>
