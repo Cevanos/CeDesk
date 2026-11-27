@@ -14,6 +14,7 @@ export const SORTS = [
   ["oldest", "Oldest"],
   ["updated", "Recently updated"],
   ["sla", "Time left"],
+  ["waiting", "Longest waiting"],
 ] as const;
 export const SCOPES = [
   ["everyone", "Everyone"],
