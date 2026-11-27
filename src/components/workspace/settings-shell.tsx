@@ -23,6 +23,8 @@ import {
   Mail,
   Plug,
   Radio,
+  Server,
+  Siren,
   Search,
   Settings,
   ShieldAlert,
@@ -48,6 +50,7 @@ import { AiBadge } from "@/components/ui/ai";
 import { PageHeader } from "@/components/ui/page-header";
 import { EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useOpsStatus } from "@/hooks/workspace/ops";
 import { cn } from "@/lib/utils";
 
 type Item = { href: string; label: string; icon: LucideIcon; description: string };
@@ -64,7 +67,7 @@ const AI_PAGES = [
   "/settings/sandbox",
 ];
 
-const GROUPS: Group[] = [
+const BASE_GROUPS: Group[] = [
   {
     label: "Workspace",
     icon: Building2,
@@ -128,6 +131,12 @@ const GROUPS: Group[] = [
         label: "Resolution receipts",
         icon: ClipboardCheck,
         description: "Ask agents to record what was done, and whether they checked it, on resolve.",
+      },
+      {
+        href: "/settings/incidents",
+        label: "Incidents",
+        icon: Siren,
+        description: "When to suggest an incident for a spike of tickets about one problem.",
       },
       {
         href: "/settings/automation/log",
@@ -324,11 +333,30 @@ function ScrollFade({
   );
 }
 
+const SERVER_ITEM: Item = {
+  href: "/settings/server",
+  label: "Server",
+  icon: Server,
+  description: "Health, backups, version and cost of this server.",
+};
+
 /** Settings are Admin only. The API enforces it too; this just hides the UI. */
 export function SettingsShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const { perms, isPending } = useCurrentUser();
   const [query, setQuery] = useState("");
+  // The Server page exists only for Admins of the owner workspace: a 404 hides the entry.
+  const ops = useOpsStatus(perms.manageSettings);
+  const serverOn = ops.isSuccess;
+  const GROUPS = useMemo(
+    () =>
+      serverOn
+        ? BASE_GROUPS.map((g) =>
+            g.label === "Developers" ? { ...g, items: [...g.items, SERVER_ITEM] } : g,
+          )
+        : BASE_GROUPS,
+    [serverOn],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -339,7 +367,7 @@ export function SettingsShell({ children }: { children: React.ReactNode }) {
         (i) => i.label.toLowerCase().includes(q) || i.description.toLowerCase().includes(q),
       ),
     })).filter((g) => g.items.length > 0);
-  }, [query]);
+  }, [query, GROUPS]);
 
   if (isPending) return <Skeleton className="m-6 h-40" />;
   if (!perms.manageSettings) {

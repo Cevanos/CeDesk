@@ -127,6 +127,8 @@ export interface TicketSummary {
   parent_id?: string | null;
   child_count?: number;
   merged_into_id?: string | null;
+  /** Label (T-1042) of the ticket this one was merged into. */
+  merged_into_label?: string | null;
   jira_keys?: string[];
   /** Agent inbox tools: when a snoozed ticket wakes up (ISO, with zone), null when not snoozed. */
   snoozed_until?: string | null;
@@ -210,6 +212,7 @@ export interface NotificationItem {
     | "side_reply"
     | "snooze_ended"
     | "following"
+    | "incident"
     | (string & {});
   text: string;
   ticket_id: string | null;
@@ -477,6 +480,8 @@ export interface TeamReport {
 export interface TriageSettings {
   topics: Record<string, string[]>;
   redact_cards: boolean;
+  /** How many days back to look for possible duplicate tickets (1 to 30, default 7). */
+  duplicate_window_days?: number;
   is_default?: boolean;
   /** How the API spells `topics`, so a save sends the same shape back. */
   shape?: "map" | "list";
