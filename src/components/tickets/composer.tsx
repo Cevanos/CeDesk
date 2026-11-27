@@ -88,6 +88,23 @@ export function SavedReplyList({
   );
 }
 
+const draftKey = (id: string) => `cedesk:draft:${id}`;
+function readDraft(ticketId: string): string {
+  try {
+    return localStorage.getItem(draftKey(ticketId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+function saveDraft(ticketId: string, text: string) {
+  try {
+    if (text) localStorage.setItem(draftKey(ticketId), text);
+    else localStorage.removeItem(draftKey(ticketId));
+  } catch {
+    /* storage unavailable: the draft just isn't kept */
+  }
+}
+
 export function Composer({
   ticketId,
   canReply,
@@ -118,12 +135,14 @@ export function Composer({
   const [picked, setKind] = useState<"reply" | "note" | null>(null);
   // Reply by default; a handover that is not accepted only allows notes.
   const kind = canReplyNow ? (picked ?? "reply") : "note";
-  const [body, setBody] = useState("");
+  // A draft is kept per ticket in this browser until it is sent.
+  const [body, setBody] = useState(() => readDraft(ticketId));
   const [files, setFiles] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
   // A half-written reply is lost on reload or tab close: ask first.
   useUnsavedChanges(body.trim().length > 0 || files.length > 0);
   const [mentions, setMentions] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => saveDraft(ticketId, body), [ticketId, body]);
 
   const isChat = (channel ?? "").toLowerCase() === "chat";
   const filesAllowed = !(kind === "reply" && isChat);
@@ -172,6 +191,17 @@ export function Composer({
   const listOpen = matches.length > 0;
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // `r` and `n` on the ticket screen ask the composer to switch mode and take focus.
+  useEffect(() => {
+    const onCompose = (e: Event) => {
+      const k = (e as CustomEvent<{ kind: "reply" | "note" }>).detail?.kind;
+      if (k === "reply" && !canReplyNow) return;
+      setKind(k === "note" ? "note" : "reply");
+      requestAnimationFrame(() => composerRef.current?.focus());
+    };
+    window.addEventListener("cedesk:compose", onCompose);
+    return () => window.removeEventListener("cedesk:compose", onCompose);
+  }, [canReplyNow]);
   const grow = (el: HTMLTextAreaElement, isFull: boolean) => {
     if (isFull) return;
     el.style.height = "auto";
