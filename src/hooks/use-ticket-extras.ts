@@ -46,6 +46,9 @@ export interface Approval {
   approver_name?: string;
   decided_by_name?: string | null;
   decision_note?: string | null;
+  /** Asked by an outside AI agent: no requester or approver person. */
+  asked_by_ai?: boolean;
+  key_name?: string | null;
   created_at?: string;
 }
 

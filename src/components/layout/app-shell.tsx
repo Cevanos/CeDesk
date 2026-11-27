@@ -11,6 +11,7 @@ import {
   Settings,
   Sparkles,
   UsersRound,
+  Siren,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -31,6 +32,7 @@ import { useCurrentUser } from "@/hooks/use-auth";
 import { useEscape } from "@/hooks/use-escape";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { useAgentLiveUpdates } from "@/hooks/use-live-stream";
+import { useSuggestedCount } from "@/hooks/workspace/incidents";
 import { ROLE_LABEL, canManageCampaigns, hasAction } from "@/lib/permissions";
 import { cn, initials } from "@/lib/utils";
 
@@ -39,6 +41,7 @@ const NAV = [
   { href: "/contacts", label: "Contacts", icon: Contact },
   { href: "/agents", label: "Agents", icon: UsersRound },
   { href: "/archive", label: "Archive", icon: Archive },
+  { href: "/incidents", label: "Incidents", icon: Siren, incidents: true },
   { href: "/campaigns", label: "Campaigns", icon: Megaphone, campaigns: true },
   { href: "/reports/team", label: "Reports", icon: BarChart3, reports: true, match: "/reports" },
   { href: "/settings/members", label: "Settings", icon: Settings, admin: true, match: "/settings" },
@@ -69,8 +72,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     (n) =>
       (!("admin" in n && n.admin) || perms.manageSettings) &&
       (!("reports" in n && n.reports) || hasAction(user, "reports", perms.viewReports)) &&
-      (!("campaigns" in n && n.campaigns) || canManageCampaigns(user)),
+      (!("campaigns" in n && n.campaigns) || canManageCampaigns(user)) &&
+      // Incidents: Supervisors and Admins only.
+      (!("incidents" in n && n.incidents) || perms.assignOthers),
   );
+
+  const suggested = useSuggestedCount(perms.assignOthers);
 
   const nav = (
     <nav aria-label="Primary" className="flex flex-col gap-0.5">
@@ -106,6 +113,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               strokeWidth={active ? 2.25 : 1.85}
             />
             {n.label}
+            {"incidents" in n && n.incidents && !!suggested.data && (
+              <span
+                aria-label={`${suggested.data} suggested`}
+                className="ml-auto grid min-w-5 place-items-center rounded-full bg-danger px-1.5 text-[10px] font-bold text-primary-foreground"
+              >
+                {suggested.data}
+              </span>
+            )}
           </Link>
         );
       })}

@@ -5,7 +5,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { useConfirm } from "@/components/ui/confirm";
-import { Badge, Button, Card, Skeleton } from "@/components/ui/primitives";
+import { Badge, Button, Card, Field, Input, Skeleton } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
 import { TagInput } from "@/components/ui/tag-input";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
@@ -31,10 +31,15 @@ function TopicsBody({ saved }: { saved: TriageSettings }) {
   const { ask, dialog } = useConfirm();
   const [topics, setTopics] = useState(saved.topics);
   const [redact, setRedact] = useState(saved.redact_cards);
+  const [windowDays, setWindowDays] = useState(String(saved.duplicate_window_days ?? 7));
   const [errs, setErrs] = useState<Record<string, string>>({});
 
+  const winNum = Number(windowDays);
+  const winValid = Number.isInteger(winNum) && winNum >= 1 && winNum <= 30;
   const dirty =
-    redact !== saved.redact_cards || JSON.stringify(topics) !== JSON.stringify(saved.topics);
+    redact !== saved.redact_cards ||
+    windowDays !== String(saved.duplicate_window_days ?? 7) ||
+    JSON.stringify(topics) !== JSON.stringify(saved.topics);
   useUnsavedChanges(dirty);
 
   const names = Object.keys(topics);
@@ -145,6 +150,29 @@ function TopicsBody({ saved }: { saved: TriageSettings }) {
         </Card>
       </section>
 
+      <section aria-labelledby="dup-h">
+        <h2 id="dup-h" className="text-base font-semibold">
+          Duplicates
+        </h2>
+        <Card className="mt-3 max-w-xl p-4 sm:p-5">
+          <Field
+            label="Look back for duplicates (days)"
+            htmlFor="dup-days"
+            error={winValid ? undefined : "Use a whole number from 1 to 30."}
+            hint="Tickets from the same customer in this window can be suggested as possible duplicates."
+          >
+            <Input
+              id="dup-days"
+              type="number"
+              min={1}
+              max={30}
+              value={windowDays}
+              onChange={(e) => setWindowDays(e.target.value)}
+            />
+          </Field>
+        </Card>
+      </section>
+
       <FormError message={errs._form} />
       <div className="sticky bottom-3 flex items-center justify-end gap-3 rounded-xl border border-border bg-surface/90 p-3 shadow-pop backdrop-blur">
         {dirty && <span className="mr-auto text-sm text-muted-foreground">Unsaved changes</span>}
@@ -154,17 +182,23 @@ function TopicsBody({ saved }: { saved: TriageSettings }) {
           onClick={() => {
             setTopics(saved.topics);
             setRedact(saved.redact_cards);
+            setWindowDays(String(saved.duplicate_window_days ?? 7));
             setErrs({});
           }}
         >
           Discard
         </Button>
         <Button
-          disabled={!dirty}
+          disabled={!dirty || !winValid}
           loading={save.isPending}
           onClick={() =>
             save.mutate(
-              { topics, redact_cards: redact, shape: saved.shape },
+              {
+                topics,
+                redact_cards: redact,
+                shape: saved.shape,
+                duplicate_window_days: winNum,
+              },
               {
                 onSuccess: () => toast.success("Topics saved"),
                 onError: (e) => setErrs(fieldErrors(e)),

@@ -2,25 +2,32 @@
 
 import { ArrowLeft, CheckCircle2, RefreshCw } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { AiSummaryCard } from "@/components/tickets/ai-assist";
 import { PriorityBadge, StatusBadge, VipBadge, languageName } from "@/components/tickets/badges";
 import { Composer } from "@/components/tickets/composer";
+import { IncidentBanner } from "@/components/tickets/context-panel";
 import { FollowButton } from "@/components/tickets/inbox/followers";
 import { SnoozeBanner, SnoozeButton } from "@/components/tickets/inbox/snooze";
 import { TicketMoreMenu } from "@/components/tickets/inbox/transcript";
 import { JiraHeaderChip } from "@/components/tickets/jira-card";
 import { MacrosMenu } from "@/components/tickets/macros-menu";
+import { ProposalsCard } from "@/components/tickets/proposals-card";
+import { QueueRail, useQueue } from "@/components/tickets/queue-rail";
+import { UndoMergeButton } from "@/components/tickets/related-card";
 import { latestMessage } from "@/components/tickets/reply-collision";
 import { ReceiptPanel, ResolveDialog, useReceiptPolicy } from "@/components/tickets/resolution";
+import { ShortcutsDialog } from "@/components/tickets/shortcuts-dialog";
 import { TicketSidebar } from "@/components/tickets/sidebar";
 import { SlaPill } from "@/components/tickets/sla";
 import { AcceptCard, HandoverCard, Thread } from "@/components/tickets/thread";
 import { Badge, Button, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
-import { useTicket, useResolveTicket } from "@/hooks/use-tickets";
+import { useTicketShortcuts } from "@/hooks/use-ticket-shortcuts";
+import { useTicket, useResolveTicket, useUpdateTicket } from "@/hooks/use-tickets";
 import { useAutomationAccess } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
 import { inboxActions } from "@/lib/permissions";
@@ -34,6 +41,44 @@ export function TicketDetail({ id }: { id: string }) {
   const resolve = useResolveTicket(id);
   const policy = useReceiptPolicy(q.data?.ticket.team_id);
   const [receiptOpen, setReceiptOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const router = useRouter();
+  const queue = useQueue();
+  const update = useUpdateTicket(id);
+
+  // Keyboard first: j/k move through the queue, r/n write, a assigns to me, e resolves.
+  const go = (step: 1 | -1) => {
+    const i = queue.items.findIndex((t) => t.id === id);
+    const next = queue.items[i < 0 ? (step === 1 ? 0 : -1) : i + step];
+    if (next) router.push(`/tickets/${encodeURIComponent(next.id)}`);
+  };
+  const t0 = q.data?.ticket;
+  const etag0 = q.data?.etag ?? null;
+  const mayChange =
+    perms.editTicket && (t0 as { can_edit?: boolean } | undefined)?.can_edit !== false;
+  useTicketShortcuts({
+    j: () => go(1),
+    k: () => go(-1),
+    r: () =>
+      perms.reply &&
+      window.dispatchEvent(new CustomEvent("cedesk:compose", { detail: { kind: "reply" } })),
+    n: () => window.dispatchEvent(new CustomEvent("cedesk:compose", { detail: { kind: "note" } })),
+    a: () => {
+      if (!mayChange || !perms.assignSelf || !user) return;
+      update.mutate(
+        { patch: { assignee_id: user.id }, etag: etag0 },
+        { onSuccess: () => toast.success("Assigned to you") },
+      );
+    },
+    e: () => {
+      if (!t0 || !perms.resolve || t0.status === "resolved") return;
+      if (policy.form) setReceiptOpen(true);
+      else
+        resolve.mutate({ etag: etag0 }, { onSuccess: () => toast.success(`${t0.label} resolved`) });
+    },
+    "/": () => window.dispatchEvent(new Event("cedesk:palette")),
+    "?": () => setHelpOpen(true),
+  });
 
   if (q.isPending) {
     return (
@@ -86,7 +131,8 @@ export function TicketDetail({ id }: { id: string }) {
   const canChange = perms.editTicket && (ticket as { can_edit?: boolean }).can_edit !== false;
 
   return (
-    <div className="mx-auto flex min-h-[calc(100svh-3.5rem)] w-full max-w-6xl flex-col px-3 pt-4 sm:px-6 sm:pt-6">
+    <div className="mx-auto flex min-h-[calc(100svh-3.5rem)] w-full max-w-6xl flex-col px-3 pt-4 sm:px-6 sm:pt-6 xl:max-w-[1600px]">
+      <ShortcutsDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
       <nav
         aria-label="Breadcrumb"
         className="mb-4 flex items-center gap-1.5 text-[13px] text-muted-foreground"
@@ -205,7 +251,8 @@ export function TicketDetail({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
+      <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_21rem] xl:grid-cols-[15rem_minmax(0,1fr)_21rem]">
+        <QueueRail currentId={ticket.id} {...queue} />
         <section className="flex min-w-0 flex-col gap-4" aria-label="Conversation">
           {ticket.status === "resolved" && (
             <ReceiptPanel
@@ -214,6 +261,26 @@ export function TicketDetail({ id }: { id: string }) {
               canChange={canChange}
             />
           )}
+          {ticket.merged_into_id && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-warning/30 bg-warning-soft px-4 py-2.5 text-sm text-warning"
+            >
+              <span className="min-w-0 flex-1">
+                Merged into{" "}
+                <Link
+                  href={`/tickets/${encodeURIComponent(ticket.merged_into_id)}`}
+                  className="font-semibold underline underline-offset-2"
+                >
+                  {ticket.merged_into_label ?? "another ticket"}
+                </Link>
+                .
+              </span>
+              {canChange && <UndoMergeButton sourceId={ticket.id} />}
+            </div>
+          )}
+          <IncidentBanner ticketId={ticket.id} />
+          <ProposalsCard ticketId={ticket.id} />
           <HandoverCard ticket={ticket} />
           <AcceptCard ticket={ticket} />
           <AiSummaryCard ticketId={ticket.id} />

@@ -1,6 +1,15 @@
 "use client";
 
-import { Layers, Paperclip, Plus, SlidersHorizontal, Upload, UserRound, X } from "lucide-react";
+import {
+  GitMerge,
+  Layers,
+  Paperclip,
+  Plus,
+  SlidersHorizontal,
+  Upload,
+  UserRound,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -15,9 +24,12 @@ import {
   VipBadge,
 } from "@/components/tickets/badges";
 import { OrdersCard, PaymentsCard } from "@/components/tickets/commerce-cards";
+import { ContextCustomerCard, StillNeededCard } from "@/components/tickets/context-panel";
 import { CsatAverage, CsatCard } from "@/components/tickets/csat";
+import { DuplicatesCard } from "@/components/tickets/duplicates-card";
 import { ImportedCard, importedRows, isImported } from "@/components/tickets/imported-card";
 import { FollowersList } from "@/components/tickets/inbox/followers";
+import { IssueView } from "@/components/tickets/issue-view";
 import { JiraCard } from "@/components/tickets/jira-card";
 import { FileChip } from "@/components/tickets/message-files";
 import { RelatedCard } from "@/components/tickets/related-card";
@@ -28,6 +40,7 @@ import { TimeCard } from "@/components/tickets/time-card";
 import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, Input, Select, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useRelated } from "@/hooks/use-ticket-extras";
 import {
   useAttachments,
   useUpdateTicket,
@@ -81,7 +94,13 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
   const types = useTicketTypes();
   const agents = useAgents();
   const { ask, dialog } = useConfirm();
-  const [tab, setTab] = useState<"details" | "customer" | "files" | "more">("details");
+  const [rawTab, setTab] = useState<"details" | "customer" | "files" | "more" | "issue">("details");
+  // The Issue tab is only worth showing once this ticket has a link, a child or a merged-in ticket.
+  const related = useRelated(ticket.id).data;
+  const hasIssue =
+    !!related &&
+    (related.links.length + related.children.length + related.merges.length > 0 ||
+      !!ticket.merged_into_id);
 
   const patch = (p: TicketPatch) =>
     update.mutate(
@@ -135,17 +154,25 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
   const TABS = [
     { id: "details", label: "Details", icon: SlidersHorizontal },
     { id: "customer", label: "Customer", icon: UserRound },
+    ...(hasIssue ? [{ id: "issue", label: "Issue", icon: GitMerge } as const] : []),
     { id: "files", label: "Files", icon: Paperclip },
     { id: "more", label: "More", icon: Layers },
   ] as const;
+  // If the Issue tab goes away (a link was removed) fall back to Details.
+  const tab = rawTab === "issue" && !hasIssue ? "details" : rawTab;
 
   return (
     <div className="space-y-4">
       {dialog}
+      <StillNeededCard ticketId={ticket.id} onGo={setTab} />
+      <DuplicatesCard ticketId={ticket.id} canEdit={canEdit} canDismiss={canEdit} />
       <div
         role="tablist"
         aria-label="Ticket sections"
-        className="grid grid-cols-4 gap-1 rounded-xl border border-border bg-surface-2 p-1"
+        className={cn(
+          "grid gap-1 rounded-xl border border-border bg-surface-2 p-1",
+          hasIssue ? "grid-cols-5" : "grid-cols-4",
+        )}
       >
         {TABS.map(({ id, label, icon: Icon }) => (
           <button
@@ -462,11 +489,18 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
         {tab === "customer" && (
           <>
             {ticket.contact?.id && <ContactPanels contactId={ticket.contact.id} />}
+            <ContextCustomerCard ticketId={ticket.id} />
             <OrdersCard ticketId={ticket.id} />
             <PaymentsCard ticketId={ticket.id} />
           </>
         )}
       </div>
+
+      {hasIssue && (
+        <div role="tabpanel" id="panel-issue" aria-labelledby="tab-issue" hidden={tab !== "issue"}>
+          {tab === "issue" && <IssueView ticketId={ticket.id} />}
+        </div>
+      )}
 
       <div
         role="tabpanel"

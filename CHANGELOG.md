@@ -4,6 +4,19 @@ Notable changes are listed here. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Added (differentiators)
+
+- Ticket screen: a "Still needed" side panel from `GET /tickets/{id}/context`, the customer's other open tickets, a queue column on wide screens, keyboard shortcuts (`j k r n a e / ?`) and drafts kept per ticket in the browser.
+- One customer, one issue: a Possible duplicates card (Link, Merge, Not a duplicate), Undo merge on both tickets, an Issue tab with one timeline and Change owner, and a "Look back for duplicates" setting.
+- AI agents: an "AI agent" API key access level with team selection, an AI proposals card (approve, edit and send, reject) and "Asked by AI agent" approvals.
+- Incidents: a menu entry with a Suggested badge, list, incident page (update customers with a preview, resolve), a "Part of INC-12" banner on tickets, the bell notification and Settings › Incidents.
+- Settings › Server (shown only when the API allows it) with the 12 health checks.
+- Webhook events: `incident.created`, `incident.updated`, `incident.resolved`, `proposal.decided`, `approval.decided`.
+
+### Fixed
+
+- The proxy now allows `resolution-receipts`, `replays`, `proposals`, `incidents`, `incident-settings` and `ops`, so those screens no longer get a 404 before reaching the API.
+
 ### Added (landing page)
 
 - Public landing page at `/` for signed-out visitors (signed-in agents still go to `/tickets`). It is the only indexable page; `robots.txt` allows `/` and nothing else. SEO: keyword-targeted title, description and headings, canonical URL, Open Graph and Twitter cards with a generated share image, JSON-LD (Organization, WebSite, SoftwareApplication, FAQPage) and `/sitemap.xml`. Set `SITE_URL` in production.

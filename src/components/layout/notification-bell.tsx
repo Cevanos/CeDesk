@@ -8,6 +8,7 @@ import {
   Eye,
   Hand,
   MessageSquare,
+  Siren,
   UserPlus,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -72,7 +73,9 @@ export function NotificationBell() {
                   onClick={() => {
                     if (!n.read) markRead.mutate(n.id);
                     close();
-                    if (n.ticket_id) router.push(`/tickets/${n.ticket_id}`);
+                    // An incident notification opens the Suggested tab, not its ticket.
+                    if (n.kind === "incident") router.push("/incidents?state=suggested");
+                    else if (n.ticket_id) router.push(`/tickets/${n.ticket_id}`);
                   }}
                 >
                   <span
@@ -93,6 +96,8 @@ export function NotificationBell() {
                       <AlarmClock className="size-3.5" aria-label="Snooze ended" />
                     ) : n.kind === "following" ? (
                       <Eye className="size-3.5" aria-label="A ticket you follow" />
+                    ) : n.kind === "incident" ? (
+                      <Siren className="size-3.5" aria-label="Incident" />
                     ) : n.kind === "side_reply" ? (
                       <MessageSquare className="size-3.5" aria-label="Side conversation reply" />
                     ) : (

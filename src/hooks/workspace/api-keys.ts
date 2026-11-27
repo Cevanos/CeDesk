@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, listOf } from "@/lib/api/client";
 
-export type ApiKeyAccess = "read" | "read_write" | "admin";
+export type ApiKeyAccess = "read" | "read_write" | "admin" | "ai_agent";
 
 export interface ApiKeyRow {
   id: string;
@@ -13,6 +13,8 @@ export interface ApiKeyRow {
   last4?: string;
   access?: ApiKeyAccess;
   hint?: string;
+  /** AI agent keys only: the teams it may read. Empty means every team. */
+  team_ids?: string[];
   created_by_name?: string | null;
   revoked_at?: string | null;
   revoked_by_name?: string | null;
@@ -40,7 +42,7 @@ export function useApiKeys() {
 export function useCreateApiKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { name: string; access: ApiKeyAccess }) =>
+    mutationFn: (body: { name: string; access: ApiKeyAccess; team_ids?: string[] }) =>
       api.post<ApiKeyCreated>("api-keys", body),
     onSuccess: () => qc.invalidateQueries({ queryKey: apiKeysKey }),
   });
