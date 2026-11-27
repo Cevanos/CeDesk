@@ -130,12 +130,17 @@ export interface TicketSummary {
   jira_keys?: string[];
   /** Agent inbox tools: when a snoozed ticket wakes up (ISO, with zone), null when not snoozed. */
   snoozed_until?: string | null;
+  /**
+   * Since when the customer waits for our answer (their first message after the last agent
+   * or AI reply, ISO); null when the last word was ours.
+   */
+  waiting_since?: string | null;
 }
 
 export interface TicketList {
   items: TicketSummary[];
   next_cursor: string | null;
-  counts: Partial<Record<TicketStatus | "snoozed", number>>;
+  counts: Partial<Record<TicketStatus | "snoozed" | "waiting", number>>;
 }
 
 export interface Message {
