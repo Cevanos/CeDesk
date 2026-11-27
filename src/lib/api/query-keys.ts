@@ -72,6 +72,15 @@ export const queryKeys = {
     report: (id: string) => ["migration", "report", id] as const,
     cutover: (id: string) => ["migration", "cutover", id] as const,
   },
+  context: (ticketId: string) => ["ticket-context", ticketId] as const,
+  incidents: {
+    all: ["incidents"] as const,
+    list: (state: string) => ["incidents", "list", state] as const,
+    detail: (id: string) => ["incidents", "detail", id] as const,
+    settings: ["incidents", "settings"] as const,
+    forTicket: (ticketId: string) => ["incidents", "ticket", ticketId] as const,
+  },
+  ops: { status: ["ops", "status"] as const },
   replays: { detail: (id: string) => ["replays", id] as const },
   receipts: {
     settings: ["receipts", "settings"] as const,

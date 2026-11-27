@@ -94,6 +94,22 @@ describe("proxy path classes", () => {
       expect(ALLOWED_AREAS.has(a)).toBe(true);
   });
 
+  it("allows the differentiator areas (receipts, replays, proposals, incidents, ops)", () => {
+    for (const a of [
+      "resolution-receipts",
+      "replays",
+      "proposals",
+      "incidents",
+      "incident-settings",
+      "ops",
+    ])
+      expect(ALLOWED_AREAS.has(a)).toBe(true);
+  });
+
+  it("keeps the outside-agent API out of the browser proxy", () => {
+    expect(ALLOWED_AREAS.has("agent")).toBe(false);
+  });
+
   it("still refuses an area the app does not use", () => {
     expect(ALLOWED_AREAS.has("internal")).toBe(false);
     expect(ALLOWED_AREAS.has("admin")).toBe(false);
