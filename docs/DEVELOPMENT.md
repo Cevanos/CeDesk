@@ -187,6 +187,16 @@ When a workspace connects Cevanos, the link is one module,
 
 AI (summaries, writing help, translation, the AI agent) lives only in Cevanos.
 
+## Decisions
+
+Standing choices, one line each. Any of them can be changed; say so in the pull request.
+
+- AI apps (MCP): Cevanos and CeDesk are two separate connectors built on one design.
+- AI apps (MCP): each product runs its own OAuth 2.1 authorization server; no managed identity provider.
+- AI apps (MCP): only CeDesk Cloud (`mcp.cedesk.in`) is listed in AI-app directories; each self-hosted CeDesk is its own connector, added by its URL.
+- AI apps (MCP): v1 tools cover tickets, reports and setup. Members, roles, security, SSO, API keys and deleting tickets are never exposed.
+- AI apps (MCP): access is free on every plan.
+
 ## Local development passwords
 
 The passwords in `docker-compose.yml`, `.env.example` and `infra/postgres/init/` are for
