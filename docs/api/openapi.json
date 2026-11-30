@@ -86,7 +86,7 @@
           "ai apps (oauth)"
         ],
         "summary": "Exchange a code, or refresh (form-encoded, RFC 6749)",
-        "description": "`grant_type=authorization_code` (with `code`, `code_verifier`, `redirect_uri`) or `refresh_token`. Refresh tokens rotate: a used one presented again revokes every token from that sign-in. Access tokens last an hour, refresh tokens 30 days.",
+        "description": "`grant_type=authorization_code` (with `code`, `code_verifier`, `redirect_uri`) or `refresh_token`. Refresh tokens rotate: a used one presented again revokes every token from that sign-in. Access tokens last an hour, refresh tokens 30 days, and one sign-in at most 90 days however often it is refreshed.",
         "operationId": "token_oauth_token_post",
         "responses": {
           "200": {

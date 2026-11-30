@@ -15,7 +15,8 @@ access token to the member it acts as.
 
 import json
 import logging
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -123,11 +124,50 @@ class OAuthError(Exception):
 # --- Clients ---------------------------------------------------------------------
 
 
-async def find_client(sm: Sessionmaker, client_id: str, fetch: DocumentFetch) -> Client:
+class RefusedDocuments:
+    """Metadata documents refused lately, in this process: a sign-in naming one again
+    within `ttl_seconds` gets the same answer without another outbound fetch. Bounded:
+    past `max_entries` the oldest are forgotten first."""
+
+    def __init__(
+        self,
+        ttl_seconds: float = 300.0,
+        max_entries: int = 10_000,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._max = max_entries
+        self._clock = clock
+        self._refused: dict[str, tuple[float, str]] = {}
+
+    def reason(self, client_id: str) -> str | None:
+        found = self._refused.get(client_id)
+        if found is None:
+            return None
+        until, reason = found
+        if until <= self._clock():
+            del self._refused[client_id]
+            return None
+        return reason
+
+    def remember(self, client_id: str, reason: str) -> None:
+        self._refused.pop(client_id, None)
+        while len(self._refused) >= self._max:
+            del self._refused[next(iter(self._refused))]
+        self._refused[client_id] = (self._clock() + self._ttl, reason)
+
+
+async def find_client(
+    sm: Sessionmaker,
+    client_id: str,
+    fetch: DocumentFetch,
+    refused: RefusedDocuments | None = None,
+) -> Client:
     """The client a sign-in names. An https `client_id` is a metadata document, fetched
-    (through the egress guard) when it isn't cached or its copy is due again."""
+    (through the egress guard) when it isn't cached or its copy is due again; one refused
+    in the last few minutes is refused again without fetching."""
     if rules.is_metadata_document_url(client_id):
-        return await _document_client(sm, client_id, fetch)
+        return await _document_client(sm, client_id, fetch, refused)
     async with sm() as s, s.begin():
         row = await repo.get_client(s, client_id)
     if row is None or row["disabled_at"] is not None:
@@ -135,7 +175,9 @@ async def find_client(sm: Sessionmaker, client_id: str, fetch: DocumentFetch) ->
     return _client(row)
 
 
-async def _document_client(sm: Sessionmaker, client_id: str, fetch: DocumentFetch) -> Client:
+async def _document_client(
+    sm: Sessionmaker, client_id: str, fetch: DocumentFetch, refused: RefusedDocuments | None
+) -> Client:
     try:
         rules.check_metadata_document_url(client_id)
     except rules.OAuthRuleError as exc:
@@ -149,14 +191,19 @@ async def _document_client(sm: Sessionmaker, client_id: str, fetch: DocumentFetc
         raise ClientUnknown("This app has been turned off on this CeDesk.")
     if row is not None and row["document_expires_at"] > now:
         return _client(row)
+    if refused is not None and (earlier := refused.reason(client_id)) is not None:
+        raise ClientUnknown(earlier)
     try:
         fetched = await fetch(client_id)
         document = rules.parse_metadata_document(client_id, json.loads(fetched.body))
     except FetchFailed as exc:
+        _refuse(refused, client_id, str(exc))
         raise ClientUnknown(str(exc)) from exc
     except (ValueError, rules.OAuthRuleError) as exc:
         reason = exc.reason if isinstance(exc, rules.OAuthRuleError) else "not JSON"
-        raise ClientUnknown(f"The app's client metadata document is not valid: {reason}") from exc
+        reason = f"The app's client metadata document is not valid: {reason}"
+        _refuse(refused, client_id, reason)
+        raise ClientUnknown(reason) from exc
     async with sm() as s, s.begin():
         saved = await repo.save_document_client(
             s,
@@ -168,6 +215,11 @@ async def _document_client(sm: Sessionmaker, client_id: str, fetch: DocumentFetc
             expires_at=rules.document_expires_at(now, fetched.cache_control),
         )
     return _client(saved)
+
+
+def _refuse(refused: RefusedDocuments | None, client_id: str, reason: str) -> None:
+    if refused is not None:
+        refused.remember(client_id, reason)
 
 
 @dataclass(frozen=True)
@@ -228,14 +280,18 @@ async def authenticate_client(
 
 
 async def start_authorization(
-    sm: Sessionmaker, server: AuthServer, params: Mapping[str, str], fetch: DocumentFetch
+    sm: Sessionmaker,
+    server: AuthServer,
+    params: Mapping[str, str],
+    fetch: DocumentFetch,
+    refused: RefusedDocuments | None = None,
 ) -> str:
     """Where to send the browser: the consent page, or the app's redirect URI with an
     error, `state` and `iss` (RFC 9207). Raises `ClientUnknown` when there is nowhere safe."""
     client_id = params.get("client_id") or ""
     if not client_id:
         raise ClientUnknown("client_id is required.")
-    client = await find_client(sm, client_id, fetch)
+    client = await find_client(sm, client_id, fetch, refused)
     try:
         request = rules.check_authorization_request(
             params,
@@ -324,6 +380,10 @@ async def decide(
     _person(caller)
     request = _open(server, handle)
     client = await _known(sm, request.client_id)
+    # The client's redirect URIs may have changed since the request was signed (a metadata
+    # document fetched again): a code only ever goes to one it still lists.
+    if not rules.redirect_matches(client.redirect_uris, request.redirect_uri):
+        raise Invalid("This app no longer uses that address. Start again from the app.")
     if not approve:
         return _error_redirect(
             server,
@@ -389,13 +449,15 @@ async def _issue(
     code_id: UUID,
     family_id: UUID,
     scopes: Sequence[str],
+    family_started_at: datetime,
 ) -> Tokens:
+    """An access and a refresh token; the refresh token never outlives its family."""
     now = _now()
     access = rules.new_secret(rules.ACCESS_PREFIX, workspace_id)
     refresh = rules.new_secret(rules.REFRESH_PREFIX, workspace_id)
-    for kind, value, ttl in (
-        ("access", access, rules.ACCESS_TTL),
-        ("refresh", refresh, rules.REFRESH_TTL),
+    for kind, value, expires_at in (
+        ("access", access, now + rules.ACCESS_TTL),
+        ("refresh", refresh, rules.refresh_expires_at(now, family_started_at)),
     ):
         await repo.insert_token(
             s,
@@ -406,7 +468,7 @@ async def _issue(
             kind=kind,
             token_hash=rules.secret_hash(value),
             scopes=scopes,
-            expires_at=now + ttl,
+            expires_at=expires_at,
         )
     return Tokens(access, refresh, int(rules.ACCESS_TTL.total_seconds()), tuple(scopes))
 
@@ -454,10 +516,14 @@ async def exchange_code(
             failure = OAuthError("invalid_grant", "code_verifier does not match")
         elif resource is not None and not rules.resource_matches(row["resource"], resource):
             failure = OAuthError("invalid_target", "resource is not the one this code is for")
+        elif not (scopes := rules.effective_scopes(row["scopes"], row["grant_scopes"])):
+            failure = OAuthError("invalid_grant", "this connection no longer allows these scopes")
         else:
             await repo.mark_code_used(s, row["id"])
+            # The scopes consented in this sign-in, not the grant's: another install of
+            # the same app consenting to more later must not widen this one.
             tokens = await _issue(
-                s, workspace_id, row["grant_id"], row["id"], uuid4(), tuple(row["scopes"])
+                s, workspace_id, row["grant_id"], row["id"], uuid4(), scopes, row["created_at"]
             )
     if failure is not None:
         raise failure
@@ -490,8 +556,9 @@ async def refresh(
                 used_at=row["used_at"],
                 revoked_at=row["revoked_at"],
                 grant_revoked_at=row["grant_revoked_at"],
+                family_started_at=row["family_started_at"],
             )
-            have = tuple(row["scopes"])
+            have = rules.effective_scopes(row["scopes"], row["grant_scopes"])
             if verdict is rules.RefreshVerdict.reused:
                 await repo.revoke_family(s, row["family_id"])
                 logger.warning("a rotated refresh token came back; its family was revoked")
@@ -504,6 +571,10 @@ async def refresh(
                 )
             elif resource is not None and not rules.resource_matches(row["resource"], resource):
                 failure = OAuthError("invalid_target", "resource is not the one this token is for")
+            elif not have:
+                failure = OAuthError(
+                    "invalid_grant", "this connection no longer allows what this token was for"
+                )
             else:
                 try:
                     wanted = rules.parse_scopes(scope) if scope else have
@@ -514,7 +585,13 @@ async def refresh(
                 if failure is None:
                     await repo.mark_token_used(s, row["id"])
                     tokens = await _issue(
-                        s, workspace_id, row["grant_id"], row["code_id"], row["family_id"], wanted
+                        s,
+                        workspace_id,
+                        row["grant_id"],
+                        row["code_id"],
+                        row["family_id"],
+                        wanted,
+                        row["family_started_at"],
                     )
     if failure is not None:
         raise failure
@@ -563,15 +640,17 @@ async def verify_access(sm: Sessionmaker, token: str) -> AppAccess | None:
         row = await repo.live_access(s, rules.secret_hash(token))
         if row is None:
             return None
+        scopes = rules.effective_scopes(row["scopes"], row["grant_scopes"])
+        if not scopes:
+            return None
         await repo.touch_grant(s, row["grant_id"])
-    granted = set(row["grant_scopes"])
     return AppAccess(
         workspace_id=workspace_id,
         member_id=row["member_id"],
         grant_id=row["grant_id"],
         client_id=str(row["client_id"]),
         app_name=rules.client_label(row["client_name"], str(row["client_id"])),
-        scopes=tuple(sc for sc in row["scopes"] if sc in granted),
+        scopes=scopes,
         resource=str(row["resource"]),
         expires_at=row["expires_at"],
         row=dict(row),

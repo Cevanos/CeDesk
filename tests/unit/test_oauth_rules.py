@@ -265,7 +265,9 @@ def _refresh(**kw: datetime | None) -> oauth.RefreshVerdict:
         "grant_revoked_at": None,
     }
     args.update(kw)
-    return oauth.refresh_verdict(NOW, expires_at=NOW + timedelta(days=1), **args)
+    return oauth.refresh_verdict(
+        NOW, expires_at=NOW + timedelta(days=1), family_started_at=NOW - timedelta(days=1), **args
+    )
 
 
 def test_a_fresh_refresh_token_is_usable() -> None:
@@ -283,9 +285,56 @@ def test_a_revoked_grant_or_token_beats_everything() -> None:
 
 def test_an_expired_refresh_token_is_expired() -> None:
     verdict = oauth.refresh_verdict(
-        NOW, expires_at=NOW, used_at=None, revoked_at=None, grant_revoked_at=None
+        NOW,
+        expires_at=NOW,
+        used_at=None,
+        revoked_at=None,
+        grant_revoked_at=None,
+        family_started_at=NOW - timedelta(days=1),
     )
     assert verdict is oauth.RefreshVerdict.expired
+
+
+def test_a_sign_in_ends_90_days_after_its_code_however_often_it_is_refreshed() -> None:
+    started = NOW - oauth.FAMILY_MAX_AGE
+    verdict = oauth.refresh_verdict(
+        NOW,
+        expires_at=NOW + timedelta(days=20),  # a fresh, unused refresh token
+        used_at=None,
+        revoked_at=None,
+        grant_revoked_at=None,
+        family_started_at=started,
+    )
+    assert verdict is oauth.RefreshVerdict.expired
+    assert oauth.FAMILY_MAX_AGE == timedelta(days=90)
+
+
+def test_a_new_refresh_token_never_outlives_its_family() -> None:
+    assert oauth.refresh_expires_at(NOW, NOW) == NOW + oauth.REFRESH_TTL
+    late = NOW - timedelta(days=80)
+    assert oauth.refresh_expires_at(NOW, late) == late + oauth.FAMILY_MAX_AGE
+
+
+def test_a_token_keeps_its_own_sign_ins_scopes_within_the_grant() -> None:
+    # Install A consented read; install B of the same app later consented read write.
+    assert oauth.effective_scopes(["read"], ["read", "write"]) == ("read",)
+    # A narrower consent later takes write away from an earlier sign-in's tokens.
+    assert oauth.effective_scopes(["read", "write"], ["read"]) == ("read",)
+    assert oauth.effective_scopes(["write"], ["read"]) == ()
+
+
+def test_a_metadata_documents_links_that_are_not_https_are_dropped() -> None:
+    client = oauth.parse_metadata_document(
+        "https://chatgpt.com/oauth/client.json",
+        _doc(client_uri="javascript:alert(1)", logo_uri="http://chatgpt.com/logo.png"),
+    )
+    assert client.client_uri is None and client.logo_uri is None
+    client = oauth.parse_metadata_document(
+        "https://chatgpt.com/oauth/client.json",
+        _doc(client_uri="https://chatgpt.com", logo_uri="https://chatgpt.com/l.png"),
+    )
+    assert client.client_uri == "https://chatgpt.com"
+    assert client.logo_uri == "https://chatgpt.com/l.png"
 
 
 def test_an_access_token_is_live_until_it_expires_or_is_revoked() -> None:

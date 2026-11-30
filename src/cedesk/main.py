@@ -91,6 +91,7 @@ from cedesk.helpdesk.domain import transcript as transcript_rules
 from cedesk.helpdesk.service import apps as apps_service
 from cedesk.helpdesk.service import jira as jira_service
 from cedesk.helpdesk.service import limits as limits_service
+from cedesk.helpdesk.service import oauth as oauth_service
 from cedesk.helpdesk.service.errors import ServiceError, TooManyAttempts
 from cedesk.helpdesk.service.imports.framework import make_importers, retry_policy
 from cedesk.helpdesk.service.live import LiveCache
@@ -267,6 +268,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # client metadata document (through the egress guard; tests replace it).
     app.state.oauth_server = oauth_api.auth_server(settings)
     app.state.oauth_fetch = make_fetch()
+    app.state.oauth_refused_documents = oauth_service.RefusedDocuments()
     if (
         settings.mcp_enabled
         and settings.env is not Env.dev

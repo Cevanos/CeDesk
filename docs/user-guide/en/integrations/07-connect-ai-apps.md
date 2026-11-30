@@ -162,7 +162,7 @@ An app also stops when your account is deactivated, and asks you to connect agai
 |-------|-------|
 | Requests per connected app | 120 a minute (self-hosted: CEDESK_MCP_REQUESTS_PER_MINUTE). Over it, the app is asked to wait. |
 | Sign-in requests | 60 a minute per network address; 20 new app registrations an hour per network address. |
-| Sign-in token | Lasts 1 hour; the app renews it by itself for up to 30 days of use. |
+| Sign-in token | Lasts 1 hour; the app renews it by itself for up to 30 days of use, and one connection lasts at most 90 days before the app asks you to connect again. |
 | Approval page | Works for 10 minutes. After that, start again from the app. |
 | One ticket | The latest 50 messages; each message is cut at 4,000 characters. |
 | One search | Up to 50 tickets a page (search for ChatGPT: 10). |
