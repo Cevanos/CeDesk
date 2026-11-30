@@ -67,13 +67,19 @@ async def add_message(
     kind: MessageKind,
     body: str,
     who: str,
+    acting: str | None = None,
     mentions: Sequence[UUID] = (),
     attachment_ids: Sequence[UUID] = (),
 ) -> UUID:
     """Saves a reply or note inside the caller's transaction, with the ticket locked:
     fills a reply's placeholders, sends the uploaded files with it, notifies the
     @mentioned and writes `message.created`. Permissions and the mention list are the
-    caller's job (`post_message`, macros)."""
+    caller's job (`post_message`, macros).
+
+    `who` is the member's own name: the customer sees it (the author, {{agent.name}}, the
+    email signature), so it never says how the reply was sent. `acting` ("Neha via
+    Claude", `Caller.acting`) is for the team's notifications only; None means `who`."""
+    said = acting or who
     ticket_id = detail["id"]
     if kind is MessageKind.reply and not detail["accepted"]:
         raise Conflict(NOT_ACCEPTED)  # md 7.1 point 3: a handover waits for Accept
@@ -118,7 +124,7 @@ async def add_message(
         # Followers hear of every public reply (plan 1.5), not the one who wrote it.
         await followers.tell(
             s, caller.workspace_id, ticket_id,
-            f"{who} replied on {label(detail['number'])}: {detail['subject']}",
+            f"{said} replied on {label(detail['number'])}: {detail['subject']}",
             exclude=[caller.member_id],
         )  # fmt: skip
     else:
@@ -130,7 +136,7 @@ async def add_message(
         await followers.follow(s, caller.workspace_id, ticket_id, mentions)
         others = [m for m in mentions if m != caller.member_id]
         if others:
-            text = f"{who} mentioned you on {label(detail['number'])}: {detail['subject']}"
+            text = f"{said} mentioned you on {label(detail['number'])}: {detail['subject']}"
             await repo.notify(
                 s,
                 workspace_id=caller.workspace_id,
@@ -203,8 +209,8 @@ async def post_message(
             raise Invalid("You can only mention active members of this workspace.")
 
         message_id = await add_message(
-            s, caller, detail, kind=kind, body=body, who=who, mentions=mentions,
-            attachment_ids=attachment_ids,
+            s, caller, detail, kind=kind, body=body, who=who, acting=caller.acting(who),
+            mentions=mentions, attachment_ids=attachment_ids,
         )  # fmt: skip
         await idempotency.remember(s, caller, idem, message_id)
         row = await repo.get_message(s, message_id)

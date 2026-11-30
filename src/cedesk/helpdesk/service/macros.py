@@ -283,7 +283,10 @@ async def run_macro(
             raise Conflict(NOT_ACCEPTED)
 
         me = await ticket_repo.member_brief(s, caller.member_id)
-        who = caller.acting(str(me["name"]) if me else "someone")
+        name = str(me["name"]) if me else "someone"
+        # History lines say how the macro was run ("Neha via Claude"); the customer only
+        # ever sees the member's own name.
+        who = caller.acting(name)
         types = await rule_repo.names(s, "hd_ticket_type")
         teams = await rule_repo.names(s, "hd_team")
         state = rule_engine.State(
@@ -297,7 +300,9 @@ async def run_macro(
         for step in steps:
             if isinstance(step, engine.Reply | engine.Note):
                 kind = MessageKind.reply if isinstance(step, engine.Reply) else MessageKind.note
-                await add_message(s, caller, detail, kind=kind, body=step.text, who=who)
+                await add_message(
+                    s, caller, detail, kind=kind, body=step.text, who=name, acting=who
+                )
                 done.append("Reply sent" if kind is MessageKind.reply else "Note added")
             else:
                 state, said = rule_engine.act(step, state, types, teams)

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient, Response
@@ -17,7 +17,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from cedesk.client_documents import Fetched, FetchFailed
 from cedesk.db import make_engine, make_sessionmaker, workspace_session
 from cedesk.helpdesk.domain import oauth as rules
-from cedesk.helpdesk.service import rate_limits
+from cedesk.helpdesk.domain.auth import Caller
+from cedesk.helpdesk.domain.permissions import Role
+from cedesk.helpdesk.service import macros, rate_limits
 from cedesk.main import create_app
 from cedesk.settings import Settings
 from tests.conftest import APP_URL
@@ -754,3 +756,46 @@ async def test_metadata_document_fetches_are_limited_and_refusals_remembered(
         third = await authorize(c, f"https://third-{uuid4().hex[:8]}.example/client.json")
         assert third.status_code == 429
         assert len(fetched) == 2
+
+
+async def test_a_reply_through_an_app_shows_the_customer_the_members_own_name(
+    c: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    slug = await new_workspace(app_sessionmaker)
+    tokens = await connect(c, slug)
+    session = tokens["session"]
+    ticket = ok(
+        await c.post(
+            "/api/v1/tickets",
+            json={"subject": "Refund", "contact": {"email": "c@example.com", "name": "C"}},
+            headers=bearer(session),
+        ),
+        201,
+    )
+    sent = await result(
+        c, tokens["access_token"], "reply_to_ticket", ticket_id=ticket["id"],
+        body="Thanks, {{agent.name}} here.",
+    )  # fmt: skip
+    assert not sent.get("isError"), sent
+    # A macro with a reply, run as the member through the app.
+    macro = ok(
+        await c.post(
+            "/api/v1/macros",
+            json={"name": "Sign", "steps": [{"type": "reply", "body": "Best, {{agent.name}}"}]},
+            headers=bearer(session),
+        ),
+        201,
+    )
+    me = ok(await c.get("/api/v1/me", headers=bearer(session)))["member"]
+    workspace_id = await workspace_for_slug_id(app_sessionmaker, slug)
+    via = Caller(workspace_id, UUID(me["id"]), Role.admin, uuid4(), via_app="Claude")
+    await macros.run_macro(app_sessionmaker, via, UUID(ticket["id"]), UUID(macro["id"]))
+
+    page = ok(await c.get(f"/api/v1/tickets/{ticket['id']}/messages", headers=bearer(session)))
+    replies = [m for m in page["messages"] if m["kind"] == "agent"]
+    assert {m["body"] for m in replies} == {"Thanks, Admin here.", "Best, Admin"}
+    assert {m["author_name"] for m in replies} == {"Admin"}
+    assert not any("via Claude" in m["body"] for m in replies)
+    # How it was sent stays in the team's history.
+    lines = [m["body"] for m in page["messages"] if m["kind"] == "system"]
+    assert any("Admin via Claude" in line for line in lines), lines
