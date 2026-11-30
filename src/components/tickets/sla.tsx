@@ -71,6 +71,7 @@ const BAR = {
   close: "bg-warning",
   breached: "bg-danger",
   met: "bg-success",
+  no_reply: "bg-border-strong",
 } as const;
 
 function ClockRow({
@@ -82,18 +83,21 @@ function ClockRow({
   clock: TicketSla["first_reply"];
   paused: boolean;
 }) {
-  const breached = clock.state === "breached" || (clock.state !== "met" && clock.minutes_left < 0);
+  // A stopped clock (met, or resolved without a reply) is never "overdue".
+  const stopped = clock.state === "met" || clock.state === "no_reply";
+  const breached = clock.state === "breached" || (!stopped && clock.minutes_left < 0);
   const state = breached ? "breached" : clock.state;
-  const used =
-    clock.state === "met"
-      ? 1
-      : Math.min(1, Math.max(0, 1 - clock.minutes_left / Math.max(1, clock.target_minutes)));
+  const used = stopped
+    ? 1
+    : Math.min(1, Math.max(0, 1 - clock.minutes_left / Math.max(1, clock.target_minutes)));
   const text =
     clock.state === "met"
       ? "Met"
-      : breached
-        ? `Overdue ${formatMinutes(clock.minutes_left)}`
-        : `${formatMinutes(clock.minutes_left)} left`;
+      : clock.state === "no_reply"
+        ? "Closed without reply"
+        : breached
+          ? `Overdue ${formatMinutes(clock.minutes_left)}`
+          : `${formatMinutes(clock.minutes_left)} left`;
   return (
     <div>
       <div className="flex items-baseline justify-between gap-2 text-sm">
@@ -107,7 +111,7 @@ function ClockRow({
                 : "text-muted-foreground"
           }
         >
-          {paused && clock.state !== "met" ? "Paused" : text}
+          {paused && !stopped ? "Paused" : text}
         </span>
       </div>
       <div
@@ -125,7 +129,7 @@ function ClockRow({
       </div>
       <p className="mt-1 text-[11px] text-subtle-foreground">
         Target {formatMinutes(clock.target_minutes)}
-        {clock.state !== "met" && ` · due ${formatDateTime(clock.due_at)}`}
+        {!stopped && ` · due ${formatDateTime(clock.due_at)}`}
       </p>
     </div>
   );

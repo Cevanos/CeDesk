@@ -34,11 +34,16 @@ export interface Cutover {
 /* ---------- #3 Workflow debugger ---------- */
 
 export type ReplayState = "queued" | "running" | "done" | "failed" | "cancelled";
+export interface ReplayChange {
+  field: string;
+  before?: string | null;
+  after?: string | null;
+}
 export interface ReplaySample {
   ticket_id?: string | null;
   number?: number | string | null;
   subject?: string | null;
-  changes?: Record<string, { old?: unknown; new?: unknown; from?: unknown; to?: unknown }> | null;
+  changes?: ReplayChange[] | null;
   said?: string[] | null;
 }
 export interface ReplayConflict {

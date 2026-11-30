@@ -8,7 +8,8 @@ export type AgentStatus = "available" | "on_break" | "transfers_only" | "offline
 export type ChannelGroup = "email" | "chat" | "messaging";
 /** `reply` is what you send; a sent reply comes back as `agent`. `ai` is Cevanos's AI. */
 export type MessageKind = "customer" | "agent" | "ai" | "note" | "system" | "reply";
-export type SlaState = "on_track" | "close" | "breached" | "met";
+/** `no_reply`: first-reply clock only; resolved in time without any agent reply (not "met"). */
+export type SlaState = "on_track" | "close" | "breached" | "met" | "no_reply";
 export type SlaKind = "first_reply" | "resolve";
 export type Delivery = "pending" | "sent" | "failed";
 export type ScanStatus =
@@ -435,6 +436,8 @@ export interface ReportSummary {
   first_reply_minutes: number | null;
   resolve_minutes: number | null;
   sla_met_pct: number | null;
+  /** Resolved in time without any reply: left out of `sla_met_pct`. */
+  sla_no_reply?: number | null;
   csat_average: number | null;
   csat_count: number | null;
   /** Open tickets already past an SLA target. */
