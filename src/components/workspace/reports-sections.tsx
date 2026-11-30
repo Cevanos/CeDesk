@@ -36,6 +36,9 @@ export const count = (n: number | null) => (n === null ? dash : n.toLocaleString
 export const mins = (n: number | null) => (n === null ? dash : formatMinutes(n));
 export const percent = (n: number | null) => (n === null ? dash : `${Math.round(n * 10) / 10}%`);
 export const rating = (n: number | null) => (n === null ? dash : n.toFixed(1));
+/** Under "SLA met": tickets resolved in time without any reply, which the % leaves out. */
+export const slaNoReplyHint = (n: number | null | undefined) =>
+  n ? `${n.toLocaleString()} closed without reply (not counted)` : undefined;
 
 export function ReportSkeleton() {
   return (
@@ -130,6 +133,7 @@ export function ReportData({ data, stale }: { data: TeamReport; stale: boolean }
             icon={ShieldCheck}
             label="SLA met"
             value={percent(s.sla_met_pct)}
+            hint={slaNoReplyHint(s.sla_no_reply)}
             tone="bg-success-soft text-success"
           />
           <Tile
