@@ -7,6 +7,7 @@ import {
   Filter,
   Mail,
   Phone,
+  Plus,
   Search,
   Settings2,
   Star,
@@ -21,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { ImportDialog } from "@/components/contacts/import-dialog";
+import { NewContactDialog } from "@/components/contacts/new-contact-dialog";
 import { SegmentNameDialog, SegmentsPanel } from "@/components/contacts/segments-panel";
 import { AiBadge, AiPanel } from "@/components/ui/ai";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -339,6 +341,7 @@ export function ContactsView() {
   const canImport = hasAction(user, "manage_contacts");
   const canExport = hasAction(user, "export_contacts");
   const canSegment = hasAction(user, "manage_segments");
+  const canCreate = hasAction(user, "change_fields");
 
   const fields = useContactFields();
   const [filters, setFilters] = useState<ContactFilters>(EMPTY_FILTERS);
@@ -353,6 +356,7 @@ export function ContactsView() {
   /** The segment whose filters are being changed in the list. */
   const [editing, setEditing] = useState<Segment | null>(null);
   const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const updateSegment = useSaveSegment();
@@ -434,6 +438,11 @@ export function ContactsView() {
                 }}
               >
                 {!exporting && <Download className="size-4" />} Export CSV
+              </Button>
+            )}
+            {canCreate && (
+              <Button onClick={() => setAdding(true)}>
+                <Plus className="size-4" /> New contact
               </Button>
             )}
           </>
@@ -655,6 +664,7 @@ export function ContactsView() {
       </div>
 
       <ImportDialog open={importing} onClose={() => setImporting(false)} />
+      <NewContactDialog open={adding} onClose={() => setAdding(false)} />
       <SegmentNameDialog
         open={saving}
         filters={filters}
