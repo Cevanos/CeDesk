@@ -781,7 +781,7 @@ async def test_a_reply_through_an_app_shows_the_customer_the_members_own_name(
     macro = ok(
         await c.post(
             "/api/v1/macros",
-            json={"name": "Sign", "steps": [{"type": "reply", "body": "Best, {{agent.name}}"}]},
+            json={"name": "Sign", "steps": [{"kind": "reply", "text": "Best, {{agent.name}}"}]},
             headers=bearer(session),
         ),
         201,
