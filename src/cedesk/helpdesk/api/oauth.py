@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from mcp.shared.auth import OAuthMetadata
 from pydantic import BaseModel, Field
 
-from cedesk.client_documents import DocumentFetch
+from cedesk.client_documents import DocumentFetch, Fetched
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep, SettingsDep, client_ip
 from cedesk.helpdesk.api.schemas import Body
 from cedesk.helpdesk.domain import oauth as rules
@@ -52,9 +52,21 @@ def _server(request: Request) -> AuthServer:
     return server
 
 
-def _fetch(request: Request) -> DocumentFetch:
+def _fetch(request: Request, sm: Sessionmaker, settings: Settings) -> DocumentFetch:
+    """The metadata-document fetch, counted per client address before it goes out: each
+    sign-in naming a new https client_id would otherwise make this server fetch a URL."""
     fetch: DocumentFetch = request.app.state.oauth_fetch
-    return fetch
+
+    async def limited(url: str) -> Fetched:
+        await _limit(request, sm, "oauth_document", settings.oauth_document_fetches_per_hour, 3600)
+        return await fetch(url)
+
+    return limited
+
+
+def _refused(request: Request) -> oauth.RefusedDocuments:
+    refused: oauth.RefusedDocuments = request.app.state.oauth_refused_documents
+    return refused
 
 
 def _oauth_error(exc: OAuthError, *, basic: bool = False) -> JSONResponse:
@@ -150,7 +162,9 @@ async def _authorize(
 ) -> Response:
     await _limit(request, sm, "oauth", settings.oauth_requests_per_minute, 60)
     try:
-        url = await oauth.start_authorization(sm, _server(request), params, _fetch(request))
+        url = await oauth.start_authorization(
+            sm, _server(request), params, _fetch(request, sm, settings), _refused(request)
+        )
     except ClientUnknown as exc:
         return PlainTextResponse(
             f"This sign-in can't continue: {exc.reason}", status_code=400, headers=_NO_STORE
@@ -210,7 +224,8 @@ async def _client_from(request: Request, sm: Sessionmaker, form: Mapping[str, st
     summary="Exchange a code, or refresh (form-encoded, RFC 6749)",
     description="`grant_type=authorization_code` (with `code`, `code_verifier`, "
     "`redirect_uri`) or `refresh_token`. Refresh tokens rotate: a used one presented again "
-    "revokes every token from that sign-in. Access tokens last an hour, refresh tokens 30 days.",
+    "revokes every token from that sign-in. Access tokens last an hour, refresh tokens 30 days, "
+    "and one sign-in at most 90 days however often it is refreshed.",
 )
 async def token(request: Request, sm: SessionmakerDep, settings: SettingsDep) -> JSONResponse:
     await _limit(request, sm, "oauth", settings.oauth_requests_per_minute, 60)

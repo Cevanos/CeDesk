@@ -124,6 +124,7 @@ them; over a limit: 429 with `Retry-After`.
 | `CEDESK_MCP_REQUESTS_PER_MINUTE` | `120` | Requests to `/mcp` per connected app (one member's grant) per minute. | api | no |
 | `CEDESK_OAUTH_REQUESTS_PER_MINUTE` | `60` | Requests to `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` per client address per minute. | api | no |
 | `CEDESK_OAUTH_REGISTRATIONS_PER_HOUR` | `20` | App registrations (`/oauth/register`) per client address per hour. | api | no |
+| `CEDESK_OAUTH_DOCUMENT_FETCHES_PER_HOUR` | `30` | Client ID Metadata Documents fetched for sign-ins from one client address per hour: each `/oauth/authorize` naming an https `client_id` that isn't cached is an outbound fetch. A document that was refused (could not be fetched, or not valid) is refused again for 5 minutes without fetching. | api | no |
 
 ## Limits per address (abuse protection)
 

@@ -13,6 +13,7 @@ Request path, outermost first:
 """
 
 import json
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -60,14 +61,44 @@ INSTRUCTIONS = (
 
 
 class Verifier(TokenVerifier):
-    """An MCP access token -> the SDK's `AccessToken`, carrying our `AppAccess`."""
+    """An MCP access token -> the SDK's `AccessToken`, carrying our `AppAccess`.
 
-    def __init__(self, get_sm: GetSessionmaker) -> None:
+    A refused token is remembered for `REFUSED_SECONDS` (by its hash, in this process), so
+    a client retrying a dead token costs no database lookup each time. A token that turns
+    valid again (its member reactivated) waits at most those seconds.
+    """
+
+    REFUSED_SECONDS = 10.0
+    REFUSED_MAX = 10_000
+
+    def __init__(
+        self, get_sm: GetSessionmaker, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self._get_sm = get_sm
+        self._clock = clock
+        self._refused: dict[bytes, float] = {}
+
+    def _was_refused(self, key: bytes) -> bool:
+        until = self._refused.get(key)
+        if until is None:
+            return False
+        if until <= self._clock():
+            del self._refused[key]
+            return False
+        return True
+
+    def _refuse(self, key: bytes) -> None:
+        while len(self._refused) >= self.REFUSED_MAX:
+            del self._refused[next(iter(self._refused))]
+        self._refused[key] = self._clock() + self.REFUSED_SECONDS
 
     async def verify_token(self, token: str) -> AccessToken | None:
+        key = oauth_rules.secret_hash(token)
+        if self._was_refused(key):
+            return None
         found = await oauth.verify_access(self._get_sm(), token)
         if found is None:
+            self._refuse(key)
             return None
         return AccessToken(
             token=token,

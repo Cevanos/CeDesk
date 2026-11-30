@@ -213,6 +213,12 @@ class Settings(BaseSettings):
     oauth_registrations_per_hour: int = Field(
         default=20, ge=1, description="App registrations (/oauth/register) per address per hour."
     )
+    oauth_document_fetches_per_hour: int = Field(
+        default=30,
+        ge=1,
+        description="Client ID Metadata Documents fetched for sign-ins from one client address "
+        "per hour (each new https client_id at /oauth/authorize is an outbound fetch).",
+    )
     tls_ask_key: SecretStr | None = Field(
         default=None,
         description="Turns on custom help-center domains (feature-gap plan 4.2). Caddy's "

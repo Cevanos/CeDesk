@@ -658,3 +658,99 @@ async def test_mcp_requests_per_connection_are_limited(app_sessionmaker: Sm) -> 
         ]
         assert codes[:2] == [200, 200]
         assert codes[2] == 429
+
+
+# --- Review fixes --------------------------------------------------------------------
+
+
+async def _sign_in_again(
+    c: AsyncClient, client_id: str, session: str, scope: str
+) -> dict[str, Any]:
+    """Another install of the same app (same client_id) connecting the same member."""
+    r = await authorize(c, client_id, scope=scope)
+    assert r.status_code == 302, r.text
+    back = _query(await consent(c, session, r.headers["location"]))
+    out: dict[str, Any] = ok(
+        await token(
+            c, grant_type="authorization_code", code=back["code"], code_verifier=VERIFIER,
+            redirect_uri=REDIRECT, client_id=client_id, resource=RESOURCE,
+        )
+    )  # fmt: skip
+    return out
+
+
+async def test_a_sign_in_keeps_its_own_scopes_when_the_same_app_is_allowed_more_elsewhere(
+    c: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    slug = await new_workspace(app_sessionmaker)
+    first = await connect(c, slug, scope="read")
+    second = await _sign_in_again(c, first["client_id"], first["session"], "read write")
+    assert second["scope"] == "read write"
+    # The first install's tokens never gain write, before or after a refresh.
+    assert (await call(c, first["access_token"], "create_team", name="A")).status_code == 403
+    form = {"grant_type": "refresh_token", "client_id": first["client_id"]}
+    rotated = ok(await token(c, **form, refresh_token=first["refresh_token"]))
+    assert rotated["scope"] == "read"
+    assert (await call(c, rotated["access_token"], "create_team", name="A")).status_code == 403
+    wider = await token(c, **form, refresh_token=rotated["refresh_token"], scope="read write")
+    assert wider.json()["error"] == "invalid_scope"
+    assert (await call(c, second["access_token"], "create_team", name="B")).status_code == 200
+
+
+async def test_a_narrower_consent_takes_scopes_from_earlier_tokens_and_empty_refuses(
+    c: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    slug = await new_workspace(app_sessionmaker)
+    first = await connect(c, slug, scope="write")
+    await _sign_in_again(c, first["client_id"], first["session"], "read")
+    # "write" from the first sign-in, "read" on the grant now: nothing left.
+    assert (await call(c, first["access_token"], "list_teams")).status_code == 401
+    r = await token(
+        c, grant_type="refresh_token", client_id=first["client_id"],
+        refresh_token=first["refresh_token"],
+    )  # fmt: skip
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+
+
+async def test_a_sign_in_ends_90_days_after_it_began(c: AsyncClient, app_sessionmaker: Sm) -> None:
+    slug = await new_workspace(app_sessionmaker)
+    tokens = await connect(c, slug)
+    form = {"grant_type": "refresh_token", "client_id": tokens["client_id"]}
+    rotated = ok(await token(c, **form, refresh_token=tokens["refresh_token"]))
+    workspace_id = await workspace_for_slug_id(app_sessionmaker, slug)
+    async with workspace_session(app_sessionmaker, workspace_id) as s:
+        await s.execute(
+            text(
+                "UPDATE oauth_code SET created_at = now() - interval '91 days' WHERE code_hash = :h"
+            ),
+            {"h": rules.secret_hash(tokens["code"])},
+        )
+    r = await token(c, **form, refresh_token=rotated["refresh_token"])
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+
+
+async def test_metadata_document_fetches_are_limited_and_refusals_remembered(
+    app_sessionmaker: Sm,
+) -> None:
+    fetched: list[str] = []
+
+    async def counting(url: str) -> Fetched:
+        fetched.append(url)
+        return await fake_fetch(url)
+
+    app = create_app(_settings(oauth_document_fetches_per_hour=2))
+    app.state.sessionmaker = app_sessionmaker
+    app.state.oauth_fetch = counting
+    # An address of its own: the limit counts per address for an hour.
+    address = f"10.{uuid4().int % 250}.{uuid4().int % 250}.{uuid4().int % 250}"
+    transport = ASGITransport(app=app, client=(address, 40000))
+    async with AsyncClient(transport=transport, base_url=ISSUER) as c:
+        gone = f"https://gone-{uuid4().hex[:8]}.example/client.json"
+        for _ in range(3):
+            assert (await authorize(c, gone)).status_code == 400
+        assert fetched == [gone]  # refused once, then answered from memory
+        other = f"https://other-{uuid4().hex[:8]}.example/client.json"
+        assert (await authorize(c, other)).status_code == 400
+        third = await authorize(c, f"https://third-{uuid4().hex[:8]}.example/client.json")
+        assert third.status_code == 429
+        assert len(fetched) == 2

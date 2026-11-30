@@ -19,7 +19,7 @@ import hmac
 import json
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -32,6 +32,9 @@ from uuid import UUID
 CODE_TTL = timedelta(seconds=60)
 ACCESS_TTL = timedelta(hours=1)
 REFRESH_TTL = timedelta(days=30)
+# One sign-in (a refresh-token family) lasts at most this long from its code, however often
+# it is refreshed; then the member connects the app again.
+FAMILY_MAX_AGE = timedelta(days=90)
 
 # A tool still checks the member's own capabilities; the scope only narrows what
 # the member let this client do.
@@ -290,11 +293,19 @@ def _optional_text(doc: dict[str, object], key: str, limit: int) -> str | None:
     return value[:limit] or None
 
 
+def _https_text_or_none(doc: dict[str, object], key: str) -> str | None:
+    """A link the consent screen and Connected apps may show: https only. Anything else in
+    a fetched document is dropped rather than refusing the whole document."""
+    value = _optional_text(doc, key, _MAX_URI)
+    return value if value is not None and urlsplit(value).scheme == "https" else None
+
+
 def parse_metadata_document(client_id: str, doc: object) -> ClientDocument:
     """The fetched document, checked. It speaks only for the URL it came from.
 
     `client_id` in the document must equal the URL. The client is public: a
     document that asks for a secret-based token endpoint method is refused.
+    `client_uri` and `logo_uri` that are not https are dropped.
     """
     if not isinstance(doc, dict):
         raise OAuthRuleError("client metadata document must be a JSON object")
@@ -311,8 +322,8 @@ def parse_metadata_document(client_id: str, doc: object) -> ClientDocument:
     return ClientDocument(
         client_id=client_id,
         client_name=_optional_text(doc, "client_name", 200),
-        client_uri=_optional_text(doc, "client_uri", _MAX_URI),
-        logo_uri=_optional_text(doc, "logo_uri", _MAX_URI),
+        client_uri=_https_text_or_none(doc, "client_uri"),
+        logo_uri=_https_text_or_none(doc, "logo_uri"),
         redirect_uris=check_redirect_uris(raw),
     )
 
@@ -365,14 +376,28 @@ def refresh_verdict(
     used_at: datetime | None,
     revoked_at: datetime | None,
     grant_revoked_at: datetime | None,
+    family_started_at: datetime,
 ) -> RefreshVerdict:
     if revoked_at is not None or grant_revoked_at is not None:
         return RefreshVerdict.revoked
     if used_at is not None:
         return RefreshVerdict.reused
-    if now >= expires_at:
+    if now >= expires_at or now >= family_started_at + FAMILY_MAX_AGE:
         return RefreshVerdict.expired
     return RefreshVerdict.usable
+
+
+def refresh_expires_at(now: datetime, family_started_at: datetime) -> datetime:
+    """A new refresh token's expiry: REFRESH_TTL, never past the family's absolute end."""
+    return min(now + REFRESH_TTL, family_started_at + FAMILY_MAX_AGE)
+
+
+def effective_scopes(token_scopes: Sequence[str], grant_scopes: Sequence[str]) -> tuple[str, ...]:
+    """What a token may do: the scopes consented in its own sign-in, and only those the
+    grant still holds. One app consented again elsewhere (a wider grant) adds nothing to
+    an earlier sign-in's tokens; a narrower consent takes scopes away from them."""
+    granted = set(grant_scopes)
+    return tuple(sc for sc in dict.fromkeys(token_scopes) if sc in granted)
 
 
 def access_is_live(

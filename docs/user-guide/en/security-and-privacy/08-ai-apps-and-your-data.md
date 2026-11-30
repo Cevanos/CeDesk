@@ -58,7 +58,7 @@ For each connected app CeDesk keeps:
 | Whether it was approved after a single sign-on sign-in | Single sign-on then counts as two-step sign-in for that connection. |
 | Fingerprints (SHA-256 hashes) of its sign-in codes and tokens, with their expiry times | To check a token without storing it. The codes and tokens themselves are never stored and can't be read back. |
 
-Sign-in codes last 60 seconds and can be used once. Access tokens last 1 hour; renewal tokens last 30 days and are replaced on every use. Ended codes and tokens are deleted a day after they end.
+Sign-in codes last 60 seconds and can be used once. Access tokens last 1 hour; renewal tokens last 30 days and are replaced on every use, and one sign-in ends 90 days after it began however often it is renewed. Ended codes and tokens are deleted a day after they end.
 
 What the app does shows as "(member) via (app)": on the ticket for its replies, notes and changes, and in the [audit log](audit-log.md) for setup changes. Approving and disconnecting an app are in the audit log too. CeDesk records changes, not what the app read.
 

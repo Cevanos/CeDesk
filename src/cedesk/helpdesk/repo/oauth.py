@@ -233,8 +233,9 @@ async def code_for_update(session: AsyncSession, code_hash: bytes) -> Row | None
     result = await session.execute(
         text(
             "SELECT c.id, c.grant_id, c.redirect_uri, c.redirect_uri_explicit, "
-            "c.code_challenge, c.scopes, c.resource, c.expires_at, c.used_at, "
-            "g.client_id, g.member_id, g.revoked_at AS grant_revoked_at, m.is_active "
+            "c.code_challenge, c.scopes, c.resource, c.expires_at, c.used_at, c.created_at, "
+            "g.client_id, g.member_id, g.scopes AS grant_scopes, "
+            "g.revoked_at AS grant_revoked_at, m.is_active "
             "FROM oauth_code c JOIN oauth_grant g ON g.id = c.grant_id "
             "JOIN member m ON m.id = g.member_id "
             "WHERE c.code_hash = :hash FOR UPDATE OF c"
@@ -295,13 +296,17 @@ async def insert_token(
 
 
 async def token_for_update(session: AsyncSession, token_hash: bytes) -> Row | None:
-    """A token, locked, with its grant and whether the member is still active."""
+    """A token, locked, with its grant, whether the member is still active, and when its
+    family began (its code's creation: one code starts one family, and the code is kept
+    while any of the family's tokens is)."""
     result = await session.execute(
         text(
             "SELECT t.id, t.kind, t.grant_id, t.code_id, t.family_id, t.expires_at, "
             "t.used_at, t.revoked_at, t.scopes, g.client_id, g.member_id, g.resource, "
-            "g.revoked_at AS grant_revoked_at, m.is_active "
+            "g.scopes AS grant_scopes, g.revoked_at AS grant_revoked_at, m.is_active, "
+            "c.created_at AS family_started_at "
             "FROM oauth_token t JOIN oauth_grant g ON g.id = t.grant_id "
+            "JOIN oauth_code c ON c.id = t.code_id "
             "JOIN member m ON m.id = g.member_id "
             "WHERE t.token_hash = :hash FOR UPDATE OF t"
         ),
