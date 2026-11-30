@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 
 import { qs } from "@/lib/api/client";
 import {
+  attributeFromText,
   describeFilters,
   EMPTY_FILTERS,
+  existingContactId,
   filtersToQuery,
   filtersToSegment,
   isFiltered,
   keyFromLabel,
+  nameFromEmail,
   segmentToFilters,
   showValue,
 } from "@/lib/contacts";
@@ -65,5 +68,27 @@ describe("helpers", () => {
     expect(showValue("")).toBe("—");
     expect(showValue(false)).toBe("No");
     expect(showValue(12)).toBe("12");
+  });
+});
+
+describe("adding a customer", () => {
+  it("names them by the part of the address before @", () => {
+    expect(nameFromEmail(" ana.silva@shop.test ")).toBe("ana.silva");
+    expect(nameFromEmail("no-at-sign")).toBe("no-at-sign");
+    expect(nameFromEmail("")).toBe("");
+    expect(nameFromEmail(`${"a".repeat(200)}@x.test`)).toHaveLength(120);
+  });
+
+  it("finds the existing customer in a 409's details", () => {
+    expect(existingContactId([{ field: "email", contact_id: "c1" }])).toBe("c1");
+    expect(existingContactId([{ field: "email", message: "x" }])).toBeUndefined();
+    expect(existingContactId(undefined)).toBeUndefined();
+  });
+
+  it("reads typed attribute values by kind", () => {
+    expect(attributeFromText("number", " 12 ")).toBe(12);
+    expect(attributeFromText("number", "many")).toBe("invalid");
+    expect(attributeFromText("text", "  ")).toBeNull();
+    expect(attributeFromText("select", "pro")).toBe("pro");
   });
 });
