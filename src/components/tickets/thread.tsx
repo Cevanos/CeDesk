@@ -155,7 +155,7 @@ function ResendDialog({
             { messageId: message.id, ...(address !== original ? { to: address } : {}) },
             {
               onSuccess: (r) => {
-                toast.success(`Sending again to ${r.to}`);
+                toast.success(`Sending again to ${r.to.join(", ")}`);
                 onClose();
               },
               onError: (e) =>

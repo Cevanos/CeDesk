@@ -155,6 +155,7 @@ const labelOf = (key: string) =>
 
 const ICON: Record<CheckStatus, { Icon: typeof CheckCircle2; cls: string; text: string }> = {
   ok: { Icon: CheckCircle2, cls: "text-success", text: "OK" },
+  warning: { Icon: AlertTriangle, cls: "text-warning", text: "Warning" },
   problem: { Icon: XCircle, cls: "text-danger", text: "Problem" },
   skipped: { Icon: MinusCircle, cls: "text-subtle-foreground", text: "Skipped" },
 };
