@@ -18,7 +18,7 @@ import { SnoozeMenu } from "@/components/tickets/inbox/snooze";
 import { Dialog, MenuItem, Popover } from "@/components/ui/overlay";
 import { Button, Input } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
-import { BULK_MAX, useBulkTickets } from "@/hooks/use-inbox-tools";
+import { BULK_MAX, useBulkTickets, useUndoBulk } from "@/hooks/use-inbox-tools";
 import { useAgents, useTeams } from "@/hooks/use-workspace";
 import type { BulkAction, BulkResult, BulkResultItem } from "@/lib/api/types";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
@@ -52,11 +52,15 @@ export function BulkBar({
 }) {
   const { user, perms } = useCurrentUser();
   const bulk = useBulkTickets();
+  const undo = useUndoBulk();
   const agents = useAgents();
   const teams = useTeams();
   const [problems, setProblems] = useState<BulkResultItem[] | null>(null);
   const tooMany = ids.length > BULK_MAX;
-  const busy = bulk.isPending;
+  const busy = bulk.isPending || undo.isPending;
+
+  // The hook shows the result: this bar is usually unmounted by the time Undo is clicked.
+  const runUndo = (batchId: string) => undo.mutate({ batchId, labels });
 
   const run = (change: BulkAction) =>
     bulk.mutate(
@@ -64,10 +68,23 @@ export function BulkBar({
       {
         onSuccess: (r) => {
           const bad = r.results.filter((x) => !x.ok);
-          if (bad.length === 0) toast.success(bulkSummary(r));
+          const canUndo =
+            !!r.batch_id && !!r.undo_until && new Date(r.undo_until).valueOf() > Date.now();
+          const undoAction = canUndo
+            ? { label: "Undo", onClick: () => runUndo(r.batch_id as string) }
+            : undefined;
+          if (bad.length === 0) toast.success(bulkSummary(r), { action: undoAction });
           else {
             toast.warning(bulkSummary(r), {
-              action: { label: `Show ${bad.length} problems`, onClick: () => setProblems(bad) },
+              action:
+                undoAction ??
+                ({
+                  label: `Show ${bad.length} problems`,
+                  onClick: () => setProblems(bad),
+                } as const),
+              cancel: undoAction
+                ? { label: `Show ${bad.length} problems`, onClick: () => setProblems(bad) }
+                : undefined,
               duration: 10_000,
             });
           }
