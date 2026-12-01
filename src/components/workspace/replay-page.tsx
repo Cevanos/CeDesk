@@ -10,7 +10,7 @@ import { LoadError } from "@/components/workspace/list-shared";
 import { useAutomationAccess } from "@/hooks/use-workspace";
 import { replayActive, useCancelReplay, useReplay } from "@/hooks/workspace/replays";
 import { ApiError } from "@/lib/api/client";
-import type { Replay, ReplayState } from "@/lib/api/differentiator-types";
+import type { Replay, ReplayChange, ReplayState } from "@/lib/api/differentiator-types";
 import { formatDateTime } from "@/lib/utils";
 
 const STATE: Record<
@@ -30,6 +30,37 @@ const show = (v: unknown): string => {
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 };
+
+const CHANGE_LABELS: Record<string, string> = {
+  status: "Status",
+  priority: "Priority",
+  type: "Type",
+  team: "Team",
+  tags: "Tags added",
+};
+
+export function ReplayChanges({ changes }: { changes?: ReplayChange[] | null }) {
+  if (!changes?.length) return "–";
+
+  return (
+    <ul className="space-y-0.5">
+      {changes.map((change, index) => (
+        <li key={`${change.field}-${index}`}>
+          <span className="text-muted-foreground">
+            {CHANGE_LABELS[change.field] ?? change.field}:
+          </span>{" "}
+          {change.field === "tags" ? (
+            <span className="font-medium">{change.after ?? "–"}</span>
+          ) : (
+            <>
+              {change.before ?? "–"} → <span className="font-medium">{change.after ?? "–"}</span>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ReplayPage({ id }: { id: string }) {
   const access = useAutomationAccess();
@@ -168,19 +199,7 @@ function Body({ r }: { r: Replay }) {
                       <TicketLink id={s.ticket_id} number={s.number} subject={s.subject} />
                     </Td>
                     <Td>
-                      {Object.entries(s.changes ?? {}).length === 0 ? (
-                        "–"
-                      ) : (
-                        <ul className="space-y-0.5">
-                          {Object.entries(s.changes ?? {}).map(([field, c]) => (
-                            <li key={field}>
-                              <span className="text-muted-foreground">{field}:</span>{" "}
-                              {show(c?.old ?? c?.from)} →{" "}
-                              <span className="font-medium">{show(c?.new ?? c?.to)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                      <ReplayChanges changes={s.changes} />
                     </Td>
                     <Td>
                       {(s.said ?? []).length === 0 ? (
