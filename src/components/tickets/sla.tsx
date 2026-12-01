@@ -1,7 +1,13 @@
 import { CheckCircle2, Clock, PauseCircle } from "lucide-react";
+import { useState } from "react";
 
+import { Dialog } from "@/components/ui/overlay";
 import { Badge } from "@/components/ui/primitives";
-import type { TicketSla } from "@/lib/api/types";
+import { useCurrentUser } from "@/hooks/use-auth";
+import { useSlaExplanation } from "@/hooks/use-inbox-tools";
+import { ApiError } from "@/lib/api/client";
+import type { SlaClockExplained, SlaState, TicketSla } from "@/lib/api/types";
+import { hasAction } from "@/lib/permissions";
 import { formatDateTime } from "@/lib/utils";
 
 /** "2h 10m", "35m", "3d 4h": business minutes, absolute value. */
@@ -21,7 +27,7 @@ const LABEL = { first_reply: "First reply", resolve: "Resolution" } as const;
  * SLA pill for a ticket. `on_track` grey, `close` amber,
  * `breached` red "Overdue ...", `met` a tick (hidden in the compact list view).
  */
-export function SlaPill({
+function SlaBadge({
   sla,
   compact = false,
 }: {
@@ -29,7 +35,7 @@ export function SlaPill({
   /** List rows: hide `met` and the clock label to save space. */
   compact?: boolean;
 }) {
-  if (!sla) return null;
+  if (!sla || (compact && sla.state === "met")) return null;
   const clock = sla[sla.current];
   const left = clock?.minutes_left;
   const what = LABEL[sla.current];
@@ -63,6 +69,155 @@ export function SlaPill({
       <Clock className="size-3" aria-hidden />
       {compact ? text : `${what}: ${text}`}
     </Badge>
+  );
+}
+
+export function SlaPill({
+  sla,
+  compact = false,
+  ticketId,
+}: {
+  sla?: TicketSla | null;
+  compact?: boolean;
+  ticketId?: string;
+}) {
+  if (!sla || (compact && sla.state === "met")) return null;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <SlaBadge sla={sla} compact={compact} />
+      {!compact && ticketId && <SlaWhy ticketId={ticketId} />}
+    </span>
+  );
+}
+
+const OUTCOME: Record<
+  SlaState,
+  { label: string; tone: React.ComponentProps<typeof Badge>["tone"] }
+> = {
+  on_track: { label: "On track", tone: "neutral" },
+  close: { label: "Close to due", tone: "warning" },
+  breached: { label: "Breached", tone: "danger" },
+  met: { label: "Met", tone: "success" },
+  no_reply: { label: "Closed without reply", tone: "neutral" },
+};
+
+/** Explanation durations use the roomier style from the product copy: "4 h 30 min". */
+export function formatExplainedMinutes(total: number): string {
+  const minutes = Math.max(0, Math.round(total));
+  const hours = Math.floor(minutes / 60);
+  return hours ? `${hours} h${minutes % 60 ? ` ${minutes % 60} min` : ""}` : `${minutes} min`;
+}
+
+function ClockExplanation({ title, clock }: { title: string; clock: SlaClockExplained }) {
+  const outcome = OUTCOME[clock.state];
+  const owner = [clock.owner?.assignee_name, clock.owner?.team_name].filter(Boolean).join(" · ");
+  const lateFrom = clock.stopped_at ?? (clock.state === "breached" ? clock.due_at : null);
+  const recordedLate =
+    !!clock.recorded_at &&
+    !!lateFrom &&
+    new Date(clock.recorded_at).valueOf() - new Date(lateFrom).valueOf() > 10 * 60_000;
+
+  return (
+    <section className="space-y-3 rounded-xl border border-border p-4">
+      <div className="flex items-center justify-between gap-3">
+        <h3 className="font-semibold">{title}</h3>
+        <Badge tone={outcome.tone}>{outcome.label}</Badge>
+      </div>
+      <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
+        <span className="text-muted-foreground">Started</span>
+        <span>{formatDateTime(clock.started_at)}</span>
+        <span className="text-muted-foreground">Due</span>
+        <span>{formatDateTime(clock.due_at)}</span>
+        <span className="text-muted-foreground">Stopped</span>
+        <span>{clock.stopped_at ? formatDateTime(clock.stopped_at) : "Still running"}</span>
+      </div>
+      <p className="text-sm">
+        {clock.policy ? `Policy: ${clock.policy}` : "Priority targets"} · Target:{" "}
+        {formatExplainedMinutes(clock.target_minutes)}
+      </p>
+      <div className="text-sm">
+        <p>
+          Counted: {formatExplainedMinutes(clock.used_minutes)} · Paused:{" "}
+          {formatExplainedMinutes(clock.paused_minutes)}
+        </p>
+        {clock.calendar.always_open ? (
+          <p className="text-muted-foreground">Counted around the clock</p>
+        ) : (
+          clock.paused_minutes > 0 && (
+            <p className="text-muted-foreground">
+              outside business hours {clock.calendar.opens}–{clock.calendar.closes}{" "}
+              {clock.calendar.timezone}
+              {clock.calendar.holidays.map((holiday) => (
+                <span key={holiday.day}>
+                  {" "}
+                  · {holiday.name} ({holiday.day})
+                </span>
+              ))}
+            </p>
+          )
+        )}
+      </div>
+      <p className="text-sm">
+        <span className="text-muted-foreground">
+          {clock.state === "breached" ? "Owner at the deadline" : "Owner"}:{" "}
+        </span>
+        {owner || "Unassigned"}
+      </p>
+      {clock.reply && (
+        <p className="text-sm">
+          Replied by {clock.reply.author ?? "Unknown"} at {formatDateTime(clock.reply.at)}
+        </p>
+      )}
+      {clock.source === "live" && (
+        <p className="text-xs text-muted-foreground">{"Worked out with today's SLA settings."}</p>
+      )}
+      {recordedLate && <p className="text-xs text-muted-foreground">Recorded late.</p>}
+    </section>
+  );
+}
+
+export function SlaWhy({ ticketId }: { ticketId: string }) {
+  const { user, perms } = useCurrentUser();
+  const allowed = hasAction(user, "reports", perms.viewReports);
+  const [open, setOpen] = useState(false);
+  const explanation = useSlaExplanation(ticketId, allowed && open);
+
+  if (!allowed) return null;
+  const forbidden = explanation.error instanceof ApiError && explanation.error.status === 403;
+
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="text-xs font-medium text-primary hover:underline"
+      >
+        Why?
+      </button>
+      <Dialog
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Why this SLA?"
+        className="sm:max-w-xl"
+      >
+        {explanation.isPending ? (
+          <p className="text-sm text-muted-foreground">Loading…</p>
+        ) : explanation.isError ? (
+          <p role="alert" className="text-sm text-danger">
+            {forbidden
+              ? "You don't have access to SLA reports."
+              : explanation.error instanceof ApiError
+                ? explanation.error.userMessage
+                : "Could not load the SLA explanation."}
+          </p>
+        ) : explanation.data ? (
+          <div className="space-y-4">
+            <ClockExplanation title="First reply" clock={explanation.data.first_reply} />
+            <ClockExplanation title="Resolution" clock={explanation.data.resolve} />
+          </div>
+        ) : null}
+      </Dialog>
+    </>
   );
 }
 
