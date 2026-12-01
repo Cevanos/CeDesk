@@ -91,7 +91,7 @@ export function useResendReply(id: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ messageId, to }: { messageId: string; to?: string }) =>
-      api.post<{ to: string }>(
+      api.post<{ to: string[] }>(
         `tickets/${id}/messages/${messageId}/resend`,
         to ? { to } : undefined,
       ),
