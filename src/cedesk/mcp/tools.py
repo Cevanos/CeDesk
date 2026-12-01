@@ -475,8 +475,10 @@ async def create_macro(
         Field(
             min_length=1,
             max_length=20,
-            description='Steps in order, e.g. {"type": "reply", "body": "..."}, '
-            '{"type": "set_status", "status": "pending"}, {"type": "add_tags", "tags": [...]}. '
+            description='Steps in order, e.g. {"kind": "reply", "text": "..."}, '
+            '{"kind": "note", "text": "..."}, {"kind": "set_status", "status": "pending"}, '
+            '{"kind": "set_priority", "priority": "low"}, {"kind": "set_team", "team_id": "..."}, '
+            '{"kind": "add_tag", "tag": "refund"}. Each kind once; add_tag may repeat. '
             "list_macros shows the shapes in use.",
         ),
     ],
