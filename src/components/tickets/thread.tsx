@@ -7,9 +7,11 @@ import { toast } from "sonner";
 import { TranslateMessage } from "@/components/tickets/ai-assist";
 import { FileChip } from "@/components/tickets/message-files";
 import { LinkifiedText } from "@/components/ui/linkified-text";
-import { Badge, Button, Card } from "@/components/ui/primitives";
+import { Dialog } from "@/components/ui/overlay";
+import { Badge, Button, Card, Field, Input } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
-import { useAcceptTicket, useOlderMessages } from "@/hooks/use-tickets";
+import { useAcceptTicket, useOlderMessages, useResendReply } from "@/hooks/use-tickets";
+import { ApiError } from "@/lib/api/client";
 import type { Delivery, Message, Ticket } from "@/lib/api/types";
 import { cn, formatDateTime, initials } from "@/lib/utils";
 
@@ -94,7 +96,14 @@ function AcceptBar({ ticket }: { ticket: Ticket }) {
   );
 }
 
-function DeliveryStatus({ delivery }: { delivery: Delivery }) {
+function DeliveryStatus({ delivery, reason }: { delivery: Delivery; reason?: string | null }) {
+  if (delivery === "bounced") {
+    return (
+      <Badge tone="danger" title={reason ?? undefined}>
+        Bounced
+      </Badge>
+    );
+  }
   if (delivery === "failed") {
     return (
       <span className="inline-flex items-center gap-1 font-medium text-danger">
@@ -116,7 +125,79 @@ function DeliveryStatus({ delivery }: { delivery: Delivery }) {
   );
 }
 
-function Bubble({ m, mine }: { m: Message; mine: boolean }) {
+function ResendDialog({
+  ticketId,
+  message,
+  onClose,
+}: {
+  ticketId: string;
+  message: Message;
+  onClose: () => void;
+}) {
+  const original = message.email?.to?.[0] ?? "";
+  const [to, setTo] = useState(original);
+  const [error, setError] = useState<string | null>(null);
+  const resend = useResendReply(ticketId);
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Send again"
+      description="Try this reply at another address."
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          const address = to.trim();
+          resend.mutate(
+            { messageId: message.id, ...(address !== original ? { to: address } : {}) },
+            {
+              onSuccess: (r) => {
+                toast.success(`Sending again to ${r.to}`);
+                onClose();
+              },
+              onError: (e) =>
+                setError(
+                  e instanceof ApiError ? e.message || e.userMessage : "Couldn't send again.",
+                ),
+            },
+          );
+        }}
+      >
+        <Field label="Email address" htmlFor={`resend-${message.id}`}>
+          <Input
+            id={`resend-${message.id}`}
+            type="email"
+            required
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground">
+          The customer&apos;s saved email isn&apos;t changed. Edit it on the customer page.
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={resend.isPending}>
+            Send
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+function Bubble({ m, mine, ticketId }: { m: Message; mine: boolean; ticketId: string }) {
+  const [resending, setResending] = useState(false);
   if (m.kind === "system") {
     return (
       <p className="mx-auto max-w-[92%] py-1 text-center text-xs text-subtle-foreground">
@@ -189,7 +270,9 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
             </span>
           )}
           <time dateTime={m.created_at}>{formatDateTime(m.created_at)}</time>
-          {m.delivery && !left && <DeliveryStatus delivery={m.delivery} />}
+          {m.delivery && !left && (
+            <DeliveryStatus delivery={m.delivery} reason={m.delivery_reason} />
+          )}
         </div>
         {recipientLine && <p className="mb-1 text-[11px] text-muted-foreground">{recipientLine}</p>}
         {m.body && (
@@ -198,6 +281,13 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
           </p>
         )}
         {m.body && <TranslateMessage text={m.body} />}
+        {m.delivery === "bounced" && m.delivery_reason && !left && (
+          <p className="mt-1 text-xs text-muted-foreground" title={m.delivery_reason}>
+            {m.delivery_reason.length > 140
+              ? `${m.delivery_reason.slice(0, 137)}…`
+              : m.delivery_reason}
+          </p>
+        )}
         {files.length > 0 && (
           <ul className={cn("flex flex-wrap gap-1.5", m.body && "mt-2.5")} aria-label="Attachments">
             {files.map((f) => (
@@ -206,6 +296,16 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
               </li>
             ))}
           </ul>
+        )}
+        {!left &&
+          (m.kind === "reply" || m.kind === "agent") &&
+          (m.delivery === "bounced" || m.delivery === "failed") && (
+            <Button className="mt-2" size="sm" variant="ghost" onClick={() => setResending(true)}>
+              Send again
+            </Button>
+          )}
+        {resending && (
+          <ResendDialog ticketId={ticketId} message={m} onClose={() => setResending(false)} />
         )}
       </div>
       {!left && avatar}
@@ -249,7 +349,7 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
         <p className="py-8 text-center text-sm text-muted-foreground">No messages yet.</p>
       )}
       {messages.map((m) => (
-        <Bubble key={m.id} m={m} mine={m.author_member_id === myId} />
+        <Bubble key={m.id} m={m} mine={m.author_member_id === myId} ticketId={ticket.id} />
       ))}
     </div>
   );
