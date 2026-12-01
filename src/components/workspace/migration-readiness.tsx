@@ -1,14 +1,25 @@
 "use client";
 
 import { AlertTriangle, CheckCircle2, MinusCircle, RefreshCw, XCircle } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
 
+import { InfiniteScroll } from "@/components/ui/infinite-scroll";
 import { Dialog } from "@/components/ui/overlay";
-import { Badge, Button, Card, Skeleton } from "@/components/ui/primitives";
+import { Badge, Button, Card, Skeleton, Textarea } from "@/components/ui/primitives";
 import { label as sourceLabel } from "@/components/workspace/imports-sources";
-import { useCutover, usePreMigration } from "@/hooks/use-workspace";
+import {
+  useCutover,
+  useImportChecks,
+  useImportRun,
+  usePreMigration,
+  useRecheckImport,
+  useSignOffImport,
+} from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
 import type { CheckStatus, ReadinessStatus } from "@/lib/api/differentiator-types";
-import { cn } from "@/lib/utils";
+import type { ImportCheckProblem, ImportCheckState, ImportRun } from "@/lib/api/types";
+import { cn, formatDateTime } from "@/lib/utils";
 
 function Failure({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   // 409 closed connection, 404 unknown run, 422/503 the source refused or can't be reached.
@@ -136,6 +147,7 @@ const CHECK_LABEL: Record<string, string> = {
   agents_matched: "Agents matched",
   teams_set: "Teams set",
   email_ready: "Email ready",
+  signed_off: "Signed off",
 };
 const ORDER = Object.keys(CHECK_LABEL);
 const labelOf = (key: string) =>
@@ -147,9 +159,163 @@ const ICON: Record<CheckStatus, { Icon: typeof CheckCircle2; cls: string; text: 
   skipped: { Icon: MinusCircle, cls: "text-subtle-foreground", text: "Skipped" },
 };
 
-/** Is this import safe to go live with? Seven checks, each with what to do. */
+const problemValue = (value: unknown) =>
+  Array.isArray(value)
+    ? value.join(", ")
+    : value && typeof value === "object"
+      ? JSON.stringify(value)
+      : String(value ?? "–");
+
+function Problem({ problem }: { problem: ImportCheckProblem }) {
+  const kind = problem.kind.charAt(0).toUpperCase() + problem.kind.slice(1);
+  return (
+    <p className="text-xs text-muted-foreground">
+      {`${kind}: source ${problemValue(problem.expected)} · saved ${problemValue(problem.saved)}${problem.note ? ` · ${problem.note}` : ""}`}
+    </p>
+  );
+}
+
+export function RecordChecks({ run }: { run: ImportRun }) {
+  const [state, setState] = useState<ImportCheckState>("open");
+  const q = useImportChecks(run.id, state);
+  const recheck = useRecheckImport(run.id);
+  const rows = q.data?.pages.flatMap((p) => p.checks) ?? [];
+  return (
+    <section aria-label="Record checks" className="space-y-3 rounded-xl border border-border p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold">Record checks</h3>
+          <p className="text-xs text-muted-foreground">
+            {run.open_checks.toLocaleString()} tickets need a look
+          </p>
+        </div>
+        <div className="flex gap-1" aria-label="Check state">
+          {(["open", "accepted"] as const).map((value) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={state === value ? "secondary" : "ghost"}
+              onClick={() => setState(value)}
+            >
+              <span className="capitalize">{value}</span>
+            </Button>
+          ))}
+        </div>
+      </div>
+      {q.isPending ? (
+        <Skeleton className="h-20" />
+      ) : q.isError ? (
+        <Failure error={q.error} onRetry={() => void q.refetch()} />
+      ) : rows.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No {state} checks.</p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {rows.map((check) => (
+            <li key={check.id} className="space-y-1 py-3 first:pt-0 last:pb-0">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <Link
+                  className="font-medium text-primary-ink hover:underline"
+                  href={`/tickets/${check.ticket_id}`}
+                >
+                  T-{check.ticket_number}
+                </Link>
+                <span className="min-w-0 truncate">{check.ticket_subject}</span>
+                {check.problems.some((p) => p.changed_since_import) && (
+                  <Badge tone="neutral">Changed in CeDesk since import</Badge>
+                )}
+              </div>
+              {check.problems.map((problem, index) => (
+                <Problem key={`${problem.kind}-${index}`} problem={problem} />
+              ))}
+            </li>
+          ))}
+        </ul>
+      )}
+      <InfiniteScroll query={q} shown={rows.length} noun="tickets" />
+      <Button
+        size="sm"
+        variant="outline"
+        loading={recheck.isPending}
+        onClick={() => recheck.mutate()}
+      >
+        <RefreshCw className="size-3.5" /> Recheck
+      </Button>
+      {recheck.data && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Checked {recheck.data.checked} tickets: {recheck.data.with_problems} with problems
+        </p>
+      )}
+    </section>
+  );
+}
+
+export function SignOffPanel({ run }: { run: ImportRun }) {
+  const signOff = useSignOffImport(run.id);
+  const [note, setNote] = useState("");
+  const [accept, setAccept] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const exceptions = run.open_checks + (run.report?.open_failures ?? 0);
+  if (run.signed_off_at) {
+    return (
+      <section aria-label="Sign-off" className="space-y-1 rounded-xl bg-success-soft p-4 text-sm">
+        <p className="font-medium">
+          Verified by {run.signed_off_by ?? "Unknown"} on {formatDateTime(run.signed_off_at)}
+        </p>
+        {run.sign_off_note && <p className="text-muted-foreground">{run.sign_off_note}</p>}
+        {!!run.accepted_exceptions && run.accepted_exceptions > 0 && (
+          <p className="text-muted-foreground">{run.accepted_exceptions} exceptions accepted</p>
+        )}
+      </section>
+    );
+  }
+  return (
+    <section aria-label="Sign-off" className="space-y-3 rounded-xl border border-border p-4">
+      <h3 className="text-sm font-semibold">Sign off</h3>
+      <Textarea
+        aria-label="Sign-off note"
+        maxLength={2000}
+        placeholder="Note"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+      {exceptions > 0 && (
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} />
+          Accept {exceptions} open exceptions
+        </label>
+      )}
+      {error && (
+        <p role="alert" className="text-sm text-danger">
+          {error}
+        </p>
+      )}
+      <Button
+        size="sm"
+        loading={signOff.isPending}
+        onClick={() => {
+          setError(null);
+          signOff.mutate(
+            {
+              ...(note.trim() ? { note: note.trim() } : {}),
+              ...(accept ? { accept_exceptions: true } : {}),
+            },
+            {
+              onError: (e) =>
+                setError(e instanceof ApiError ? e.message || e.userMessage : "Couldn't sign off."),
+            },
+          );
+        }}
+      >
+        Sign off
+      </Button>
+    </section>
+  );
+}
+
+/** Is this import safe to go live with? */
 export function CutoverDialog({ runId, onClose }: { runId: string; onClose: () => void }) {
   const q = useCutover(runId);
+  const run = useImportRun(runId);
   const checks = q.data
     ? [...q.data.checks].sort((a, b) => ORDER.indexOf(a.key) - ORDER.indexOf(b.key))
     : [];
@@ -163,7 +329,7 @@ export function CutoverDialog({ runId, onClose }: { runId: string; onClose: () =
           ? `${sourceLabel(q.data.source)} import`
           : "Is this import ready for your team to switch over?"
       }
-      className="sm:max-w-xl"
+      className="sm:max-w-2xl"
     >
       {q.isPending ? (
         <Skeleton className="h-64" />
@@ -203,6 +369,8 @@ export function CutoverDialog({ runId, onClose }: { runId: string; onClose: () =
               );
             })}
           </ul>
+          {run.data && <RecordChecks run={run.data} />}
+          {run.data && <SignOffPanel run={run.data} />}
         </div>
       )}
       <div className="mt-5 flex justify-end gap-2">
