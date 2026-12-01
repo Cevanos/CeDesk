@@ -42,6 +42,7 @@ export const queryKeys = {
     catalog: ["automation", "catalog"] as const,
     runs: (filters: object) => ["automation", "runs", filters] as const,
     run: (id: string) => ["automation", "run", id] as const,
+    ruleChecks: (ticketId: string) => ["automation", "rule-checks", ticketId] as const,
   },
   macros: { all: ["macros"] as const },
   emailAddresses: { all: ["email-addresses"] as const },
