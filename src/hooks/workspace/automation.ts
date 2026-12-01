@@ -20,6 +20,7 @@ import type {
   FlowValidation,
   FlowVersion,
   RuleTestResult,
+  RuleCheck,
   RunFilters,
 } from "@/lib/api/automation-types";
 import { api, listOf } from "@/lib/api/client";
@@ -187,6 +188,15 @@ export function useAutomationRuns(filters: RunFilters) {
         cursor: pageParam,
       }),
     getNextPageParam: (l) => l.next_cursor ?? undefined,
+  });
+}
+
+export function useTicketRuleChecks(ticketId?: string) {
+  return useQuery({
+    queryKey: queryKeys.automation.ruleChecks(ticketId ?? ""),
+    enabled: !!ticketId,
+    queryFn: ({ signal }) =>
+      api.get<RuleCheck[]>(`tickets/${ticketId}/rule-checks`, undefined, signal),
   });
 }
 
