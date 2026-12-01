@@ -790,6 +790,21 @@ export interface BulkResult {
   results: BulkResultItem[];
   succeeded: number;
   failed: number;
+  batch_id: string | null;
+  undo_until: string | null;
+}
+
+export interface BulkUndoResultItem {
+  ticket_id: string;
+  ok: boolean;
+  outcome: "restored" | "skipped" | "failed";
+  reason: string | null;
+}
+export interface BulkUndoResult {
+  results: BulkUndoResultItem[];
+  restored: number;
+  skipped: number;
+  failed: number;
 }
 
 export interface AutoCloseSettings {
