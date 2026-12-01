@@ -8,6 +8,7 @@ import {
   Eye,
   Hand,
   MessageSquare,
+  MailX,
   Siren,
   UserPlus,
 } from "lucide-react";
@@ -81,13 +82,15 @@ export function NotificationBell() {
                   <span
                     className={cn(
                       "mt-0.5 grid size-7 flex-none place-items-center rounded-full",
-                      n.kind === "sla_breach"
+                      n.kind === "sla_breach" || n.kind === "reply_bounced"
                         ? "bg-danger-soft text-danger"
                         : "bg-primary-soft text-primary-ink",
                     )}
                   >
                     {n.kind === "sla_breach" ? (
                       <AlarmClock className="size-3.5" aria-label="SLA breached" />
+                    ) : n.kind === "reply_bounced" ? (
+                      <MailX className="size-3.5" aria-label="Reply bounced" />
                     ) : n.kind === "mention" ? (
                       <AtSign className="size-3.5" />
                     ) : n.kind === "handover" ? (

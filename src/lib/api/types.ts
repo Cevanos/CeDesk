@@ -11,7 +11,7 @@ export type MessageKind = "customer" | "agent" | "ai" | "note" | "system" | "rep
 /** `no_reply`: first-reply clock only; resolved in time without any agent reply (not "met"). */
 export type SlaState = "on_track" | "close" | "breached" | "met" | "no_reply";
 export type SlaKind = "first_reply" | "resolve";
-export type Delivery = "pending" | "sent" | "failed";
+export type Delivery = "pending" | "sent" | "failed" | "bounced";
 export type ScanStatus =
   "not_scanned" | "clean" | "infected" | "scan_failed" | "erased" | (string & {});
 
@@ -156,6 +156,8 @@ export interface Message {
   attachments?: MessageFile[];
   /** Replies on email tickets only. */
   delivery?: Delivery | null;
+  delivery_reason?: string | null;
+  email?: { to: string[]; cc?: string[]; bcc?: string[] } | null;
   created_at: string;
   /** Imported messages only; information only, never used for replies. */
   recipients?: { to?: string[]; cc?: string[]; bcc?: string[] } | null;
@@ -214,6 +216,7 @@ export interface NotificationItem {
     | "snooze_ended"
     | "following"
     | "incident"
+    | "reply_bounced"
     | (string & {});
   text: string;
   ticket_id: string | null;
