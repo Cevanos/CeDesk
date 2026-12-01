@@ -1,7 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { formatMinutes, SlaPill } from "@/components/tickets/sla";
+import { formatMinutes, SlaPanel, SlaPill } from "@/components/tickets/sla";
 import type { SlaClock, TicketSla } from "@/lib/api/types";
 
 const clock = (minutes_left: number): SlaClock => ({
@@ -51,5 +51,24 @@ describe("SlaPill", () => {
     expect(container).toBeEmptyDOMElement();
     rerender(<SlaPill sla={null} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("SlaPanel", () => {
+  it("shows a first reply resolved without any reply as 'Closed without reply', not met or overdue", () => {
+    const quiet: SlaClock = {
+      ...clock(-20),
+      state: "no_reply",
+      stopped_at: "2026-11-11T11:00:00Z",
+    };
+    const met: SlaClock = { ...clock(30), state: "met", stopped_at: "2026-11-11T11:00:00Z" };
+    render(
+      <SlaPanel
+        sla={sla({ current: "resolve", state: "met", first_reply: quiet, resolve: met })}
+      />,
+    );
+    expect(screen.getByText("Closed without reply")).toBeInTheDocument();
+    expect(screen.queryByText(/Overdue/)).not.toBeInTheDocument();
+    expect(screen.getByText("Met")).toBeInTheDocument();
   });
 });

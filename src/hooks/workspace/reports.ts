@@ -104,6 +104,7 @@ export function normalizeTeamReport(raw: unknown): TeamReport {
     sla_met_pct:
       num(s, "first_reply_sla_met_percent") ??
       pct(num(s, "sla_met_pct", "sla_met_percent", "sla_met", "sla_compliance")),
+    sla_no_reply: num(s, "first_reply_sla_no_reply"),
     csat_average: num(s, "csat_average", "csat_avg", "avg_csat") ?? num(csatObj, "average", "avg"),
     csat_count: num(s, "csat_count", "csat_responses") ?? num(csatObj, "ratings", "count", "total"),
     open_breaching: num(s, "open_breaching"),
