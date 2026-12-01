@@ -59,7 +59,14 @@ export interface ReplayConflict {
 export interface Replay {
   id: string;
   name?: string | null;
-  kind: "rule" | "workflow" | string;
+  kind: "rule" | "flow" | "workflow" | "sandbox";
+  /** Sandbox replays: the event both rule sets ran for. */
+  event?: string | null;
+  /** Sandbox replays: where tickets end up, per side; empty or missing for other kinds. */
+  team_counts?: {
+    live?: Record<string, number>;
+    draft?: Record<string, number>;
+  };
   target_version?: number | null;
   state: ReplayState;
   summary?: string | null;
