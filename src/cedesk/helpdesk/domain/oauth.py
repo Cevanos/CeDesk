@@ -311,9 +311,15 @@ def parse_metadata_document(client_id: str, doc: object) -> ClientDocument:
         raise OAuthRuleError("client metadata document must be a JSON object")
     if doc.get("client_id") != client_id:
         raise OAuthRuleError("client_id in the document does not match its URL")
+    # Used as a public client: `none` is its method or in its supported list. ChatGPT's
+    # document names private_key_jwt and lists both, and picks `none` from our metadata.
     method = doc.get("token_endpoint_auth_method", "none")
-    if method != "none":
-        raise OAuthRuleError("a metadata document client must use token_endpoint_auth_method none")
+    supported = doc.get("token_endpoint_auth_methods_supported")
+    also_public = isinstance(supported, list) and "none" in supported
+    if method != "none" and not also_public:
+        raise OAuthRuleError(
+            "a metadata document client must be able to use token_endpoint_auth_method none"
+        )
     if "client_secret" in doc:
         raise OAuthRuleError("a metadata document must not contain a client_secret")
     raw = doc.get("redirect_uris")

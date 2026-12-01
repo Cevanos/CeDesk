@@ -572,3 +572,29 @@ def test_an_app_without_a_name_is_shown_by_its_domain() -> None:
     assert oauth.client_label("Claude", "x") == "Claude"
     assert oauth.client_label(None, "https://chatgpt.com/oauth/c.json") == "chatgpt.com"
     assert oauth.client_label(None, "cdoapp_x") == "An unnamed app"
+
+
+def test_chatgpts_real_document_is_accepted_as_a_public_client() -> None:
+    # ChatGPT's published document (https://chatgpt.com/oauth/client.json, 1 Dec 2026).
+    doc = {
+        "client_id": "https://chatgpt.com/oauth/client.json",
+        "client_uri": "https://chatgpt.com/",
+        "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+        "client_name": "ChatGPT",
+        "jwks_uri": "https://chatgpt.com/oauth/jwks.json",
+    }
+    client = oauth.parse_metadata_document("https://chatgpt.com/oauth/client.json", doc)
+    assert client.redirect_uris == ("https://chatgpt.com/connector_platform_oauth_redirect",)
+
+
+def test_a_document_that_cannot_use_none_is_refused() -> None:
+    doc = {
+        "client_id": "https://c.example/client.json",
+        "redirect_uris": ["https://c.example/cb"],
+        "token_endpoint_auth_method": "private_key_jwt",
+        "token_endpoint_auth_methods_supported": ["private_key_jwt"],
+    }
+    with pytest.raises(oauth.OAuthRuleError, match="none"):
+        oauth.parse_metadata_document("https://c.example/client.json", doc)
