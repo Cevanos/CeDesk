@@ -45,7 +45,7 @@ describe("reply delivery", () => {
     server.use(
       http.post(`${API}/tickets/t1/messages/m1/resend`, async ({ request }) => {
         bodies.push(await request.text());
-        return HttpResponse.json({ to: "jane@x.com" }, { status: 202 });
+        return HttpResponse.json({ to: ["jane@x.com"] }, { status: 202 });
       }),
     );
     renderWithProviders(<Thread ticket={ticket([message("m1", "bounced")])} myId="m1" />);
