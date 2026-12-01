@@ -38,6 +38,14 @@ export function useStartReplay() {
   });
 }
 
+export function useStartSandboxReplay() {
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (ticketLimit: number) =>
+      api.post<Replay>("sandbox/replay", { ticket_limit: ticketLimit }),
+  });
+}
+
 /** Polls every 2.5 s while queued or running, and stops at done, failed or cancelled. */
 export function useReplay(id: string) {
   return useQuery({
