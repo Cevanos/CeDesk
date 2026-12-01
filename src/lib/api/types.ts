@@ -807,6 +807,38 @@ export interface BulkUndoResult {
   failed: number;
 }
 
+export interface SlaClockExplained {
+  state: SlaState;
+  source: "recorded" | "live";
+  policy: string | null;
+  target_minutes: number;
+  started_at: string;
+  due_at: string;
+  stopped_at: string | null;
+  used_minutes: number;
+  paused_minutes: number;
+  calendar: {
+    timezone: string;
+    days: number[];
+    opens: string;
+    closes: string;
+    always_open: boolean;
+    holidays: { day: string; name: string }[];
+  };
+  owner: {
+    assignee_id: string | null;
+    assignee_name: string | null;
+    team_id: string | null;
+    team_name: string | null;
+  } | null;
+  reply: { kind: string; author: string | null; at: string } | null;
+  recorded_at: string | null;
+}
+export interface SlaExplanation {
+  first_reply: SlaClockExplained;
+  resolve: SlaClockExplained;
+}
+
 export interface AutoCloseSettings {
   enabled: boolean;
   after_days: number;

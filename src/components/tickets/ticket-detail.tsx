@@ -175,7 +175,7 @@ export function TicketDetail({ id }: { id: string }) {
                 <Badge title={ticket.language}>{languageName(ticket.language)}</Badge>
               )}
               <JiraHeaderChip ticketId={ticket.id} />
-              <SlaPill sla={ticket.sla} />
+              <SlaPill sla={ticket.sla} ticketId={ticket.id} />
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-balance wrap-break-word sm:text-[26px] sm:leading-8">
               {ticket.subject}

@@ -13,6 +13,7 @@ import type {
   BulkResult,
   BulkUndoResult,
   FollowerList,
+  SlaExplanation,
   Ticket,
   TranscriptResult,
 } from "@/lib/api/types";
@@ -141,6 +142,15 @@ export function useUndoBulk() {
       });
     },
     onError: (e) => toast.error(apiMessage(e)),
+  });
+}
+
+export function useSlaExplanation(ticketId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.tickets.slaExplanation(ticketId),
+    queryFn: () => api.get<SlaExplanation>(`tickets/${ticketId}/sla-explanation`),
+    enabled,
+    retry: false,
   });
 }
 
