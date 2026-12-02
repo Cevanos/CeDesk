@@ -125,7 +125,10 @@ export const queryKeys = {
     slaExplanation: (id: string) => ["tickets", "detail", id, "sla-explanation"] as const,
     attachments: (id: string) => ["tickets", "attachments", id] as const,
     followers: (id: string) => ["tickets", "followers", id] as const,
+    time: (id: string) => ["tickets", "time", id] as const,
   },
+
+  timer: { mine: ["timer", "mine"] as const },
 
   contacts: {
     all: ["contacts"] as const,
