@@ -120,6 +120,7 @@ export const queryKeys = {
     lists: ["tickets", "list"] as const,
     list: (filters: TicketFilters) => ["tickets", "list", filters] as const,
     detail: (id: string) => ["tickets", "detail", id] as const,
+    slaExplanation: (id: string) => ["tickets", "detail", id, "sla-explanation"] as const,
     attachments: (id: string) => ["tickets", "attachments", id] as const,
     followers: (id: string) => ["tickets", "followers", id] as const,
   },
