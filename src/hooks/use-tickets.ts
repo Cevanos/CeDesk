@@ -87,6 +87,19 @@ export function useOlderMessages(id: string) {
   });
 }
 
+export function useResendReply(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, to }: { messageId: string; to?: string }) =>
+      api.post<{ to: string[] }>(
+        `tickets/${id}/messages/${messageId}/resend`,
+        to ? { to } : undefined,
+      ),
+    meta: { silent: true },
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.detail(id) }),
+  });
+}
+
 export interface NewTicketInput {
   subject: string;
   contact: { name: string; email: string };

@@ -18,7 +18,8 @@ export interface PreMigration {
   warnings: string[];
 }
 
-export type CheckStatus = "ok" | "problem" | "skipped";
+/** Only `problem` blocks go-live; `warning` is shown but doesn't. */
+export type CheckStatus = "ok" | "warning" | "problem" | "skipped";
 export interface CutoverCheck {
   key: string;
   status: CheckStatus;

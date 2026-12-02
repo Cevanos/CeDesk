@@ -68,6 +68,8 @@ export const queryKeys = {
     run: (id: string) => ["imports", "run", id] as const,
     discover: (id: string) => ["imports", "discover", id] as const,
     failures: (id: string) => ["imports", "failures", id] as const,
+    checks: (id: string, state?: string) =>
+      state ? (["imports", "checks", id, state] as const) : (["imports", "checks", id] as const),
   },
   migration: {
     report: (id: string) => ["migration", "report", id] as const,

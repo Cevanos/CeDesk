@@ -10,10 +10,13 @@ import type {
   ImportDiscovery,
   ImportDryRun,
   ImportFailurePage,
+  ImportCheckPage,
+  ImportCheckState,
   ImportGroup,
   ImportKind,
   ImportReport,
   ImportRun,
+  ImportRecheckResult,
 } from "@/lib/api/types";
 
 type Obj = Record<string, unknown>;
@@ -133,6 +136,12 @@ export function normalizeRun(raw: unknown): ImportRun {
     outcome: text(r.outcome),
     retry_attempts: int(r.retry_attempts) ?? 0,
     report: normalizeReport(r.report),
+    open_checks: int(r.open_checks) ?? 0,
+    signed_off_at: text(r.signed_off_at),
+    signed_off_by_id: text(r.signed_off_by_id),
+    signed_off_by: text(r.signed_off_by),
+    sign_off_note: text(r.sign_off_note),
+    accepted_exceptions: int(r.accepted_exceptions),
   };
 }
 
@@ -302,6 +311,51 @@ export function useImportFailures(runId: string, enabled: boolean) {
       };
     },
     getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+}
+
+export function useImportChecks(runId: string, state: ImportCheckState) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.imports.checks(runId, state),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }): Promise<ImportCheckPage> => {
+      const r = await api.get<ImportCheckPage>(`imports/runs/${runId}/checks`, {
+        state,
+        limit: 50,
+        ...(pageParam ? { cursor: pageParam } : {}),
+      });
+      return { checks: r.checks ?? [], next_cursor: r.next_cursor ?? null };
+    },
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+}
+
+function useChecksAction(runId: string) {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.run(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.checks(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.migration.cutover(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.history });
+  };
+}
+
+export function useRecheckImport(runId: string) {
+  const invalidate = useChecksAction(runId);
+  return useMutation({
+    mutationFn: () => api.post<ImportRecheckResult>(`imports/runs/${runId}/checks/recheck`),
+    meta: { silent: true },
+    onSuccess: invalidate,
+  });
+}
+
+export function useSignOffImport(runId: string) {
+  const invalidate = useChecksAction(runId);
+  return useMutation({
+    mutationFn: (body: { note?: string; accept_exceptions?: boolean }) =>
+      api.post<unknown>(`imports/runs/${runId}/sign-off`, body).then(normalizeRun),
+    meta: { silent: true },
+    onSuccess: invalidate,
   });
 }
 
