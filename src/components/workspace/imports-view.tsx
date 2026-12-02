@@ -692,6 +692,7 @@ function RunStep({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-semibold">Import from {r.label ?? label(r.source)}</h3>
         <RunBadge run={r} />
+        <VerifiedBadge run={r} />
       </div>
       {busy && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -875,6 +876,16 @@ function RunBadge({ run }: { run: ImportRun }) {
   return <Badge tone="primary">Running</Badge>;
 }
 
+function VerifiedBadge({ run }: { run: ImportRun }) {
+  if (!run.signed_off_at) return null;
+  const who = run.signed_off_by ?? "Unknown";
+  return (
+    <Badge tone="success" title={`Verified by ${who} on ${formatDateTime(run.signed_off_at)}`}>
+      Verified
+    </Badge>
+  );
+}
+
 const pretty = (k: string) => k.replace(/_/g, " ");
 
 /** One panel per imported kind: the headline number (created) and the rest as small chips. */
@@ -1034,6 +1045,7 @@ function History() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-[15px] font-semibold">{label(r.source)}</h3>
                     <RunBadge run={r} />
+                    <VerifiedBadge run={r} />
                   </div>
                   {r.label && <p className="truncate text-xs text-muted-foreground">{r.label}</p>}
                 </div>
