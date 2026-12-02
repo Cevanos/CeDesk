@@ -39,6 +39,7 @@ import { TasksCard } from "@/components/tickets/tasks-card";
 import { TimeCard } from "@/components/tickets/time-card";
 import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, Input, Select, Skeleton } from "@/components/ui/primitives";
+import { useContactArchive } from "@/hooks/use-archive";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useRelated } from "@/hooks/use-ticket-extras";
 import {
@@ -84,6 +85,64 @@ function Row({
       </label>
       {children}
     </div>
+  );
+}
+
+const ARCHIVE_SEARCH_LIMIT = 50;
+
+export function ArchivedTickets({ contactId }: { contactId?: string }) {
+  return contactId ? <ContactArchive contactId={contactId} /> : null;
+}
+
+function ContactArchive({ contactId }: { contactId: string }) {
+  const archived = useContactArchive(contactId);
+
+  if (archived.isPending || archived.isError || !archived.data?.length) return null;
+
+  return (
+    <>
+      <dt className="text-muted-foreground">Archived</dt>
+      {/* The archive search returns at most 50. */}
+      <dd className="text-right">
+        {archived.data.length >= ARCHIVE_SEARCH_LIMIT
+          ? `${ARCHIVE_SEARCH_LIMIT}+`
+          : archived.data.length}
+      </dd>
+      <dd className="col-span-2">
+        <ul className="mt-1 divide-y divide-border overflow-hidden rounded-lg border border-border">
+          {archived.data.slice(0, 5).map((ticket) => (
+            <li key={ticket.id}>
+              <Link
+                href={`/archive/${encodeURIComponent(ticket.id)}`}
+                className="flex min-w-0 items-center gap-2 px-2.5 py-2 hover:bg-surface-2"
+              >
+                <span className="flex-none font-mono text-[11px] text-muted-foreground">
+                  {ticket.label ??
+                    (ticket.number != null ? `T-${ticket.number}` : ticket.id.slice(0, 8))}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {ticket.subject || "(no subject)"}
+                </span>
+                <time
+                  className="flex-none text-xs text-muted-foreground"
+                  dateTime={ticket.resolved_at ?? undefined}
+                >
+                  {formatDateTime(ticket.resolved_at)}
+                </time>
+              </Link>
+            </li>
+          ))}
+        </ul>
+        {archived.data.length > 5 && (
+          <Link
+            href={`/customers/${encodeURIComponent(contactId)}`}
+            className="mt-2 inline-block font-medium text-primary-ink hover:underline"
+          >
+            See all
+          </Link>
+        )}
+      </dd>
+    </>
   );
 }
 
@@ -476,6 +535,7 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
                 <dd className="text-right">{ticket.contact?.other_tickets}</dd>
               </>
             )}
+            <ArchivedTickets contactId={ticket.contact?.id} />
           </dl>
           {ticket.contact?.id && (
             <Link

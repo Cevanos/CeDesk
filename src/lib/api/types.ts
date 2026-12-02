@@ -11,7 +11,7 @@ export type MessageKind = "customer" | "agent" | "ai" | "note" | "system" | "rep
 /** `no_reply`: first-reply clock only; resolved in time without any agent reply (not "met"). */
 export type SlaState = "on_track" | "close" | "breached" | "met" | "no_reply";
 export type SlaKind = "first_reply" | "resolve";
-export type Delivery = "pending" | "sent" | "failed";
+export type Delivery = "pending" | "sent" | "failed" | "bounced";
 export type ScanStatus =
   "not_scanned" | "clean" | "infected" | "scan_failed" | "erased" | (string & {});
 
@@ -156,6 +156,8 @@ export interface Message {
   attachments?: MessageFile[];
   /** Replies on email tickets only. */
   delivery?: Delivery | null;
+  delivery_reason?: string | null;
+  email?: { to: string[]; cc?: string[]; bcc?: string[] } | null;
   created_at: string;
   /** Imported messages only; information only, never used for replies. */
   recipients?: { to?: string[]; cc?: string[]; bcc?: string[] } | null;
@@ -214,6 +216,7 @@ export interface NotificationItem {
     | "snooze_ended"
     | "following"
     | "incident"
+    | "reply_bounced"
     | (string & {});
   text: string;
   ticket_id: string | null;
@@ -711,6 +714,12 @@ export interface ImportRun {
   outcome?: ImportOutcome | null;
   retry_attempts?: number;
   report?: ImportReport | null;
+  open_checks: number;
+  signed_off_at: string | null;
+  signed_off_by_id: string | null;
+  signed_off_by: string | null;
+  sign_off_note: string | null;
+  accepted_exceptions: number | null;
 }
 
 export type ImportOutcome =
@@ -740,6 +749,36 @@ export interface ImportFailure {
 export interface ImportFailurePage {
   failures: ImportFailure[];
   next_cursor: string | null;
+}
+
+export type ImportCheckState = "open" | "accepted";
+export interface ImportCheckProblem {
+  kind: "messages" | "attachments" | "tags" | "status" | "priority" | "fields" | "csat";
+  expected: unknown;
+  saved: unknown;
+  changed_since_import: boolean;
+  note: string | null;
+}
+export interface ImportCheck {
+  id: string;
+  ticket_id: string;
+  ticket_number: number;
+  ticket_subject: string;
+  external_id: string;
+  state: ImportCheckState;
+  checked_at: string;
+  problems: ImportCheckProblem[];
+}
+export interface ImportCheckPage {
+  checks: ImportCheck[];
+  next_cursor: string | null;
+}
+export interface ImportRecheckResult {
+  run_id: string;
+  checked: number;
+  with_problems: number;
+  open: number;
+  changed_since_import: number;
 }
 
 /** A saved ticket-list view (GET /views). `filters` are GET /tickets query params. */
