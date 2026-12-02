@@ -10,6 +10,7 @@ import { AiSummaryCard } from "@/components/tickets/ai-assist";
 import { PriorityBadge, StatusBadge, VipBadge, languageName } from "@/components/tickets/badges";
 import { Composer } from "@/components/tickets/composer";
 import { IncidentBanner } from "@/components/tickets/context-panel";
+import { fmtMinutes } from "@/components/tickets/extras-shared";
 import { FollowButton } from "@/components/tickets/inbox/followers";
 import { SnoozeBanner, SnoozeButton } from "@/components/tickets/inbox/snooze";
 import { TicketMoreMenu } from "@/components/tickets/inbox/transcript";
@@ -26,6 +27,7 @@ import { SlaPill } from "@/components/tickets/sla";
 import { AcceptCard, HandoverCard, Thread } from "@/components/tickets/thread";
 import { Badge, Button, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useTimeLog } from "@/hooks/use-ticket-extras";
 import { useTicketShortcuts } from "@/hooks/use-ticket-shortcuts";
 import { useTicket, useResolveTicket, useUpdateTicket } from "@/hooks/use-tickets";
 import { useAutomationAccess } from "@/hooks/use-workspace";
@@ -38,6 +40,7 @@ export function TicketDetail({ id }: { id: string }) {
   const actions = inboxActions(user);
   const automation = useAutomationAccess();
   const q = useTicket(id);
+  const time = useTimeLog(id);
   const resolve = useResolveTicket(id);
   const policy = useReceiptPolicy(q.data?.ticket.team_id);
   const [receiptOpen, setReceiptOpen] = useState(false);
@@ -176,6 +179,11 @@ export function TicketDetail({ id }: { id: string }) {
               )}
               <JiraHeaderChip ticketId={ticket.id} />
               <SlaPill sla={ticket.sla} ticketId={ticket.id} />
+              {!!time.data?.total_minutes && (
+                <span className="text-xs text-muted-foreground">
+                  Time {fmtMinutes(time.data.total_minutes)}
+                </span>
+              )}
             </div>
             <h1 className="mt-3 text-xl font-semibold tracking-tight text-balance wrap-break-word sm:text-[26px] sm:leading-8">
               {ticket.subject}
