@@ -1,6 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { createElement } from "react";
 import { toast } from "sonner";
 
 import type { TicketWithEtag } from "@/hooks/use-tickets";
@@ -10,7 +11,9 @@ import { queryKeys } from "@/lib/api/query-keys";
 import type {
   BulkAction,
   BulkResult,
+  BulkUndoResult,
   FollowerList,
+  SlaExplanation,
   Ticket,
   TranscriptResult,
 } from "@/lib/api/types";
@@ -99,6 +102,55 @@ export function useBulkTickets() {
       api.post<BulkResult>("tickets/bulk", v),
     onError: (e) => toast.error(apiMessage(e)),
     onSettled: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.all }),
+  });
+}
+
+/** "3 restored, 1 skipped (changed since), 1 failed". */
+export function undoSummary(r: Pick<BulkUndoResult, "restored" | "skipped" | "failed">): string {
+  return `${r.restored} restored${r.skipped ? `, ${r.skipped} skipped (changed since)` : ""}${
+    r.failed ? `, ${r.failed} failed` : ""
+  }`;
+}
+
+const UNDO_NOTE = "Emails, notifications and rules that already ran aren't undone.";
+const UNDO_REASONS_SHOWN = 5;
+
+/** The result is shown here, not by the caller: the bulk bar is usually gone by the time
+ * Undo is clicked (a fully successful bulk edit clears the selection). */
+export function useUndoBulk() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: ({ batchId }: { batchId: string; labels?: Record<string, string> }) =>
+      api.post<BulkUndoResult>(`tickets/bulk/${encodeURIComponent(batchId)}/undo`),
+    onSuccess: (r, { labels = {} }) => {
+      qc.invalidateQueries({ queryKey: queryKeys.tickets.all });
+      const bad = r.results.filter((x) => x.outcome !== "restored");
+      const lines = bad
+        .slice(0, UNDO_REASONS_SHOWN)
+        .map((x) => `${labels[x.ticket_id] ?? "A ticket"}: ${x.reason ?? "Not restored."}`);
+      if (bad.length > UNDO_REASONS_SHOWN)
+        lines.push(`and ${bad.length - UNDO_REASONS_SHOWN} more`);
+      const show = r.restored > 0 ? toast.success : toast.warning;
+      show(undoSummary(r), {
+        description: createElement(
+          "div",
+          null,
+          ...[...lines, UNDO_NOTE].map((line, i) => createElement("p", { key: i }, line)),
+        ),
+        duration: bad.length ? 15_000 : 6_000,
+      });
+    },
+    onError: (e) => toast.error(apiMessage(e)),
+  });
+}
+
+export function useSlaExplanation(ticketId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.tickets.slaExplanation(ticketId),
+    queryFn: () => api.get<SlaExplanation>(`tickets/${ticketId}/sla-explanation`),
+    enabled,
+    retry: false,
   });
 }
 
