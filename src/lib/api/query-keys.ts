@@ -46,6 +46,11 @@ export const queryKeys = {
   },
   macros: { all: ["macros"] as const },
   emailAddresses: { all: ["email-addresses"] as const },
+  emailProviders: {
+    all: ["email-providers"] as const,
+    catalog: ["email-providers", "catalog"] as const,
+    list: ["email-providers", "list"] as const,
+  },
   failed: {
     emails: ["failed", "emails"] as const,
     events: ["failed", "events"] as const,
