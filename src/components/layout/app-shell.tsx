@@ -19,6 +19,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { AiStateBanner } from "@/components/ai/ai-banner";
+import { AskBox } from "@/components/ai/ask-box";
 import { OfflineBanner } from "@/components/feedback/offline-banner";
 import { CommandPalette } from "@/components/layout/command-palette";
 import { NotificationBell } from "@/components/layout/notification-bell";
@@ -41,6 +43,7 @@ const NAV = [
   { href: "/contacts", label: "Contacts", icon: Contact },
   { href: "/agents", label: "Agents", icon: UsersRound },
   { href: "/archive", label: "Archive", icon: Archive },
+  { href: "/ai", label: "AI", icon: Sparkles },
   { href: "/incidents", label: "Incidents", icon: Siren, incidents: true },
   { href: "/campaigns", label: "Campaigns", icon: Megaphone, campaigns: true },
   { href: "/reports/team", label: "Reports", icon: BarChart3, reports: true, match: "/reports" },
@@ -235,6 +238,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-col">
         <OfflineBanner />
+        <AiStateBanner />
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border px-3 glass sm:px-5">
           <button
             onClick={() => setOpen(true)}
@@ -255,6 +259,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {t("button")}
               <kbd className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px]">Ctrl K</kbd>
             </button>
+            <AskBox />
             <ResourcesMenu label="Help" newTab triggerClassName="hidden sm:inline-flex" />
             <WorkMenu />
             <NotificationBell />

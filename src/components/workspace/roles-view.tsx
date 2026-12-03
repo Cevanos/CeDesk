@@ -162,6 +162,7 @@ function RoleForm({ role, onClose }: { role: CustomRole | null; onClose: () => v
             reports: role.reports,
             settings: role.settings,
             approve: role.approve,
+            ai: role.ai === true,
           }
         : DEFAULT_ROLE_RIGHTS) as RoleRights,
       scope: (role?.scope ?? "all") as string,

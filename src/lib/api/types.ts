@@ -1,5 +1,6 @@
 /** Domain types for the CeDesk API. Source: CEDESK_FRONTEND_GUIDE.md */
 
+import type { AiFeatureKey, AiFeatureState, AiState } from "./ai-types";
 import type { Resolution } from "./differentiator-types";
 export type Role = "light_agent" | "agent" | "supervisor" | "admin";
 export type TicketStatus = "open" | "pending" | "resolved";
@@ -53,6 +54,10 @@ export interface Me {
   access?: Access;
   /** Cevanos is connected: show the AI buttons and cards only when this is true. */
   ai?: boolean;
+  /** Overall AI state for the workspace (one banner when it is not `ok`). */
+  ai_state?: AiState;
+  /** Per-feature state: draw it available, disabled with a reason, hidden or not at all. */
+  ai_features?: Partial<Record<AiFeatureKey, AiFeatureState>>;
 }
 
 export interface Contact {
@@ -161,6 +166,11 @@ export interface Message {
   created_at: string;
   /** Imported messages only; information only, never used for replies. */
   recipients?: { to?: string[]; cc?: string[]; bcc?: string[] } | null;
+  /** Sent by the AI by itself (or from an unchanged AI draft): show a "Sent by AI" badge. */
+  sent_by_ai?: boolean;
+  ai_action_id?: string | null;
+  /** A stored translation of this message. */
+  translation?: { language: string; text: string; from?: string | null } | null;
 }
 
 export interface MessageFile {
@@ -691,6 +701,11 @@ export interface ImportDiscovery {
   /** Source status -> our status, shown read-only. */
   status_map: { from: string; to: string }[];
   warnings: string[];
+  /** AI mapping help: its state and any suggestions already made. */
+  ai?: { state: string; reason?: string | null; suggestions?: unknown } | null;
+  /** Source tags and fields seen, when the source tells us (for the manual mapping table). */
+  source_tags?: string[];
+  source_fields?: string[];
 }
 export interface ImportDryRun {
   will_create: Record<string, number>;

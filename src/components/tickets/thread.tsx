@@ -4,12 +4,16 @@ import { AlertCircle, Check, CheckCircle2, Loader2, Lock, Sparkles } from "lucid
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { AiGate } from "@/components/ai/gate";
+import { TranslateAction, TranslationToggle } from "@/components/ai/translation";
 import { TranslateMessage } from "@/components/tickets/ai-assist";
 import { FileChip } from "@/components/tickets/message-files";
 import { SplitBar, canPick, fromHere } from "@/components/tickets/split";
+import { AiBadge } from "@/components/ui/ai";
 import { LinkifiedText } from "@/components/ui/linkified-text";
 import { Dialog } from "@/components/ui/overlay";
 import { Badge, Button, Card, Field, Input } from "@/components/ui/primitives";
+import { useAiFeature } from "@/hooks/ai/feature";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useAcceptTicket, useOlderMessages, useResendReply } from "@/hooks/use-tickets";
 import { ApiError } from "@/lib/api/client";
@@ -216,6 +220,8 @@ function Bubble({
   picking?: Picking;
 }) {
   const [resending, setResending] = useState(false);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const crossLanguage = useAiFeature("cross_language");
   if (m.kind === "system") {
     // System lines can't be picked, so they get no checkbox.
     return (
@@ -295,6 +301,21 @@ function Bubble({
             {m.author_name ?? (ai ? "AI assistant" : customer ? "Customer" : "Agent")}
           </span>
           {ai && <Badge tone="primary">AI</Badge>}
+          {m.sent_by_ai && (
+            <span title="Sent by AI">
+              {m.ai_action_id ? (
+                <a
+                  href="#ai-actions"
+                  aria-label="Sent by AI, see the AI action"
+                  className="hover:opacity-80"
+                >
+                  <AiBadge>Sent by AI</AiBadge>
+                </a>
+              ) : (
+                <AiBadge>Sent by AI</AiBadge>
+              )}
+            </span>
+          )}
           {note && (
             <span className="inline-flex items-center gap-1 font-medium text-warning">
               <Lock className="size-3" /> Private note
@@ -308,10 +329,25 @@ function Bubble({
         {recipientLine && <p className="mb-1 text-[11px] text-muted-foreground">{recipientLine}</p>}
         {m.body && (
           <p className="text-sm leading-relaxed wrap-break-word whitespace-pre-wrap">
-            <LinkifiedText text={m.body} />
+            <LinkifiedText text={showTranslation && m.translation ? m.translation.text : m.body} />
           </p>
         )}
-        {m.body && <TranslateMessage text={m.body} />}
+        {m.translation && (
+          <TranslationToggle
+            from={m.translation.from}
+            language={m.translation.language}
+            showing={showTranslation}
+            onToggle={() => setShowTranslation((v) => !v)}
+          />
+        )}
+        {m.body && !m.translation && (
+          <div className="mt-1.5">
+            <AiGate feature="cross_language" quiet>
+              <TranslateAction ticketId={ticketId} messageId={m.id} />
+            </AiGate>
+          </div>
+        )}
+        {m.body && !m.translation && !crossLanguage.usable && <TranslateMessage text={m.body} />}
         {m.delivery === "bounced" && m.delivery_reason && !left && (
           <p className="mt-1 text-xs text-muted-foreground" title={m.delivery_reason}>
             {m.delivery_reason.length > 140
