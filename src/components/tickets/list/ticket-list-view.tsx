@@ -4,6 +4,7 @@ import { Inbox, Plus, Ticket } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
+import { BriefingCard } from "@/components/ai/briefing-card";
 import { BulkBar } from "@/components/tickets/inbox/bulk-bar";
 import { SavedViews } from "@/components/tickets/inbox/saved-views";
 import { FilterBar, SORTS, activeChips } from "@/components/tickets/list/filter-bar";
@@ -91,6 +92,8 @@ export function TicketListView() {
           )
         }
       />
+
+      <BriefingCard />
 
       <StatusTabs
         active={waiting ? "waiting" : filters.snoozed === "true" ? "snoozed" : filters.status}

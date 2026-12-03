@@ -72,10 +72,15 @@ export function usePossibleDuplicates(ticketId: string) {
       return {
         window_days: o?.window_days ?? 7,
         suggestions: (o?.suggestions ?? []).map((s) => ({ ...s, reasons: s.reasons ?? [] })),
+        ai_state: o?.ai_state ?? null,
+        ai_reason: o?.ai_reason ?? null,
+        ai_pending: o?.ai_pending === true,
       };
     },
     retry,
     staleTime: 15_000,
+    // The AI check runs in the background: look again while it is pending.
+    refetchInterval: (q) => (q.state.data?.ai_pending ? 4_000 : false),
   });
 }
 

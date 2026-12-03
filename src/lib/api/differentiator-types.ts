@@ -192,10 +192,20 @@ export interface DuplicateSuggestion {
   team_name?: string | null;
   score?: number | null;
   reasons: string[];
+  /** Found by the AI across languages (cross_language). */
+  by_ai?: boolean;
+  /** AI confidence, 0 to 1 (or 0 to 100). */
+  confidence?: number | null;
+  /** The two languages, e.g. ["hi", "en"] (this ticket's, then the other's). */
+  languages?: string[] | null;
 }
 export interface PossibleDuplicates {
   window_days: number;
   suggestions: DuplicateSuggestion[];
+  ai_state?: string | null;
+  ai_reason?: string | null;
+  /** The AI check is still running: show a spinner and look again soon. */
+  ai_pending?: boolean;
 }
 
 export interface IssueTicket {

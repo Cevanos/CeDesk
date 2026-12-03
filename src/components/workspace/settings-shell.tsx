@@ -4,6 +4,7 @@ import {
   type LucideIcon,
   BookOpen,
   Bot,
+  Sparkles,
   Building2,
   CircleCheck,
   ClipboardCheck,
@@ -58,6 +59,7 @@ type Group = { label: string; icon: LucideIcon; items: Item[] };
 
 /** Settings pages where Cevanos AI is doing the work get the AI treatment. */
 const AI_PAGES = [
+  "/settings/ai",
   "/settings/cevanos",
   "/settings/resolution-receipts",
   "/settings/automation/log",
@@ -197,6 +199,12 @@ const BASE_GROUPS: Group[] = [
         label: "Email",
         icon: Mail,
         description: "Connect mailboxes and manage how email becomes tickets.",
+      },
+      {
+        href: "/settings/ai",
+        label: "AI",
+        icon: Sparkles,
+        description: "Switch AI on or off, set limits and decide what it may do by itself.",
       },
       {
         href: "/settings/cevanos",
