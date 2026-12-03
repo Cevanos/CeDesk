@@ -1,11 +1,11 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { createElement } from "react";
+import { createElement, useState } from "react";
 import { toast } from "sonner";
 
 import type { TicketWithEtag } from "@/hooks/use-tickets";
-import { ApiError, api, request } from "@/lib/api/client";
+import { ApiError, api, createIdempotency, downloadFilePost, request } from "@/lib/api/client";
 import { apiMessage } from "@/lib/api/messages";
 import { queryKeys } from "@/lib/api/query-keys";
 import type {
@@ -163,5 +163,44 @@ export function useSendTranscript(id: string) {
       api.post<TranscriptResult>(`tickets/${id}/transcript`, to ? { to } : {}),
     // The history gets a "Transcript emailed" line.
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.detail(id) }),
+  });
+}
+
+export type CaseFileMode = "shareable" | "internal";
+
+/** Download the case file ZIP (a POST file download, like the report exports). */
+export function useExportCaseFile(id: string) {
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (body: { mode: CaseFileMode; include_files: boolean }) =>
+      downloadFilePost(`tickets/${encodeURIComponent(id)}/case-file`, body, `${id}-case-file.zip`),
+  });
+}
+
+export interface SplitResult {
+  ticket_id: string;
+  label: string;
+  moved: number;
+}
+
+/** Move picked messages into a new ticket. The Idempotency-Key is reused only for an identical retry. */
+export function useSplitTicket(id: string) {
+  const qc = useQueryClient();
+  const [idem] = useState(createIdempotency);
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (body: { message_ids: string[]; subject?: string; assignee_id?: string | null }) =>
+      api.post<SplitResult>(
+        `tickets/${encodeURIComponent(id)}/split`,
+        body,
+        idem.header(JSON.stringify(body)),
+      ),
+    onSuccess: () => {
+      idem.done();
+      void qc.invalidateQueries({ queryKey: ["tickets"] });
+    },
+    onError: (e) => {
+      if (!(e instanceof ApiError) || [403, 404, 409, 413, 422].includes(e.status)) idem.done();
+    },
   });
 }

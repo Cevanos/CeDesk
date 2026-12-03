@@ -45,6 +45,11 @@ export function inboxActions(me: Me | undefined) {
     bulkEdit: hasAction(me, "bulk_edit", p.editTicket),
     shareViews: hasAction(me, "share_views", p.assignOthers),
     sendTranscript: hasAction(me, "send_transcript", p.editTicket),
+    /** Case-file export: "shareable" needs the transcript right, "internal" the assign-others right. */
+    exportShareable: hasAction(me, "send_transcript", p.editTicket),
+    exportInternal: p.assignOthers,
+    /** Splitting needs reply, change-fields and create-ticket rights (light agents get 403). */
+    splitTicket: p.reply && p.editTicket && p.createTicket,
   };
 }
 

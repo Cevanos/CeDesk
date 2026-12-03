@@ -168,6 +168,15 @@ function ClockExplanation({ title, clock }: { title: string; clock: SlaClockExpl
           Replied by {clock.reply.author ?? "Unknown"} at {formatDateTime(clock.reply.at)}
         </p>
       )}
+      {clock.handover && (
+        <p className="text-sm" data-testid="sla-handover">
+          Handed over from {clock.handover.from_name ?? "no one"}{" "}
+          {clock.handover.to_name ? `to ${clock.handover.to_name}` : "and left unassigned"} for
+          leave cover at {formatDateTime(clock.handover.at)},{" "}
+          {formatExplainedMinutes(clock.handover.minutes_left)} business time before the deadline.{" "}
+          {clock.handover.inherited_late && <Badge tone="warning">Inherited late</Badge>}
+        </p>
+      )}
       {clock.source === "live" && (
         <p className="text-xs text-muted-foreground">{"Worked out with today's SLA settings."}</p>
       )}

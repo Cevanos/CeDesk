@@ -3,6 +3,8 @@
 import {
   AlertTriangle,
   AtSign,
+  ChevronDown,
+  Clock,
   Loader2,
   Lock,
   Maximize2,
@@ -22,12 +24,22 @@ import {
   describeCollision,
   type LatestMessage,
 } from "@/components/tickets/reply-collision";
+import { MenuItem, Popover } from "@/components/ui/overlay";
 import { Badge, Button, Select } from "@/components/ui/primitives";
 import { useEscape } from "@/hooks/use-escape";
+import { useScheduleReply } from "@/hooks/use-scheduled-replies";
 import { useSendMessage, useUploadAttachment } from "@/hooks/use-tickets";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { useAgents, useSavedReplies } from "@/hooks/use-workspace";
 import type { SavedReply } from "@/lib/api/types";
+import {
+  formatWhen,
+  nextMondayNine,
+  sendAtError,
+  toLocalInput,
+  toOffsetIso,
+  tomorrowNine,
+} from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 export const MAX_FILES = 10;
@@ -236,6 +248,37 @@ export function Composer({
   const live = kind === "reply" && collided(baseline, latest, myId) ? latest : null;
   const clash = [found, live].find((m) => m && m.id !== ackId) ?? null;
 
+  // "Send later": the reply is not a message until the worker sends it at the chosen time.
+  const schedule = useScheduleReply(ticketId);
+  const [later, setLater] = useState<{ at: string; hold: boolean } | null>(null);
+  const laterAt = later ? new Date(later.at) : null;
+  const laterError = laterAt ? sendAtError(laterAt) : null;
+  const doSchedule = () => {
+    if (!later || !laterAt || laterError) return;
+    const text = body.trim();
+    if (!text && files.length === 0) return;
+    schedule.mutate(
+      {
+        body: text,
+        send_at: toOffsetIso(laterAt),
+        hold_if_replied: later.hold,
+        ...(files.length ? { attachment_ids: files.map((f) => f.id) } : {}),
+      },
+      {
+        onSuccess: () => {
+          setBody("");
+          setFiles([]);
+          setBaseline(null);
+          setFound(null);
+          setLater(null);
+          if (composerRef.current) composerRef.current.style.height = "auto";
+          toast.success(`Reply scheduled for ${formatWhen(later.at)}`);
+        },
+      },
+    );
+  };
+  const pickLater = (d: Date) => setLater((l) => ({ at: toLocalInput(d), hold: l?.hold ?? false }));
+
   const doSend = () => {
     const text = body.trim();
     send.mutate(
@@ -388,6 +431,47 @@ export function Composer({
           >
             Send anyway
           </Button>
+        </div>
+      )}
+      {kind === "reply" && later && (
+        <div
+          data-testid="schedule-row"
+          className="mx-1 mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-primary/20 bg-primary-soft/50 px-3 py-2 text-sm"
+        >
+          <Clock className="size-4 flex-none text-primary-ink" aria-hidden />
+          <input
+            type="datetime-local"
+            aria-label="Send at"
+            value={later.at}
+            onChange={(e) => setLater({ ...later, at: e.target.value })}
+            className="h-8 rounded-lg border border-input bg-surface px-2 text-sm"
+          />
+          <label className="flex items-center gap-1.5 text-xs text-foreground-2">
+            <input
+              type="checkbox"
+              checked={later.hold}
+              onChange={(e) => setLater({ ...later, hold: e.target.checked })}
+            />
+            Don&apos;t send if the customer replies first
+          </label>
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              size="sm"
+              onClick={doSchedule}
+              loading={schedule.isPending}
+              disabled={(!body.trim() && files.length === 0) || uploading > 0 || !!laterError}
+            >
+              Schedule
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setLater(null)}>
+              Cancel
+            </Button>
+          </div>
+          {laterError && (
+            <p role="alert" className="w-full text-xs text-danger">
+              {laterError}
+            </p>
+          )}
         </div>
       )}
       {isNote && mentions.length > 0 && (
@@ -578,6 +662,63 @@ export function Composer({
         >
           {!send.isPending && <Send className="size-4" />}
         </Button>
+        {kind === "reply" && (
+          <Popover
+            className="top-auto bottom-[calc(100%+8px)] min-w-52"
+            trigger={({ props }) => (
+              <button
+                type="button"
+                {...props}
+                aria-label="More ways to send"
+                title="Send later"
+                className="mb-0.5 grid size-9 place-items-center rounded-full text-muted-foreground hover:bg-surface-3 hover:text-foreground"
+              >
+                <ChevronDown className="size-4" />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    void submit();
+                  }}
+                  disabled={(!body.trim() && files.length === 0) || uploading > 0 || filesBlocked}
+                >
+                  Send now
+                </MenuItem>
+                <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-subtle-foreground">
+                  Send later
+                </p>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(tomorrowNine());
+                  }}
+                >
+                  Tomorrow 9:00 am
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(nextMondayNine());
+                  }}
+                >
+                  Monday 9:00 am
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(tomorrowNine());
+                  }}
+                >
+                  Pick date and time…
+                </MenuItem>
+              </>
+            )}
+          </Popover>
+        )}
       </div>
       <p className="hidden px-2 pt-1 text-[11px] text-subtle-foreground sm:block">
         Ctrl/⌘ + Enter to send

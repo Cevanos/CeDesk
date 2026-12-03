@@ -157,3 +157,30 @@ describe("SlaPanel", () => {
     expect(screen.getByText("Met")).toBeInTheDocument();
   });
 });
+
+describe("SLA handover line", () => {
+  it("shows the handover and the inherited-late label", async () => {
+    const base = explained();
+    mocked.reports = true;
+    mocked.explanation = {
+      first_reply: base,
+      resolve: {
+        ...base,
+        handover: {
+          reason: "leave cover",
+          from_name: "Neha",
+          to_name: "Ravi",
+          at: "2026-12-09T09:00:00Z",
+          minutes_left: 90,
+          inherited_late: true,
+        },
+      },
+    };
+    render(<SlaPill sla={sla()} ticketId="t1" />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Why?" }));
+    expect(screen.getByTestId("sla-handover")).toHaveTextContent(
+      /Handed over from Neha to Ravi for leave cover/,
+    );
+    expect(screen.getByText("Inherited late")).toBeInTheDocument();
+  });
+});

@@ -1,13 +1,13 @@
 "use client";
 
-import { ListChecks, MailPlus, MoreHorizontal } from "lucide-react";
+import { Download, ListChecks, MailPlus, MoreHorizontal, Scissors } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Dialog, MenuItem, Popover } from "@/components/ui/overlay";
 import { Button, Input } from "@/components/ui/primitives";
-import { useSendTranscript } from "@/hooks/use-inbox-tools";
+import { useExportCaseFile, useSendTranscript, type CaseFileMode } from "@/hooks/use-inbox-tools";
 import { useAutomationAccess } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
 import { apiMessage } from "@/lib/api/messages";
@@ -21,11 +21,19 @@ import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 export function TicketMoreMenu({
   ticket,
   canTranscript = true,
+  canExportShareable = false,
+  canExportInternal = false,
+  onSplit,
 }: {
   ticket: Pick<Ticket, "id" | "contact">;
   canTranscript?: boolean;
+  canExportShareable?: boolean;
+  canExportInternal?: boolean;
+  /** Starts split selection mode. Omit when the person may not split this ticket. */
+  onSplit?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const automation = useAutomationAccess();
   return (
     <>
@@ -49,6 +57,26 @@ export function TicketMoreMenu({
                 <MailPlus className="size-4" aria-hidden /> Email transcript
               </MenuItem>
             )}
+            {(canExportShareable || canExportInternal) && (
+              <MenuItem
+                onClick={() => {
+                  close();
+                  setExporting(true);
+                }}
+              >
+                <Download className="size-4" aria-hidden /> Export case file
+              </MenuItem>
+            )}
+            {onSplit && (
+              <MenuItem
+                onClick={() => {
+                  close();
+                  onSplit();
+                }}
+              >
+                <Scissors className="size-4" aria-hidden /> Split ticket
+              </MenuItem>
+            )}
             {automation.settings && (
               <Link
                 role="menuitem"
@@ -63,7 +91,123 @@ export function TicketMoreMenu({
         )}
       </Popover>
       {open && <TranscriptDialog ticket={ticket} onClose={() => setOpen(false)} />}
+      {exporting && (
+        <CaseFileDialog
+          ticketId={ticket.id}
+          canShareable={canExportShareable}
+          canInternal={canExportInternal}
+          onClose={() => setExporting(false)}
+        />
+      )}
     </>
+  );
+}
+
+function CaseFileDialog({
+  ticketId,
+  canShareable,
+  canInternal,
+  onClose,
+}: {
+  ticketId: string;
+  canShareable: boolean;
+  canInternal: boolean;
+  onClose: () => void;
+}) {
+  const exportFile = useExportCaseFile(ticketId);
+  const [mode, setMode] = useState<CaseFileMode>(canShareable ? "shareable" : "internal");
+  const [files, setFiles] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const options: { value: CaseFileMode; label: string; hint: string; allowed: boolean }[] = [
+    {
+      value: "shareable",
+      label: "Shareable",
+      hint: "Public messages and their files only.",
+      allowed: canShareable,
+    },
+    {
+      value: "internal",
+      label: "Internal",
+      hint: "Everything: notes, tasks, time, approvals, links, SLA, rating and side conversations.",
+      allowed: canInternal,
+    },
+  ];
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Export case file"
+      description="Downloads a ZIP with a printable case.html, case.json, a manifest and the files."
+    >
+      <form
+        noValidate
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          exportFile.mutate(
+            { mode, include_files: files },
+            {
+              onSuccess: () => {
+                toast.success("Case file downloaded", {
+                  description: files
+                    ? "Check manifest.json inside for any files that were left out."
+                    : undefined,
+                });
+                onClose();
+              },
+              onError: (err) => setError(apiMessage(err)),
+            },
+          );
+        }}
+      >
+        <fieldset className="space-y-2">
+          <legend className="sr-only">Mode</legend>
+          {options
+            .filter((o) => o.allowed)
+            .map((o) => (
+              <label key={o.value} className="flex items-start gap-2.5 text-sm">
+                <input
+                  type="radio"
+                  name="case-file-mode"
+                  className="mt-0.5 accent-[var(--primary)]"
+                  checked={mode === o.value}
+                  onChange={() => setMode(o.value)}
+                />
+                <span>
+                  {o.label}
+                  <span className="block text-xs text-muted-foreground">{o.hint}</span>
+                </span>
+              </label>
+            ))}
+        </fieldset>
+        <label className="flex items-center gap-2.5 text-sm">
+          <input
+            type="checkbox"
+            className="accent-[var(--primary)]"
+            checked={files}
+            onChange={(e) => setFiles(e.target.checked)}
+          />
+          Include files
+        </label>
+        {error && (
+          <p
+            role="alert"
+            className="rounded-lg border border-danger/25 bg-danger-soft px-3 py-2 text-sm text-danger"
+          >
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2 pt-1">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={exportFile.isPending}>
+            Download
+          </Button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 
