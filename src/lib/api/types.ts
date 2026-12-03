@@ -402,6 +402,11 @@ export interface EmailAddress {
   dkim_selector?: string | null;
   /** The CeDesk inbox to forward this address to. */
   forward_to?: string | null;
+  /** Email providers: the address's own choice (null = the workspace default). */
+  provider_id?: string | null;
+  sends_through?: "server" | "provider" | "microsoft" | (string & {});
+  /** The provider it actually uses. */
+  effective_provider_id?: string | null;
 }
 
 /** `waiting` = a check mail was sent and has not come back yet. */
@@ -436,6 +441,9 @@ export interface FailedEmail {
   last_error: string | null;
   can_retry: boolean;
   created_at: string;
+  via?: "smtp" | "microsoft" | "provider" | (string & {});
+  provider_id?: string | null;
+  error_code?: string | null;
 }
 export interface FailedEvent {
   id: string;

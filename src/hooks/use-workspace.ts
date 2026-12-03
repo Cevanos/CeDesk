@@ -11,6 +11,7 @@ export * from "./workspace/rules";
 export * from "./workspace/automation";
 export * from "./workspace/macros";
 export * from "./workspace/email";
+export * from "./workspace/email-providers";
 export * from "./workspace/cevanos";
 export * from "./workspace/reports";
 export * from "./workspace/triage";

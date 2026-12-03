@@ -30,6 +30,7 @@ import { WorkMenu } from "@/components/layout/work-menu";
 import { AiMark } from "@/components/ui/ai";
 import { Logo } from "@/components/ui/brand";
 import { Button } from "@/components/ui/primitives";
+import { ProviderHealthBanner } from "@/components/workspace/provider-health-banner";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useEscape } from "@/hooks/use-escape";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
@@ -239,6 +240,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <div className="flex min-w-0 flex-col">
         <OfflineBanner />
         <AiStateBanner />
+        {pathname === "/tickets" && <ProviderHealthBanner />}
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border px-3 glass sm:px-5">
           <button
             onClick={() => setOpen(true)}
