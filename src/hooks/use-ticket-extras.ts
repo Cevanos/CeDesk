@@ -12,6 +12,7 @@ import { toast } from "sonner";
 
 import { ApiError, api, createIdempotency, listOf } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
+import type { TicketShare } from "@/lib/api/types";
 import { fmtMinutes } from "@/lib/format";
 
 export type ExtraKind =
@@ -532,4 +533,24 @@ export function useOrders(ticketId: string) {
 }
 export function usePayments(ticketId: string) {
   return useExtra<CommerceCard>(ticketId, "payments", "payments", commerce);
+}
+
+/* ---------- shared with colleagues (customer portal) ---------- */
+
+export function useTicketShares(ticketId: string) {
+  return useQuery({
+    queryKey: queryKeys.tickets.shares(ticketId),
+    queryFn: async () => listOf<TicketShare>(await api.get<unknown>(`${t(ticketId)}/shares`)),
+    retry: false,
+    staleTime: 15_000,
+  });
+}
+
+export function useRemoveTicketShare(ticketId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (shareId: string) =>
+      api.delete<void>(`${t(ticketId)}/shares/${encodeURIComponent(shareId)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.shares(ticketId) }),
+  });
 }
