@@ -21,9 +21,11 @@ import { QueueRail, useQueue } from "@/components/tickets/queue-rail";
 import { UndoMergeButton } from "@/components/tickets/related-card";
 import { latestMessage } from "@/components/tickets/reply-collision";
 import { ReceiptPanel, ResolveDialog, useReceiptPolicy } from "@/components/tickets/resolution";
+import { ScheduledReplies } from "@/components/tickets/scheduled-replies";
 import { ShortcutsDialog } from "@/components/tickets/shortcuts-dialog";
 import { TicketSidebar } from "@/components/tickets/sidebar";
 import { SlaPill } from "@/components/tickets/sla";
+import { splitAllowed } from "@/components/tickets/split";
 import { AcceptCard, HandoverCard, Thread } from "@/components/tickets/thread";
 import { Badge, Button, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
@@ -45,6 +47,7 @@ export function TicketDetail({ id }: { id: string }) {
   const policy = useReceiptPolicy(q.data?.ticket.team_id);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [splitting, setSplitting] = useState(false);
   const router = useRouter();
   const queue = useQueue();
   const update = useUpdateTicket(id);
@@ -214,9 +217,29 @@ export function TicketDetail({ id }: { id: string }) {
             {canChange && ticket.status !== "resolved" && (
               <SnoozeButton ticketId={ticket.id} etag={etag} />
             )}
-            {((actions.sendTranscript && canChange) || automation.settings) && (
-              <TicketMoreMenu ticket={ticket} canTranscript={actions.sendTranscript && canChange} />
-            )}
+            {(() => {
+              const canTranscript = actions.sendTranscript && canChange;
+              const canExportShareable = actions.exportShareable;
+              const canExportInternal = actions.exportInternal;
+              const canSplit = splitAllowed(ticket, actions.splitTicket && canChange);
+              if (
+                !canTranscript &&
+                !canExportShareable &&
+                !canExportInternal &&
+                !canSplit &&
+                !automation.settings
+              )
+                return null;
+              return (
+                <TicketMoreMenu
+                  ticket={ticket}
+                  canTranscript={canTranscript}
+                  canExportShareable={canExportShareable}
+                  canExportInternal={canExportInternal}
+                  onSplit={canSplit ? () => setSplitting(true) : undefined}
+                />
+              );
+            })()}
             {perms.resolve && ticket.status !== "resolved" && (
               <Button
                 loading={resolve.isPending}
@@ -293,9 +316,15 @@ export function TicketDetail({ id }: { id: string }) {
           <AcceptCard ticket={ticket} />
           <AiSummaryCard ticketId={ticket.id} />
           <div className="flex-1">
-            <Thread ticket={ticket} myId={user?.id} />
+            <Thread
+              ticket={ticket}
+              myId={user?.id}
+              splitting={splitting}
+              onSplitEnd={() => setSplitting(false)}
+            />
           </div>
           <div className="sticky bottom-0 z-10 -mx-1 mt-auto bg-linear-to-t from-background from-70% to-transparent px-1 pt-6 pb-3">
+            <ScheduledReplies ticketId={ticket.id} canReply={perms.reply} />
             <Composer
               ticketId={ticket.id}
               canReply={perms.reply}

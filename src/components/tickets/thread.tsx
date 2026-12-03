@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { TranslateMessage } from "@/components/tickets/ai-assist";
 import { FileChip } from "@/components/tickets/message-files";
+import { SplitBar, canPick, fromHere } from "@/components/tickets/split";
 import { LinkifiedText } from "@/components/ui/linkified-text";
 import { Dialog } from "@/components/ui/overlay";
 import { Badge, Button, Card, Field, Input } from "@/components/ui/primitives";
@@ -196,9 +197,27 @@ function ResendDialog({
   );
 }
 
-function Bubble({ m, mine, ticketId }: { m: Message; mine: boolean; ticketId: string }) {
+/** Split selection mode: a checkbox per message and a "From here to the end" shortcut. */
+interface Picking {
+  picked: Set<string>;
+  toggle: (id: string) => void;
+  fromHere: (id: string) => void;
+}
+
+function Bubble({
+  m,
+  mine,
+  ticketId,
+  picking,
+}: {
+  m: Message;
+  mine: boolean;
+  ticketId: string;
+  picking?: Picking;
+}) {
   const [resending, setResending] = useState(false);
   if (m.kind === "system") {
+    // System lines can't be picked, so they get no checkbox.
     return (
       <p className="mx-auto max-w-[92%] py-1 text-center text-xs text-subtle-foreground">
         {m.body}
@@ -242,8 +261,20 @@ function Bubble({ m, mine, ticketId }: { m: Message; mine: boolean; ticketId: st
         .map(([k, v]) => `${k}: ${v!.join(", ")}`)
         .join(" · ")
     : "";
+  const pickBox = picking && (
+    <div className="flex flex-none flex-col items-center gap-1 pt-1.5">
+      <input
+        type="checkbox"
+        className="size-4 accent-[var(--primary)]"
+        aria-label={`Select message from ${m.author_name ?? (customer ? "customer" : "agent")}`}
+        checked={picking.picked.has(m.id)}
+        onChange={() => picking.toggle(m.id)}
+      />
+    </div>
+  );
   return (
     <div className={cn("flex gap-2.5", left ? "justify-start" : "justify-end")}>
+      {pickBox}
       {left && avatar}
       <div
         className={cn(
@@ -307,14 +338,30 @@ function Bubble({ m, mine, ticketId }: { m: Message; mine: boolean; ticketId: st
         {resending && (
           <ResendDialog ticketId={ticketId} message={m} onClose={() => setResending(false)} />
         )}
+        {picking && (
+          <Button className="mt-2" size="sm" variant="ghost" onClick={() => picking.fromHere(m.id)}>
+            From here to the end
+          </Button>
+        )}
       </div>
       {!left && avatar}
     </div>
   );
 }
 
-export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
+export function Thread({
+  ticket,
+  myId,
+  splitting = false,
+  onSplitEnd,
+}: {
+  ticket: Ticket;
+  myId?: string;
+  splitting?: boolean;
+  onSplitEnd?: () => void;
+}) {
   const older = useOlderMessages(ticket.id);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [prepended, setPrepended] = useState<Message[]>([]);
   const [cursor, setCursor] = useState<string | null | undefined>(undefined);
 
@@ -325,6 +372,23 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
     for (const m of [...prepended, ...(ticket.messages ?? [])]) byId.set(m.id, m);
     return [...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
   }, [prepended, ticket.messages]);
+
+  const picking: Picking | undefined = splitting
+    ? {
+        picked,
+        toggle: (id) =>
+          setPicked((p) => {
+            const next = new Set(p);
+            if (!next.delete(id)) next.add(id);
+            return next;
+          }),
+        fromHere: (id) => setPicked(new Set(fromHere(messages, id))),
+      }
+    : undefined;
+  const endSplit = () => {
+    setPicked(new Set());
+    onSplitEnd?.();
+  };
 
   const loadOlder = () => {
     if (!nextCursor) return;
@@ -338,6 +402,15 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
 
   return (
     <div className="space-y-3">
+      {splitting && (
+        <SplitBar
+          ticket={ticket}
+          messages={messages}
+          picked={picked}
+          moreOlder={!!nextCursor}
+          onCancel={endSplit}
+        />
+      )}
       {nextCursor && (
         <div className="text-center">
           <Button variant="outline" size="sm" onClick={loadOlder} disabled={older.isPending}>
@@ -349,7 +422,13 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
         <p className="py-8 text-center text-sm text-muted-foreground">No messages yet.</p>
       )}
       {messages.map((m) => (
-        <Bubble key={m.id} m={m} mine={m.author_member_id === myId} ticketId={ticket.id} />
+        <Bubble
+          key={m.id}
+          m={m}
+          mine={m.author_member_id === myId}
+          ticketId={ticket.id}
+          picking={picking && canPick(m) ? picking : undefined}
+        />
       ))}
     </div>
   );

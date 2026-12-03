@@ -126,6 +126,14 @@ export const queryKeys = {
     attachments: (id: string) => ["tickets", "attachments", id] as const,
     followers: (id: string) => ["tickets", "followers", id] as const,
     time: (id: string) => ["tickets", "time", id] as const,
+    scheduled: (id: string) => ["tickets", "scheduled", id] as const,
+  },
+
+  leave: {
+    all: ["leave"] as const,
+    list: (memberId: string) => ["leave", "list", memberId] as const,
+    preview: (memberId: string, from: string, to: string, scope: string | null) =>
+      ["leave", "preview", memberId, from, to, scope] as const,
   },
 
   timer: { mine: ["timer", "mine"] as const },

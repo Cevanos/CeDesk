@@ -217,6 +217,7 @@ export interface NotificationItem {
     | "following"
     | "incident"
     | "reply_bounced"
+    | "scheduled_reply"
     | (string & {});
   text: string;
   ticket_id: string | null;
@@ -244,6 +245,8 @@ export interface AgentRow {
   is_active?: boolean;
   /** Active and the role replies to customers, so tickets can be assigned to them. */
   assignable?: boolean;
+  /** The leave planned or going on, if any. */
+  leave?: LeaveBadge | null;
 }
 
 export interface Member {
@@ -872,6 +875,17 @@ export interface SlaClockExplained {
   } | null;
   reply: { kind: string; author: string | null; at: string } | null;
   recorded_at: string | null;
+  /** Set when the ticket was handed over for leave cover. */
+  handover?: SlaHandover | null;
+}
+export interface SlaHandover {
+  reason: "leave cover";
+  from_name: string | null;
+  /** `null`: left unassigned. */
+  to_name: string | null;
+  at: string;
+  minutes_left: number;
+  inherited_late: boolean;
 }
 export interface SlaExplanation {
   first_reply: SlaClockExplained;
@@ -1005,4 +1019,90 @@ export interface SuppressionEntry {
 export interface PublicUnsubscribe {
   workspace_name: string | null;
   unsubscribed: boolean;
+}
+
+/* ---------- scheduled replies ---------- */
+
+export type ScheduledReplyStatus = "scheduled" | "returned" | "sent" | "cancelled" | "failed";
+export interface ScheduledReply {
+  id: string;
+  ticket_id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  attachment_ids: string[];
+  send_at: string;
+  hold_if_replied: boolean;
+  status: ScheduledReplyStatus;
+  reason: string | null;
+}
+
+/* ---------- leave cover ---------- */
+
+export type LeaveScope = "due" | "all";
+export type LeaveCoverMode = "agent" | "team" | "none";
+export type LeaveStatus = "scheduled" | "activating" | "active" | "ended" | "cancelled";
+
+export interface LeavePreview {
+  member_id: string;
+  member_name: string;
+  starts_at: string;
+  ends_at: string;
+  days: number;
+  scope: LeaveScope;
+  open_count: number;
+  pending_count: number;
+  total: number;
+  overdue: number;
+  due_in_window: number;
+  needs_attention: number;
+  to_move: number;
+  tickets: {
+    id: string;
+    label: string;
+    subject: string;
+    status: string;
+    sla_due_at: string | null;
+    snoozed_until: string | null;
+  }[];
+  candidates: {
+    member_id: string;
+    name: string;
+    status: string;
+    open: number;
+    capacity: number;
+    after: number;
+  }[];
+  free_slots: number;
+}
+export interface Leave {
+  id: string;
+  member_id: string;
+  member_name: string;
+  starts_at: string;
+  ends_at: string;
+  scope: LeaveScope;
+  cover_mode: LeaveCoverMode;
+  cover_member_id: string | null;
+  cover_name: string | null;
+  status: LeaveStatus;
+  moved_count: number;
+  unassigned_count: number;
+  failed_count: number;
+  created_by_name: string | null;
+}
+export interface LeaveBadge {
+  id: string;
+  starts_at: string;
+  ends_at: string;
+  status: "scheduled" | "activating" | "active";
+  cover_mode: string;
+  cover_name: string | null;
+}
+export interface LeaveInput {
+  from_date: string;
+  to_date: string;
+  cover_mode: LeaveCoverMode;
+  cover_member_id?: string;
+  scope?: LeaveScope;
 }
