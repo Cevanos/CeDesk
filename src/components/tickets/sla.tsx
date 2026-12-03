@@ -140,6 +140,9 @@ function ClockExplanation({ title, clock }: { title: string; clock: SlaClockExpl
           Counted: {formatExplainedMinutes(clock.used_minutes)} · Paused:{" "}
           {formatExplainedMinutes(clock.paused_minutes)}
         </p>
+        <p className="text-muted-foreground">
+          {clock.calendar.name ? `Calendar: ${clock.calendar.name}` : "Default calendar"}
+        </p>
         {clock.calendar.always_open ? (
           <p className="text-muted-foreground">Counted around the clock</p>
         ) : (

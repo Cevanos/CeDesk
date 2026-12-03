@@ -106,6 +106,7 @@ export const queryKeys = {
     all: ["portal"] as const,
     tickets: (ws: string) => ["portal", ws, "tickets"] as const,
     ticket: (id: string) => ["portal", "ticket", id] as const,
+    shares: (id: string) => ["portal", "shares", id] as const,
     types: (ws: string) => ["portal", ws, "types"] as const,
   },
   public: {
@@ -127,6 +128,7 @@ export const queryKeys = {
     followers: (id: string) => ["tickets", "followers", id] as const,
     time: (id: string) => ["tickets", "time", id] as const,
     scheduled: (id: string) => ["tickets", "scheduled", id] as const,
+    shares: (id: string) => ["tickets", "shares", id] as const,
   },
 
   ai: {

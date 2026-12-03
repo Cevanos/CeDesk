@@ -147,6 +147,11 @@ export const ALLOWED_AREAS = new Set([
   "api-keys",
   "apps",
   "assist",
+  // AI-native features: settings, action log, briefing, ask-or-tell and per-message translate.
+  "ai",
+  "briefing",
+  "ask",
+  "messages",
   "side-conversations",
   "time",
   // Phase 6: email campaigns and the suppression list (Admin only, enforced by the API).

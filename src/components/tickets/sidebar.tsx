@@ -33,6 +33,7 @@ import { IssueView } from "@/components/tickets/issue-view";
 import { JiraCard } from "@/components/tickets/jira-card";
 import { FileChip } from "@/components/tickets/message-files";
 import { RelatedCard } from "@/components/tickets/related-card";
+import { SharesCard } from "@/components/tickets/shares-card";
 import { SideConversations } from "@/components/tickets/side-conversations";
 import { SlaPanel } from "@/components/tickets/sla";
 import { TasksCard } from "@/components/tickets/tasks-card";
@@ -573,6 +574,7 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
         {tab === "more" && (
           <>
             <RelatedCard ticketId={ticket.id} canEdit={canEdit} />
+            <SharesCard ticketId={ticket.id} canEdit={canEdit} />
             <ApprovalsCard ticketId={ticket.id} canEdit={canEdit} />
             <TasksCard ticketId={ticket.id} canEdit={canEdit} />
             <TimeCard ticketId={ticket.id} canEdit={canEdit} />
