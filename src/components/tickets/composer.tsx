@@ -17,6 +17,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { AiDraftCard } from "@/components/ai/draft-card";
 import { ComposerAi } from "@/components/tickets/ai-assist";
 import { formatBytes } from "@/components/tickets/message-files";
 import {
@@ -31,6 +32,7 @@ import { useScheduleReply } from "@/hooks/use-scheduled-replies";
 import { useSendMessage, useUploadAttachment } from "@/hooks/use-tickets";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { useAgents, useSavedReplies } from "@/hooks/use-workspace";
+import { ApiError } from "@/lib/api/client";
 import type { SavedReply } from "@/lib/api/types";
 import {
   formatWhen,
@@ -154,6 +156,9 @@ export function Composer({
   // A half-written reply is lost on reload or tab close: ask first.
   useUnsavedChanges(body.trim().length > 0 || files.length > 0);
   const [mentions, setMentions] = useState<{ id: string; name: string }[]>([]);
+  // The AI draft the text in the box came from, and drafts already sent (a second send is 409).
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [sentDrafts, setSentDrafts] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => saveDraft(ticketId, body), [ticketId, body]);
 
   const isChat = (channel ?? "").toLowerCase() === "chat";
@@ -281,9 +286,11 @@ export function Composer({
 
   const doSend = () => {
     const text = body.trim();
+    const aiDraft = kind === "reply" ? draftId : null;
     send.mutate(
       {
         kind,
+        ...(aiDraft ? { ai_draft_id: aiDraft } : {}),
         body: text,
         ...(kind === "note" && mentions.length ? { mention_ids: mentions.map((m) => m.id) } : {}),
         ...(files.length ? { attachment_ids: files.map((f) => f.id) } : {}),
@@ -295,8 +302,20 @@ export function Composer({
           setMentions([]);
           setBaseline(null);
           setFound(null);
+          if (aiDraft) {
+            setSentDrafts((s) => new Set(s).add(aiDraft));
+            setDraftId(null);
+          }
           if (composerRef.current) composerRef.current.style.height = "auto";
           toast.success(kind === "reply" ? "Reply sent" : "Note added");
+        },
+        onError: (e) => {
+          // The same draft can only be sent once.
+          if (aiDraft && e instanceof ApiError && e.status === 409) {
+            setSentDrafts((s) => new Set(s).add(aiDraft));
+            setDraftId(null);
+            toast.error("That AI draft was already sent.");
+          }
         },
       },
     );
@@ -489,6 +508,23 @@ export function Composer({
           ))}
         </div>
       )}
+      {canReplyNow && kind === "reply" && (
+        <AiDraftCard
+          ticketId={ticketId}
+          sentIds={sentDrafts}
+          onUse={(d, mode) => {
+            setBody(d.body);
+            setDraftId(d.id);
+            if (baseline === null) setBaseline(latest?.id ?? "");
+            requestAnimationFrame(() => {
+              const el = composerRef.current;
+              if (!el) return;
+              grow(el, full);
+              if (mode === "edit") el.focus();
+            });
+          }}
+        />
+      )}
       <ComposerAi
         ticketId={ticketId}
         body={body}
@@ -601,6 +637,7 @@ export function Composer({
           ref={composerRef}
           onChange={(e) => {
             setBody(e.target.value);
+            if (!e.target.value) setDraftId(null);
             if (!e.target.value && files.length === 0) {
               setBaseline(null);
               setFound(null);

@@ -12,6 +12,7 @@ import {
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { ImportMapping, cleanMap, type SourceMap } from "@/components/ai/import-mapping";
 import { PasswordInput } from "@/components/auth/password-input";
 import { useConfirm } from "@/components/ui/confirm";
 import {
@@ -460,6 +461,8 @@ function PlanStep({
   const start = useStartImport(connectionId);
   const [kinds, setKinds] = useState<ImportKind[]>(KINDS.map((k) => k.id));
   const [teamMap, setTeamMap] = useState<Record<string, string | null> | null>(null);
+  const [tagMap, setTagMap] = useState<SourceMap>({});
+  const [fieldMap, setFieldMap] = useState<SourceMap>({});
   const [sync, setSync] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -474,7 +477,12 @@ function PlanStep({
     );
   const d = discover.data;
   const map = teamMap ?? Object.fromEntries(d.groups.map((g) => [g.id, g.suggested_team_id]));
-  const opts = { kinds, team_map: map };
+  const opts = {
+    kinds,
+    team_map: map,
+    ...(cleanMap(tagMap) ? { tag_map: cleanMap(tagMap) } : {}),
+    ...(cleanMap(fieldMap) ? { field_map: cleanMap(fieldMap) } : {}),
+  };
   const teamOptions = [
     { value: "", label: "No team" },
     ...(teams.data ?? []).map((t) => ({ value: t.id, label: t.name })),
@@ -534,6 +542,16 @@ function PlanStep({
             </ul>
           </div>
         )}
+
+        <ImportMapping
+          connectionId={connectionId}
+          discovery={d}
+          tagMap={tagMap}
+          fieldMap={fieldMap}
+          onTagMap={setTagMap}
+          onFieldMap={setFieldMap}
+          onGroups={(g) => setTeamMap({ ...map, ...g })}
+        />
 
         {d.status_map.length > 0 && (
           <p className="text-xs text-muted-foreground">

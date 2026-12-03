@@ -263,6 +263,7 @@ export function usePublicHelp(ws: string, q: string, locale = "") {
       const raw = await api.get<Record<string, unknown>>(`public/${seg(ws)}/articles`, {
         q,
         locale: locale || undefined,
+        visitor: q ? await hashedVisitorId() : undefined,
       });
       const articles = listOf<Article>(raw?.articles ?? raw);
       let categories = listOf<ArticleCategory>(raw?.categories);
@@ -332,14 +333,28 @@ export function visitorId(): string {
   }
 }
 
+/** SHA-256 hex of the visitor id, so the help-center search can count misses without the raw id. */
+export async function hashedVisitorId(): Promise<string | undefined> {
+  try {
+    const data = new TextEncoder().encode(visitorId());
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return undefined;
+  }
+}
+
 export function useVoteArticle(ws: string, id: string, locale = "") {
   return useMutation({
-    mutationFn: (helpful: boolean) =>
-      api.post<unknown>(`public/${seg(ws)}/articles/${seg(id)}/vote`, {
+    mutationFn: (v: boolean | { helpful: boolean; reason?: string }) => {
+      const { helpful, reason } = typeof v === "boolean" ? { helpful: v, reason: "" } : v;
+      return api.post<unknown>(`public/${seg(ws)}/articles/${seg(id)}/vote`, {
         helpful,
+        ...(reason?.trim() ? { reason: reason.trim().slice(0, 300) } : {}),
         visitor: visitorId(),
         ...(locale ? { locale } : {}),
-      }),
+      });
+    },
     meta: { silent: true },
   });
 }

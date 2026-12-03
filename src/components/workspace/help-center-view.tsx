@@ -37,6 +37,7 @@ import {
   seoFrom,
   seoPayload,
 } from "@/components/workspace/help-center-languages";
+import { ArticleFeedbackPanel, HelpGaps } from "@/components/workspace/help-gaps";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
 import {
   useArticleCategories,
@@ -82,6 +83,14 @@ export function HelpCenterView() {
   const [status, setStatus] = useState("");
   const [editingArticle, setEditingArticle] = useState<Article | "new" | null>(null);
   const [editingCategory, setEditingCategory] = useState<ArticleCategory | "new" | null>(null);
+  const [tab, setTab] = useState<"articles" | "gaps">("articles");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const pendingArticle = openId ? (everything.data ?? []).find((a) => a.id === openId) : undefined;
+  const dialogArticle = editingArticle ?? pendingArticle ?? null;
+  const closeArticle = () => {
+    setEditingArticle(null);
+    setOpenId(null);
+  };
 
   if (categories.isPending || (articles.isPending && !articles.isPlaceholderData))
     return <Skeleton className="h-72" />;
@@ -105,10 +114,39 @@ export function HelpCenterView() {
         drafts stay private.
       </p>
 
-      <LanguageSettingsCard />
-      <DomainCard />
+      <div role="tablist" aria-label="Help center sections" className="flex gap-1">
+        {(["articles", "gaps"] as const).map((t) => (
+          <Button
+            key={t}
+            role="tab"
+            aria-selected={tab === t}
+            size="sm"
+            variant={tab === t ? "outline" : "ghost"}
+            onClick={() => setTab(t)}
+          >
+            {t === "articles" ? "Articles" : "Gaps"}
+          </Button>
+        ))}
+      </div>
 
-      <div className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
+      {tab === "gaps" && (
+        <HelpGaps
+          onOpenArticle={(id) => {
+            setOpenId(id);
+            setTab("articles");
+          }}
+        />
+      )}
+
+      {tab === "articles" && <LanguageSettingsCard />}
+      {tab === "articles" && <DomainCard />}
+
+      <div
+        className={cn(
+          "grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]",
+          tab !== "articles" && "hidden",
+        )}
+      >
         <aside aria-label="Categories">
           <Card className="overflow-hidden">
             <div className="flex items-center justify-between border-b border-border px-3.5 py-2.5">
@@ -271,22 +309,22 @@ export function HelpCenterView() {
       </div>
 
       <Dialog
-        open={editingArticle !== null}
-        onClose={() => setEditingArticle(null)}
-        title={editingArticle === "new" ? "New article" : "Edit article"}
+        open={dialogArticle !== null}
+        onClose={() => closeArticle()}
+        title={dialogArticle === "new" ? "New article" : "Edit article"}
         className="sm:max-w-5xl"
       >
-        {editingArticle !== null && (
+        {dialogArticle !== null && (
           <>
             <ArticleForm
-              key={editingArticle === "new" ? "new" : editingArticle.id}
-              article={editingArticle === "new" ? null : editingArticle}
+              key={dialogArticle === "new" ? "new" : dialogArticle.id}
+              article={dialogArticle === "new" ? null : dialogArticle}
               categories={cats}
               defaultCategory={category}
-              onClose={() => setEditingArticle(null)}
+              onClose={() => closeArticle()}
             />
-            {editingArticle !== "new" && (
-              <LanguagesPanel article={editingArticle} defaultLocale={defaultLocale} />
+            {dialogArticle !== "new" && (
+              <LanguagesPanel article={dialogArticle} defaultLocale={defaultLocale} />
             )}
           </>
         )}
@@ -558,6 +596,13 @@ function ArticleForm({
           </div>
         </div>
       </div>
+
+      {article && (
+        <ArticleFeedbackPanel
+          articleId={article.id}
+          onCopy={(t) => form.setFieldValue("body", t)}
+        />
+      )}
 
       <SeoFields idPrefix="art" value={seo} onChange={setSeo} errs={errs} />
 

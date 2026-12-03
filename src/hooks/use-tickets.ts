@@ -242,6 +242,8 @@ export function useSendMessage(id: string) {
       mention_ids?: string[];
       /** Upload each file first (useUploadAttachment), then list the ids here (max 10). */
       attachment_ids?: string[];
+      /** The AI draft this reply came from. Sent unchanged, it is labelled "Sent by AI". */
+      ai_draft_id?: string;
     }) => api.post(`tickets/${id}/messages`, v, idem.header(JSON.stringify(v))),
     meta: { loud422: true },
     onSuccess: () => {

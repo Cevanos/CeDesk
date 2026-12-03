@@ -10,6 +10,7 @@ import {
   Hand,
   MessageSquare,
   MailX,
+  Sparkles,
   Siren,
   UserPlus,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import { useRouter } from "next/navigation";
 
 import { MenuItem, Popover } from "@/components/ui/overlay";
 import { Skeleton } from "@/components/ui/primitives";
+import { useCanManageAi } from "@/hooks/ai/feature";
 import { useMarkAllRead, useMarkRead, useNotifications } from "@/hooks/use-workspace";
 import { cn, timeAgo } from "@/lib/utils";
 
@@ -25,6 +27,7 @@ export function NotificationBell() {
   const { data, isLoading } = useNotifications();
   const markRead = useMarkRead();
   const markAll = useMarkAllRead();
+  const canManageAi = useCanManageAi();
   const unread = data?.unread ?? 0;
 
   return (
@@ -77,7 +80,9 @@ export function NotificationBell() {
                     close();
                     // An incident notification opens the Suggested tab, not its ticket.
                     if (n.kind === "incident") router.push("/incidents?state=suggested");
-                    else if (n.ticket_id) router.push(`/tickets/${n.ticket_id}`);
+                    else if (n.kind === "ai_paused" || n.kind === "ai_low_credits") {
+                      if (canManageAi) router.push("/settings/ai");
+                    } else if (n.ticket_id) router.push(`/tickets/${n.ticket_id}`);
                   }}
                 >
                   <span
@@ -85,7 +90,9 @@ export function NotificationBell() {
                       "mt-0.5 grid size-7 flex-none place-items-center rounded-full",
                       n.kind === "sla_breach" ||
                         n.kind === "reply_bounced" ||
-                        n.kind === "scheduled_reply"
+                        n.kind === "scheduled_reply" ||
+                        n.kind === "ai_paused" ||
+                        n.kind === "ai_low_credits"
                         ? "bg-danger-soft text-danger"
                         : "bg-primary-soft text-primary-ink",
                     )}
@@ -106,6 +113,8 @@ export function NotificationBell() {
                       <Eye className="size-3.5" aria-label="A ticket you follow" />
                     ) : n.kind === "incident" ? (
                       <Siren className="size-3.5" aria-label="Incident" />
+                    ) : n.kind === "ai_paused" || n.kind === "ai_low_credits" ? (
+                      <Sparkles className="size-3.5" aria-label="AI" />
                     ) : n.kind === "side_reply" ? (
                       <MessageSquare className="size-3.5" aria-label="Side conversation reply" />
                     ) : (

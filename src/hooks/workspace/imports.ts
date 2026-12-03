@@ -38,6 +38,13 @@ function numbers(v: unknown): Record<string, number> {
 /** 4xx means the server understood and refused: the same Idempotency-Key must not be reused. */
 const clientError = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
 
+const names = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? v
+        .map((x) => (isObj(x) ? (text(x.source) ?? text(x.name) ?? text(x.key) ?? "") : String(x)))
+        .filter(Boolean)
+    : [];
+
 /** The field names are not pinned down in the plan, so accept the likely spellings. */
 export function normalizeDiscovery(raw: unknown): ImportDiscovery {
   const r: Obj = isObj(raw) ? raw : {};
@@ -59,6 +66,15 @@ export function normalizeDiscovery(raw: unknown): ImportDiscovery {
     groups: groups.filter((g) => g.id),
     status_map,
     warnings: strings(r.warnings),
+    ai: isObj(r.ai)
+      ? {
+          state: text(r.ai.state) ?? "not_connected",
+          reason: text(r.ai.reason),
+          suggestions: r.ai.suggestions,
+        }
+      : null,
+    source_tags: names(r.tags ?? r.source_tags),
+    source_fields: names(r.fields ?? r.source_fields),
   };
 }
 
@@ -148,6 +164,10 @@ export function normalizeRun(raw: unknown): ImportRun {
 export interface RunOptions {
   kinds?: ImportKind[];
   team_map?: Record<string, string | null>;
+  /** {source tag: CeDesk tag | null}; null drops it. Works without AI. */
+  tag_map?: Record<string, string | null>;
+  /** {source field: CeDesk field key | null}; null drops it. Works without AI. */
+  field_map?: Record<string, string | null>;
 }
 
 export function useConnectImport() {

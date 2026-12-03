@@ -6,6 +6,9 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { TicketAiActions } from "@/components/ai/activity/ticket-ai-tab";
+import { AiGate } from "@/components/ai/gate";
+import { ReplyLanguagePicker } from "@/components/ai/translation";
 import { AiSummaryCard } from "@/components/tickets/ai-assist";
 import { PriorityBadge, StatusBadge, VipBadge, languageName } from "@/components/tickets/badges";
 import { Composer } from "@/components/tickets/composer";
@@ -325,6 +328,16 @@ export function TicketDetail({ id }: { id: string }) {
           </div>
           <div className="sticky bottom-0 z-10 -mx-1 mt-auto bg-linear-to-t from-background from-70% to-transparent px-1 pt-6 pb-3">
             <ScheduledReplies ticketId={ticket.id} canReply={perms.reply} />
+            {perms.reply && ticket.accepted !== false && (
+              <AiGate feature="cross_language" quiet>
+                <ReplyLanguagePicker
+                  ticketId={ticket.id}
+                  etag={etag}
+                  language={ticket.language}
+                  disabled={!canChange}
+                />
+              </AiGate>
+            )}
             <Composer
               ticketId={ticket.id}
               canReply={perms.reply}
@@ -339,6 +352,9 @@ export function TicketDetail({ id }: { id: string }) {
         </section>
         <aside aria-label="Ticket details" className="min-w-0 pb-6">
           <TicketSidebar ticket={ticket} etag={etag} />
+          <section id="ai-actions" aria-label="AI" className="mt-4 scroll-mt-20">
+            <TicketAiActions ticketId={ticket.id} />
+          </section>
         </aside>
       </div>
     </div>
