@@ -65,6 +65,12 @@ describe("proxy path classes", () => {
       expect(ALLOWED_AREAS.has(a)).toBe(true);
   });
 
+  it("allows the AI-native areas", () => {
+    for (const a of ["ai", "briefing", "ask", "messages", "assist"]) {
+      expect(ALLOWED_AREAS.has(a)).toBe(true);
+    }
+  });
+
   it("allows the inbox-tool areas (saved views and auto-close)", () => {
     for (const a of ["views", "auto-close"]) expect(ALLOWED_AREAS.has(a)).toBe(true);
   });

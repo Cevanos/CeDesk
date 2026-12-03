@@ -319,6 +319,8 @@ export interface SlaPolicy {
   priorities: string[];
   first_reply_minutes: number | null;
   resolve_minutes: number | null;
+  /** An extra calendar's id; null = the Default calendar. */
+  calendar_id?: string | null;
 }
 export interface Holiday {
   id?: string;
@@ -326,7 +328,25 @@ export interface Holiday {
   day: string;
   name: string;
 }
+/** An extra, named business-hours calendar (the Default one is `SlaSettings.calendar`). */
+export interface SlaExtraCalendar {
+  id: string;
+  name: string;
+  timezone: string;
+  /** ISO weekdays: 1 = Monday ... 7 = Sunday */
+  days: number[];
+  opens: string;
+  closes: string;
+  always_open: boolean;
+  holidays: Holiday[];
+  /** Names of the policies that use this calendar. */
+  used_by_policies: string[];
+}
 export interface SlaSettings {
+  /** Set only on a `?preview=true` answer: how many open tickets' deadlines would move. */
+  affected_open_tickets?: number | null;
+  /** Extra calendars; empty when none were added. */
+  calendars?: SlaExtraCalendar[];
   targets: SlaTarget[];
   policies: SlaPolicy[];
   policies_are_default: boolean;
@@ -630,6 +650,20 @@ export interface PortalTicketSummary {
   owner_first_name?: string | null;
   pending_step?: string | null;
   outcome?: string | null;
+  /** Someone else opened this ticket and shared it with the signed-in customer. */
+  shared?: boolean;
+  /** False = view only: hide the reply box. */
+  can_reply?: boolean;
+  /** First name of the person who opened a shared ticket. */
+  shared_by?: string | null;
+}
+export type ShareRole = "view" | "reply";
+/** One person a ticket is shared with (email only, never a name). */
+export interface TicketShare {
+  id: string;
+  email: string;
+  role: ShareRole;
+  created_at: string;
 }
 export interface PortalTicket extends PortalTicketSummary {
   messages: PortalMessage[];
@@ -875,6 +909,8 @@ export interface SlaClockExplained {
   used_minutes: number;
   paused_minutes: number;
   calendar: {
+    /** The extra calendar's name; null for the Default calendar. */
+    name?: string | null;
     timezone: string;
     days: number[];
     opens: string;

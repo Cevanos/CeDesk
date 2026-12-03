@@ -8,7 +8,7 @@ import { PRIORITIES, PRIORITY_LABEL } from "@/components/tickets/badges";
 import { formatMinutes } from "@/components/tickets/sla";
 import { useConfirm } from "@/components/ui/confirm";
 import { Dialog } from "@/components/ui/overlay";
-import { Badge, Button, Card, Field, Input } from "@/components/ui/primitives";
+import { Badge, Button, Card, Field, Input, Select } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
 import {
   FormError,
@@ -16,12 +16,13 @@ import {
   movedIds,
   ReorderButtons,
 } from "@/components/workspace/list-shared";
+import { useAffectedConfirm } from "@/components/workspace/sla-preview";
 import {
   useResetSlaPolicies,
   useSaveSlaPolicies,
   type SlaPolicyInput,
 } from "@/hooks/use-workspace";
-import type { SlaPolicy } from "@/lib/api/types";
+import type { SlaExtraCalendar, SlaPolicy } from "@/lib/api/types";
 import { bind, fieldError, useFormik } from "@/lib/forms";
 import { cn } from "@/lib/utils";
 
@@ -39,6 +40,8 @@ export interface PolicyDraft {
   /** Minutes as typed; empty = use the priority targets. */
   first: string;
   resolve: string;
+  /** An extra calendar's id; "" = the Default calendar. */
+  calendar_id: string;
 }
 
 export function toDraft(p: SlaPolicy, key: string): PolicyDraft {
@@ -51,6 +54,7 @@ export function toDraft(p: SlaPolicy, key: string): PolicyDraft {
     priorities: [...p.priorities],
     first: p.first_reply_minutes == null ? "" : String(p.first_reply_minutes),
     resolve: p.resolve_minutes == null ? "" : String(p.resolve_minutes),
+    calendar_id: p.calendar_id ?? "",
   };
 }
 
@@ -65,6 +69,7 @@ export function toInput(d: PolicyDraft): SlaPolicyInput {
     priorities: d.priorities,
     first_reply_minutes: minutes(d.first),
     resolve_minutes: minutes(d.resolve),
+    calendar_id: d.calendar_id || null,
   };
 }
 
@@ -97,12 +102,16 @@ export function SlaPoliciesEditor({
   policies,
   isDefault,
   canEdit,
+  calendars = [],
 }: {
   policies: SlaPolicy[];
   isDefault: boolean;
   canEdit: boolean;
+  calendars?: SlaExtraCalendar[];
 }) {
   const save = useSaveSlaPolicies();
+  const { check, dialog: previewDialog } = useAffectedConfirm();
+  const calName = (id: string) => calendars.find((c) => c.id === id)?.name;
   const reset = useResetSlaPolicies();
   const { ask, dialog } = useConfirm();
   const [rows, setRows] = useState<PolicyDraft[]>(() => policies.map((p) => toDraft(p, nextKey())));
@@ -121,18 +130,23 @@ export function SlaPoliciesEditor({
 
   const submit = () => {
     setError(undefined);
-    save.mutate(rows.map(toInput), {
-      onSuccess: () => {
-        setDirty(false);
-        toast.success("SLA policies saved");
-      },
-      onError: (e) => setError(fieldErrors(e)._form),
-    });
+    const policies = rows.map(toInput);
+    const onError = (e: unknown) => setError(fieldErrors(e)._form);
+    check(
+      () => save.mutateAsync({ policies, preview: true }),
+      () =>
+        save.mutateAsync({ policies }).then(() => {
+          setDirty(false);
+          toast.success("SLA policies saved");
+        }, onError),
+      onError,
+    );
   };
 
   return (
     <section aria-labelledby="sla-policies">
       {dialog}
+      {previewDialog}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 id="sla-policies" className="text-base font-semibold">
@@ -253,7 +267,9 @@ export function SlaPoliciesEditor({
                       {p.vip_only && <Badge tone="warning">VIP only</Badge>}
                       {!p.enabled && <Badge>Off</Badge>}
                     </div>
-                    <div className="text-xs text-muted-foreground">{summary(p)}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {summary(p, calName(p.calendar_id))}
+                    </div>
                   </div>
                   <Switch
                     checked={p.enabled}
@@ -328,6 +344,7 @@ export function SlaPoliciesEditor({
           <PolicyForm
             key={editing === "new" ? "new" : editing.key}
             draft={editing === "new" ? null : editing}
+            calendars={calendars}
             locked={editing !== "new" && rows.at(-1)?.key === editing.key}
             onCancel={() => setEditing(null)}
             onSave={(d) => {
@@ -347,13 +364,14 @@ export function SlaPoliciesEditor({
   );
 }
 
-function summary(p: PolicyDraft) {
+function summary(p: PolicyDraft, calendar?: string) {
   const bits = [
     p.channels.length ? p.channels.join(", ") : "All channels",
     p.priorities.length ? p.priorities.join(", ") : "All priorities",
   ];
   const first = minutes(p.first);
   const resolve = minutes(p.resolve);
+  if (calendar) bits.push(`${calendar} calendar`);
   if (first === null && resolve === null) bits.push("uses the priority targets");
   if (first !== null && Number.isFinite(first)) bits.push(`reply ${formatMinutes(first)}`);
   if (resolve !== null && Number.isFinite(resolve)) bits.push(`resolve ${formatMinutes(resolve)}`);
@@ -401,11 +419,13 @@ function CheckGroup({
 function PolicyForm({
   draft,
   locked,
+  calendars,
   onSave,
   onCancel,
 }: {
   draft: PolicyDraft | null;
   locked: boolean;
+  calendars: SlaExtraCalendar[];
   onSave: (d: PolicyDraft) => void;
   onCancel: () => void;
 }) {
@@ -420,6 +440,7 @@ function PolicyForm({
       priorities: [],
       first: "",
       resolve: "",
+      calendar_id: "",
     },
     validate: (v) => {
       const next: Record<string, string> = {};
@@ -511,6 +532,24 @@ function PolicyForm({
         <p role="alert" className="text-xs text-danger">
           {errs.targets}
         </p>
+      )}
+
+      {calendars.length > 0 && (
+        <Field
+          label="Calendar"
+          htmlFor={`${id}-cal`}
+          hint="The business hours this policy's timers follow."
+        >
+          <Select
+            id={`${id}-cal`}
+            value={d.calendar_id}
+            onChange={(e) => set({ calendar_id: e.target.value })}
+            options={[
+              { value: "", label: "Default" },
+              ...calendars.map((c) => ({ value: c.id, label: c.name })),
+            ]}
+          />
+        </Field>
       )}
 
       <div className="flex justify-end gap-2">

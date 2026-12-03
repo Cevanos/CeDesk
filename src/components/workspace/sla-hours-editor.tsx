@@ -6,7 +6,8 @@ import { toast } from "sonner";
 import { Card, Button, Field, Input, Select } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
 import { FormError, fieldErrors } from "@/components/workspace/list-shared";
-import { useSaveSlaCalendar } from "@/hooks/use-workspace";
+import { useAffectedConfirm } from "@/components/workspace/sla-preview";
+import { useSaveExtraCalendar, useSaveSlaCalendar } from "@/hooks/use-workspace";
 import type { SlaSettings } from "@/lib/api/types";
 import { bind, bindSelect, fieldError, useFormik } from "@/lib/forms";
 import { cn } from "@/lib/utils";
@@ -48,13 +49,36 @@ export function hoursError(opens: string, closes: string): string | undefined {
   return undefined;
 }
 
-type Calendar = SlaSettings["calendar"];
+type Calendar = Pick<
+  SlaSettings["calendar"],
+  "timezone" | "days" | "opens" | "closes" | "always_open"
+>;
 
-export function SlaHoursEditor({ calendar, canEdit }: { calendar: Calendar; canEdit: boolean }) {
-  const save = useSaveSlaCalendar();
+/**
+ * Editor for one calendar's hours. Without `extra` it saves the Default calendar. With `extra`
+ * it also asks for a name and saves a named one (`extra.id` unset = a new calendar).
+ */
+export function SlaHoursEditor({
+  calendar,
+  canEdit,
+  extra,
+  onSaved,
+  onCancel,
+}: {
+  calendar: Calendar;
+  canEdit: boolean;
+  extra?: { id?: string; name: string };
+  onSaved?: () => void;
+  onCancel?: () => void;
+}) {
+  const saveDefault = useSaveSlaCalendar();
+  const saveExtra = useSaveExtraCalendar();
+  const { check, dialog } = useAffectedConfirm();
+  const pending = saveDefault.isPending || saveExtra.isPending;
   const [srv, setSrv] = useState<Record<string, string>>({});
   const form = useFormik({
     initialValues: {
+      name: extra?.name ?? "",
       timezone: calendar.timezone,
       days: calendar.days as number[],
       opens: calendar.opens?.slice(0, 5) ?? "09:00",
@@ -63,6 +87,13 @@ export function SlaHoursEditor({ calendar, canEdit }: { calendar: Calendar; canE
     },
     validate: (v) => {
       const next: Record<string, string> = {};
+      if (extra) {
+        const n = v.name.trim();
+        if (!n) next.name = "Enter a name.";
+        else if (n.length > 80) next.name = "Use at most 80 characters.";
+        else if (n.toLowerCase() === "default")
+          next.name = "“Default” is the built-in calendar's name.";
+      }
       if (!v.always_open) {
         if (v.days.length === 0) next.days = "Pick at least one open day.";
         const t = hoursError(v.opens, v.closes);
@@ -73,24 +104,32 @@ export function SlaHoursEditor({ calendar, canEdit }: { calendar: Calendar; canE
     },
     onSubmit: (v) => {
       setSrv({});
-      save.mutate(
-        {
-          timezone: v.timezone,
-          days: [...v.days].sort((x, y) => x - y),
-          opens: v.opens,
-          closes: v.closes,
-          always_open: v.always_open,
-        },
-        {
-          onSuccess: () => toast.success("Business hours saved"),
-          onError: (e) => setSrv(fieldErrors(e)),
-        },
-      );
+      const body = {
+        timezone: v.timezone,
+        days: [...v.days].sort((x, y) => x - y),
+        opens: v.opens,
+        closes: v.closes,
+        always_open: v.always_open,
+      };
+      const run = (preview: boolean) =>
+        extra
+          ? saveExtra.mutateAsync({ ...body, name: v.name.trim(), id: extra.id, preview })
+          : saveDefault.mutateAsync({ ...body, preview });
+      const onError = (e: unknown) => setSrv(fieldErrors(e));
+      const apply = () =>
+        run(false).then(() => {
+          toast.success(extra ? "Calendar saved" : "Business hours saved");
+          onSaved?.();
+        }, onError);
+      // A new calendar has no tickets on it yet, so there is nothing to preview.
+      if (extra && !extra.id) apply();
+      else check(() => run(true), apply, onError);
     },
   });
   const { days, always_open: always } = form.values;
   const errs: Record<string, string | undefined> = {
     ...srv,
+    name: fieldError(form, "name") ?? srv.name,
     days: fieldError(form, "days") ?? srv.days,
     hours: fieldError(form, "hours") ?? srv.hours,
     timezone: fieldError(form, "timezone") ?? srv.timezone,
@@ -116,6 +155,17 @@ export function SlaHoursEditor({ calendar, canEdit }: { calendar: Calendar; canE
 
   return (
     <div className="space-y-4">
+      {dialog}
+      {extra && (
+        <Field label="Name" htmlFor="cal-name" error={errs.name}>
+          <Input
+            id="cal-name"
+            maxLength={80}
+            placeholder="e.g. Weekend support"
+            {...bind(form, "name")}
+          />
+        </Field>
+      )}
       <div className="flex items-center justify-between gap-4 rounded-lg bg-surface-2/70 px-3.5 py-3">
         <div>
           <p id="always-open" className="text-sm font-medium">
@@ -201,9 +251,14 @@ export function SlaHoursEditor({ calendar, canEdit }: { calendar: Calendar; canE
       </div>
 
       <FormError message={srv._form} />
-      <div className="flex justify-end">
-        <Button onClick={() => form.submitForm()} loading={save.isPending}>
-          Save business hours
+      <div className="flex justify-end gap-2">
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button onClick={() => form.submitForm()} loading={pending}>
+          {extra ? "Save calendar" : "Save business hours"}
         </Button>
       </div>
     </div>

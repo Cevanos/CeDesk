@@ -8,6 +8,7 @@ import { formatMinutes } from "@/components/tickets/sla";
 import { Badge, Button, Card, Input, Skeleton } from "@/components/ui/primitives";
 import { DataTable, RowTh, TBody, Td, THead, Th, Tr } from "@/components/ui/table";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
+import { SlaCalendars } from "@/components/workspace/sla-calendars";
 import { SlaHolidays } from "@/components/workspace/sla-holidays";
 import { SlaHoursEditor } from "@/components/workspace/sla-hours-editor";
 import { SlaPoliciesEditor } from "@/components/workspace/sla-policies-editor";
@@ -153,11 +154,12 @@ function SlaBody({ data }: { data: SlaSettings }) {
         policies={data.policies}
         isDefault={data.policies_are_default}
         canEdit={canEdit}
+        calendars={data.calendars ?? []}
       />
 
       <section aria-labelledby="sla-hours">
         <h2 id="sla-hours" className="text-base font-semibold">
-          Business hours and holidays
+          Default calendar: business hours and holidays
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           The timer pauses outside these hours and on holidays.
@@ -170,6 +172,8 @@ function SlaBody({ data }: { data: SlaSettings }) {
           </div>
         </Card>
       </section>
+
+      <SlaCalendars calendars={data.calendars ?? []} canEdit={canEdit} />
     </div>
   );
 }
