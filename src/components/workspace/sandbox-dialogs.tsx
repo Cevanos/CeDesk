@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { Dialog } from "@/components/ui/overlay";
 import { Badge, Button, Field, Input, Skeleton } from "@/components/ui/primitives";
+import { IncludeResolvedToggle } from "@/components/workspace/include-resolved-toggle";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
 import { msg422 } from "@/components/workspace/sandbox-errors";
 import {
@@ -103,6 +104,7 @@ export function SandboxReplayDialog({ open, onClose }: { open: boolean; onClose:
   const router = useRouter();
   const start = useStartSandboxReplay();
   const [error, setError] = useState<string>();
+  const [includeResolved, setIncludeResolved] = useState(false);
   const form = useFormik({
     initialValues: { limit: "500" },
     validationSchema: yup.object({
@@ -116,13 +118,16 @@ export function SandboxReplayDialog({ open, onClose }: { open: boolean; onClose:
     }),
     onSubmit: (values) => {
       setError(undefined);
-      start.mutate(Number(values.limit), {
-        onSuccess: (replay) => router.push(`/settings/replays/${encodeURIComponent(replay.id)}`),
-        onError: (e) =>
-          setError(
-            e instanceof ApiError ? e.message || e.userMessage : "Couldn't start the replay.",
-          ),
-      });
+      start.mutate(
+        { ticketLimit: Number(values.limit), includeResolved },
+        {
+          onSuccess: (replay) => router.push(`/settings/replays/${encodeURIComponent(replay.id)}`),
+          onError: (e) =>
+            setError(
+              e instanceof ApiError ? e.message || e.userMessage : "Couldn't start the replay.",
+            ),
+        },
+      );
     },
   });
   const shownError = fieldError(form, "limit") ?? error;
@@ -146,6 +151,7 @@ export function SandboxReplayDialog({ open, onClose }: { open: boolean; onClose:
             aria-invalid={!!shownError}
           />
         </Field>
+        <IncludeResolvedToggle value={includeResolved} onChange={setIncludeResolved} />
         {shownError && (
           <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
             {shownError}
