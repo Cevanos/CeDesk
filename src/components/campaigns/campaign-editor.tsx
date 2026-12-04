@@ -35,6 +35,7 @@ const PLACEHOLDERS = [
 
 /** A warning when the address is not ready to send campaigns: forwarding or DNS is not OK. */
 function addressWarning(a: EmailAddress): string | null {
+  if (a.microsoft) return "connected to Microsoft 365, which can't send campaigns";
   if (a.forwarding && a.forwarding.status !== "verified") return "forwarding is not verified";
   const bad = [a.dns?.spf, a.dns?.dkim, a.dns?.dmarc].some(
     (c) => c && (c.status === "fail" || c.status === "missing"),
