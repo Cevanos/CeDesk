@@ -6,6 +6,7 @@ import { useState } from "react";
 import { AiGate } from "@/components/ai/gate";
 import { AiBadge } from "@/components/ui/ai";
 import { Button, Textarea } from "@/components/ui/primitives";
+import { IncludeResolvedToggle } from "@/components/workspace/include-resolved-toggle";
 import { Problems } from "@/components/workspace/list-shared";
 import { ReplayBody } from "@/components/workspace/replay-page";
 import { useRuleFromText } from "@/hooks/ai/content";
@@ -30,7 +31,7 @@ function ReplayResults({ id, note }: { id: string; note?: string | null }) {
       ) : q.isError ? (
         <p className="text-xs text-muted-foreground">The replay results are not available.</p>
       ) : (
-        <ReplayBody r={q.data} />
+        <ReplayBody r={q.data} embedded />
       )}
     </div>
   );
@@ -43,12 +44,16 @@ function ReplayResults({ id, note }: { id: string; note?: string | null }) {
 export function RuleFromText({ onOpenEditor }: { onOpenEditor: (rule: Partial<Rule>) => void }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string>();
+  const [includeResolved, setIncludeResolved] = useState(false);
   const ask = useRuleFromText();
   const res: RuleFromTextResult | undefined = ask.data;
 
   const run = () => {
     setError(undefined);
-    ask.mutate({ text: text.trim() }, { onError: (e) => setError(aiError(e)) });
+    ask.mutate(
+      { text: text.trim(), include_resolved: includeResolved },
+      { onError: (e) => setError(aiError(e)) },
+    );
   };
 
   return (
@@ -69,6 +74,9 @@ export function RuleFromText({ onOpenEditor }: { onOpenEditor: (rule: Partial<Ru
           placeholder="For example: when a new ticket mentions refund, set the team to Billing"
           onChange={(e) => setText(e.target.value)}
         />
+        <div className="mt-3">
+          <IncludeResolvedToggle value={includeResolved} onChange={setIncludeResolved} />
+        </div>
         <div className="mt-2 flex items-center justify-between gap-2">
           <span className="text-xs text-muted-foreground">
             {text.length}/{MAX}. Nothing is saved until you save it in the editor.
