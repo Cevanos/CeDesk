@@ -5,7 +5,6 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
-  Building2,
   Clock,
   GitMerge,
   Inbox,
@@ -22,6 +21,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { ContactCompany } from "@/components/companies/contact-company";
 import { AttributesCard } from "@/components/contacts/attributes-card";
 import { MergeDialog } from "@/components/contacts/merge-dialog";
 import { NotesCard } from "@/components/contacts/notes-card";
@@ -255,11 +255,13 @@ export function CustomerView({ id }: { id: string }) {
                     <Phone className="size-3.5" /> {detail.phone}
                   </a>
                 )}
-                {detail.organization && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 className="size-3.5" /> {detail.organization}
-                  </span>
-                )}
+                <ContactCompany
+                  contactId={id}
+                  company={detail.company}
+                  organization={detail.organization}
+                  canEdit={perms.manageSettings}
+                  disabled={erased}
+                />
                 {detail.other_emails.length > 0 && (
                   <span>Other emails: {detail.other_emails.join(", ")}</span>
                 )}

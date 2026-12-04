@@ -18,6 +18,7 @@ import type {
   ImportRun,
   ImportRecheckResult,
 } from "@/lib/api/types";
+import type { RuleImportItem, RuleImportReport, RuleOutcome } from "@/lib/api/zendesk-rules-types";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -398,5 +399,63 @@ export function useImportHistory() {
     queryFn: async () =>
       listOf<unknown>(await api.get<unknown>("imports/history")).map(normalizeRun),
     staleTime: 10_000,
+  });
+}
+
+const OUTCOMES: RuleOutcome[] = [
+  "would_create",
+  "draft_created",
+  "already_exists",
+  "cannot_convert",
+  "no_room",
+  "report_only",
+];
+
+/** Every total key is always present; fill any the server left out so the screen can rely on it. */
+export function normalizeRuleReport(raw: unknown): RuleImportReport {
+  const r: Obj = isObj(raw) ? raw : {};
+  const totals = Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<RuleOutcome, number>;
+  for (const [k, n] of Object.entries(numbers(r.totals))) {
+    if ((OUTCOMES as string[]).includes(k)) totals[k as RuleOutcome] = n;
+  }
+  const lines = (v: unknown) => (Array.isArray(v) ? v.map(String).filter(Boolean) : []);
+  return {
+    preview: r.preview !== false,
+    totals,
+    sla_note: text(r.sla_note),
+    items: listOf<Obj>(r.items).map((i) => ({
+      kind: (text(i.kind) ?? "trigger") as RuleImportItem["kind"],
+      source_id: String(i.source_id ?? ""),
+      title: text(i.title) ?? "Untitled rule",
+      outcome: ((OUTCOMES as string[]).includes(String(i.outcome))
+        ? i.outcome
+        : "cannot_convert") as RuleOutcome,
+      name: text(i.name),
+      active: i.active !== false,
+      reasons: lines(i.reasons),
+      notes: lines(i.notes),
+      lines: lines(i.lines),
+      hint: text(i.hint),
+      can_replay: i.can_replay === true,
+    })),
+  };
+}
+
+/**
+ * Bring a Zendesk connection's rules over as Sandbox drafts. `preview: true` writes nothing;
+ * `false` saves the drafts (always disabled). It is not part of an import run. The server's
+ * message is shown as written, so the global toast stays quiet.
+ */
+export function useBringRulesOver(connectionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: async (preview: boolean) =>
+      normalizeRuleReport(
+        await api.post<unknown>(`imports/connections/${connectionId}/rules?preview=${preview}`),
+      ),
+    onSuccess: (report) => {
+      if (!report.preview) void qc.invalidateQueries({ queryKey: ["sandbox"] });
+    },
   });
 }
