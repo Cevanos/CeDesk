@@ -326,7 +326,7 @@ export function TicketDetail({ id }: { id: string }) {
               onSplitEnd={() => setSplitting(false)}
             />
           </div>
-          <div className="sticky bottom-0 z-10 -mx-1 mt-auto bg-linear-to-t from-background from-70% to-transparent px-1 pt-6 pb-3">
+          <div className="sticky bottom-0 z-10 -mx-1 mt-auto bg-background px-1 pt-2 pb-3 before:pointer-events-none before:absolute before:inset-x-0 before:-top-6 before:h-6 before:bg-linear-to-t before:from-background before:to-transparent">
             <ScheduledReplies ticketId={ticket.id} canReply={perms.reply} />
             {perms.reply && ticket.accepted !== false && (
               <AiGate feature="cross_language" quiet>
