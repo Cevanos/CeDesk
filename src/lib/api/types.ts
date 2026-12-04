@@ -108,6 +108,15 @@ export interface Handover {
   [k: string]: unknown;
 }
 
+export interface TicketCompany {
+  id: string;
+  name: string;
+  /** Detail only. The ticket counts are the ones the signed-in agent may see. */
+  member_count?: number;
+  open_tickets?: number;
+  total_tickets?: number;
+}
+
 export interface TicketSummary {
   id: string;
   label: string;
@@ -119,6 +128,9 @@ export interface TicketSummary {
   team_name: string | null;
   assignee_name: string | null;
   contact: Contact;
+  company_id?: string | null;
+  /** The customer's company. On the ticket detail it also carries the counts. */
+  company?: TicketCompany | null;
   tags: string[];
   created_at: string;
   updated_at: string;
@@ -407,6 +419,19 @@ export interface EmailAddress {
   sends_through?: "server" | "provider" | "microsoft" | (string & {});
   /** The provider it actually uses. */
   effective_provider_id?: string | null;
+  /** Microsoft 365 connection: null for a normal address. */
+  microsoft?: MicrosoftState | null;
+}
+
+/** An address connected to its Microsoft 365 mailbox. */
+export interface MicrosoftState {
+  status: "connected" | "needs_reconnect" | "error" | (string & {});
+  /** One sentence on why it needs attention. No customer data. */
+  status_detail?: string | null;
+  /** Only mail that arrived after this is read. */
+  connected_since?: string | null;
+  last_polled_at?: string | null;
+  last_received_at?: string | null;
 }
 
 /** `waiting` = a check mail was sent and has not come back yet. */
