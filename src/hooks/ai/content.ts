@@ -24,7 +24,7 @@ const meta = { silent: true };
 export function useRuleFromText() {
   return useMutation({
     meta,
-    mutationFn: (v: { text: string; event?: string }) =>
+    mutationFn: (v: { text: string; event?: string; include_resolved?: boolean }) =>
       api.post<RuleFromText>("rules/from-text", v),
   });
 }
