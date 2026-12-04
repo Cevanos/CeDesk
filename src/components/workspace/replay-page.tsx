@@ -143,6 +143,13 @@ export function ReplayBody({ r }: { r: Replay }) {
           <Badge tone={state.tone}>
             {active && <Loader2 className="size-3 animate-spin" aria-hidden />} {state.label}
           </Badge>
+          {!workflow && (
+            <Badge tone="neutral">
+              {r.include_resolved === false
+                ? "Unresolved tickets only"
+                : "Includes resolved tickets"}
+            </Badge>
+          )}
           {r.summary && <span>{r.summary}</span>}
           {active && (
             <Button
