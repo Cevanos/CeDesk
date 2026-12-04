@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { TicketCompanyPanel } from "@/components/companies/ticket-company-panel";
 import { ContactPanels } from "@/components/contacts/contact-panels";
 import { ApprovalsCard } from "@/components/tickets/approvals-card";
 import {
@@ -538,6 +539,7 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
             )}
             <ArchivedTickets contactId={ticket.contact?.id} />
           </dl>
+          <TicketCompanyPanel company={ticket.company} />
           {ticket.contact?.id && (
             <Link
               href={`/customers/${ticket.contact?.id}`}

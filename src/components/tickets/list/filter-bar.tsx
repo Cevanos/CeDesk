@@ -1,9 +1,11 @@
 "use client";
 
-import { Search, SlidersHorizontal, X } from "lucide-react";
+import { Building2, Search, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
 
+import { CompanyPicker } from "@/components/companies/company-picker";
 import { PRIORITIES, PRIORITY_LABEL } from "@/components/tickets/badges";
+import { MenuItem, Popover } from "@/components/ui/overlay";
 import { Button, Card, Input, Select } from "@/components/ui/primitives";
 import { IMPORT_SOURCES, type TicketFilters } from "@/lib/api/ticket-filters";
 import type { Priority } from "@/lib/api/types";
@@ -30,7 +32,11 @@ interface Chip {
   clear: Record<string, string | null>;
 }
 
-export function activeChips(filters: TicketFilters, teamName?: string): Chip[] {
+export function activeChips(
+  filters: TicketFilters,
+  teamName?: string,
+  companyName?: string,
+): Chip[] {
   const chips: Chip[] = [];
   if (filters.scope && filters.scope !== "everyone") {
     chips.push({
@@ -57,6 +63,13 @@ export function activeChips(filters: TicketFilters, teamName?: string): Chip[] {
     });
   }
   if (filters.team) chips.push({ key: "team", label: teamName ?? "Team", clear: { team: null } });
+  if (filters.company_id) {
+    chips.push({
+      key: "company_id",
+      label: companyName ?? "Company",
+      clear: { company_id: null },
+    });
+  }
   if (filters.q) chips.push({ key: "q", label: `“${filters.q}”`, clear: { q: null } });
   return chips;
 }
@@ -214,6 +227,44 @@ function FilterSelects({
           </option>
         ))}
       </Select>
+      <Popover
+        align="left"
+        trigger={({ props }) => (
+          <Button
+            variant="outline"
+            className={stacked ? "w-full justify-start" : undefined}
+            aria-label="Company"
+            {...props}
+          >
+            <Building2 className="size-4" aria-hidden />
+            {filters.company_id ? "Company: filtered" : "All companies"}
+          </Button>
+        )}
+        className="w-80 p-3"
+      >
+        {(close) => (
+          <div className="space-y-2">
+            <CompanyPicker
+              label="Filter by company"
+              onPick={(c) => {
+                set({ company_id: c.id });
+                close();
+              }}
+            />
+            {filters.company_id && (
+              <MenuItem
+                role="menuitem"
+                onClick={() => {
+                  set({ company_id: null });
+                  close();
+                }}
+              >
+                Show all companies
+              </MenuItem>
+            )}
+          </div>
+        )}
+      </Popover>
       <Select
         aria-label="Imported"
         className={cls}

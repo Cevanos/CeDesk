@@ -21,7 +21,9 @@ import {
 import { EmailChecks } from "@/components/workspace/email-checks";
 import { EmailProvidersView } from "@/components/workspace/email-providers-view";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
+import { MicrosoftSection, useMicrosoftReturn } from "@/components/workspace/microsoft-connect";
 import { ProviderHealthBanner } from "@/components/workspace/provider-health-banner";
+import { useCurrentUser } from "@/hooks/use-auth";
 import {
   useDeleteEmailAddress,
   useEmailAddresses,
@@ -40,6 +42,7 @@ import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 /** Settings › Email: Addresses, and Providers when the server has them on. */
 export function EmailView() {
   const params = useSearchParams();
+  useMicrosoftReturn();
   const catalog = useProviderCatalog();
   const hasProviders = catalog.available === true;
   const [picked, setPicked] = useState<"addresses" | "providers" | null>(null);
@@ -88,6 +91,7 @@ function AddressesTab({ providersOn }: { providersOn: boolean }) {
   const del = useDeleteEmailAddress();
   const test = useSendTestEmail();
   const { ask, dialog } = useConfirm();
+  const { perms } = useCurrentUser();
   const [editing, setEditing] = useState<EmailAddress | "new" | null>(null);
 
   return (
@@ -159,6 +163,7 @@ function AddressesTab({ providersOn }: { providersOn: boolean }) {
                 >
                   <Trash2 className="size-3.5" /> Delete
                 </Button>
+                {perms.manageSettings && <MicrosoftSection address={a} />}
                 {providersOn && <SendThrough address={a} />}
                 <EmailChecks address={a} />
               </li>

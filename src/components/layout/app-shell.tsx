@@ -3,6 +3,7 @@
 import {
   Archive,
   BarChart3,
+  Building2,
   Contact,
   Inbox,
   Megaphone,
@@ -42,6 +43,7 @@ import { cn, initials } from "@/lib/utils";
 const NAV = [
   { href: "/tickets", label: "Tickets", icon: Inbox },
   { href: "/contacts", label: "Contacts", icon: Contact },
+  { href: "/companies", label: "Companies", icon: Building2 },
   { href: "/agents", label: "Agents", icon: UsersRound },
   { href: "/archive", label: "Archive", icon: Archive },
   { href: "/ai", label: "AI", icon: Sparkles },

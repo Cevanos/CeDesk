@@ -5,6 +5,8 @@ export interface TicketFilters {
   scope?: "mine" | "unassigned" | "everyone";
   priority?: Priority | "";
   team?: string;
+  /** Only tickets of this company's customers. */
+  company_id?: string;
   q?: string;
   /** "" = all tickets, "any" = imported from anywhere, or one import source. */
   imported?: string;
@@ -48,6 +50,7 @@ export function filtersFromParams(sp: Pick<URLSearchParams, "get">): TicketFilte
     scope: oneOf(SCOPE_VALUES, sp.get("scope"), "everyone"),
     priority: oneOf<Priority | "">([...PRIORITY_VALUES, ""], sp.get("priority"), ""),
     team: sp.get("team") ?? "",
+    company_id: sp.get("company_id") ?? "",
     q: sp.get("q") ?? "",
     imported: oneOf<string>(IMPORTED_VALUES, sp.get("imported"), ""),
     sort: oneOf(SORT_VALUES, sp.get("sort"), "priority"),
