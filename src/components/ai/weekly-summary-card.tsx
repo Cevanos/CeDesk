@@ -1,6 +1,6 @@
 "use client";
 
-import { RefreshCw, Settings2 } from "lucide-react";
+import { CalendarDays, Lightbulb, RefreshCw, Settings2 } from "lucide-react";
 import { Component, type ReactNode, useState } from "react";
 
 import { AiDisabledNote, AiGate } from "@/components/ai/gate";
@@ -60,6 +60,28 @@ export function summaryNumbers(numbers: unknown): [string, string | number][] {
   return out.map(([k, v], i) => [`${k.replace(/_/g, " ")}\u0000${i}`, v]);
 }
 
+/** Friendly display for a metric: "27.8 first reply sla met percent" -> "27.8%" / "First reply sla met". */
+function formatMetric(label: string, v: string | number): { label: string; value: string } {
+  let l = label;
+  let value = typeof v === "number" ? String(Math.round(v * 10) / 10) : v;
+  if (typeof v === "number" && / percent$/.test(l)) {
+    l = l.replace(/ percent$/, "");
+    value = `${value}%`;
+  } else if (typeof v === "number" && / minutes$/.test(l)) {
+    l = l.replace(/ minutes$/, "");
+    const m = Math.round(v);
+    value =
+      m >= 1440
+        ? `${Math.floor(m / 1440)}d ${Math.round((m % 1440) / 60)}h`
+        : m >= 60
+          ? `${Math.floor(m / 60)}h ${m % 60}m`
+          : `${m}m`;
+  } else if (typeof v === "number") {
+    value = v.toLocaleString();
+  }
+  return { label: l, value };
+}
+
 function SummaryBody() {
   const [week, setWeek] = useState("");
   const q = useAiSummary(week);
@@ -87,8 +109,8 @@ function SummaryBody() {
   };
 
   return (
-    <Card className="mb-4 p-4">
-      <div className="flex flex-wrap items-center gap-2">
+    <Card className="mb-4 p-5">
+      <div className="flex flex-wrap items-center gap-2 border-b border-border pb-3">
         <h2 className="text-sm font-semibold">Weekly summary</h2>
         <AiBadge>AI</AiBadge>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -126,7 +148,7 @@ function SummaryBody() {
         </p>
       )}
 
-      <div className="mt-3">
+      <div className="mt-4">
         {q.isPending ? (
           <Skeleton className="h-16" />
         ) : q.isError ? (
@@ -142,33 +164,52 @@ function SummaryBody() {
             Not enough data: a week needs at least 5 tickets for a summary.
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-4">
             {s.text ? (
-              <p className="text-sm text-foreground-2">{s.text}</p>
+              <p className="max-w-3xl text-sm leading-relaxed text-foreground-2">{s.text}</p>
             ) : (
               <p className="text-sm text-muted-foreground">
                 {s.reason || "The summary text isn't available right now."}
               </p>
             )}
             {s.suggestion && (
-              <p className="text-sm">
-                <span className="font-semibold">Suggestion: </span>
-                {s.suggestion}
-              </p>
+              <div className="flex gap-3 rounded-lg border border-l-2 border-border border-l-primary bg-surface-2/50 p-3">
+                <Lightbulb className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />
+                <div className="text-sm leading-relaxed">
+                  <p className="mb-0.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Suggestion
+                  </p>
+                  {s.suggestion}
+                </div>
+              </div>
             )}
             {numbers.length > 0 && (
-              <ul className="flex flex-wrap gap-x-4 gap-y-1">
-                {numbers.map(([k, v]) => (
-                  <li key={k} className="text-xs text-muted-foreground">
-                    <span className="font-semibold text-foreground">{v}</span>{" "}
-                    {k.split("\u0000")[0]}
-                  </li>
-                ))}
+              <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6">
+                {numbers.map(([k, v]) => {
+                  const m = formatMetric(k.split("\u0000")[0] ?? k, v);
+                  return (
+                    <li
+                      key={k}
+                      className="rounded-lg border border-border bg-surface-2/40 px-3 py-2"
+                    >
+                      <div className="text-lg leading-tight font-semibold text-foreground tabular-nums">
+                        {m.value}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate text-xs text-muted-foreground capitalize"
+                        title={m.label}
+                      >
+                        {m.label}
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
             {s.period && typeof s.period.from === "string" && typeof s.period.to === "string" && (
-              <p className="text-xs text-muted-foreground">
-                {s.period.from} to {s.period.to}
+              <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                <CalendarDays className="size-3.5" aria-hidden />
+                {s.period.from} – {s.period.to}
               </p>
             )}
           </div>
