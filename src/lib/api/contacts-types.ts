@@ -19,12 +19,20 @@ export interface ContactField {
 /** The field as `GET /contacts/{id}` lists it (no id). */
 export type ContactFieldRef = Pick<ContactField, "key" | "label" | "kind" | "options">;
 
+export interface CompanyRef {
+  id: string;
+  name: string;
+}
+
 export interface ContactRow {
   id: string;
   name: string;
   email: string;
   phone: string | null;
   organization: string | null;
+  /** The company this customer belongs to; `organization` then shows its name. */
+  company_id?: string | null;
+  company?: CompanyRef | null;
   vip: boolean;
   customer_since?: string | null;
   created_at?: string;
@@ -147,5 +155,7 @@ export interface ContactImportResult {
   updated: number;
   unchanged: number;
   error_count: number;
+  /** Organisation values skipped because the contact belongs to a company. */
+  organization_ignored?: number;
   errors: { line: number; reason: string }[];
 }

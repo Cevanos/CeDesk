@@ -42,6 +42,13 @@ export function ForwardingBadge({ status }: { status?: string | null }) {
 /** Short status for the collapsed header, so problems are visible without opening it. */
 export function checksSummary(a: EmailAddress): { tone: Tone; text: string } {
   const dns = [a.dns?.spf, a.dns?.dkim, a.dns?.dmarc];
+  if (a.microsoft) {
+    if (dns.some((d) => d && (d.status === "fail" || d.status === "missing")))
+      return { tone: "danger", text: "DNS needs fixing" };
+    return dns.every((d) => d?.status === "pass")
+      ? { tone: "success", text: "DNS checks pass" }
+      : { tone: "neutral", text: "DNS not fully checked" };
+  }
   if (dns.some((d) => d && (d.status === "fail" || d.status === "missing")))
     return { tone: "danger", text: "DNS needs fixing" };
   if (a.forwarding?.status === "waiting") return { tone: "info", text: "Waiting for check mail" };
@@ -103,59 +110,61 @@ export function EmailChecks({ address: a }: { address: EmailAddress }) {
 
       {open && (
         <div id={panelId} className="mt-2 grid animate-rise gap-3 lg:grid-cols-2">
-          <section
-            aria-label="Forwarding"
-            className="rounded-xl border border-border bg-surface-2/40 p-4"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <MailCheck className="size-4 text-primary-ink" aria-hidden />
-              <h4 className="text-sm font-semibold">Forwarding</h4>
-              <ForwardingBadge status={f?.status} />
-            </div>
-            <p className="mt-2 text-[13px] text-muted-foreground">
-              Set your mail provider to forward your support address to CeDesk, so customer emails
-              become tickets.
-            </p>
-            {forwardTo ? (
-              <div className="mt-2">
-                <p className="text-[13px]">
-                  Forward <strong>{from}</strong> to
-                </p>
-                <Mono text={forwardTo} label={`Copy ${forwardTo}`} />
+          {!a.microsoft && (
+            <section
+              aria-label="Forwarding"
+              className="rounded-xl border border-border bg-surface-2/40 p-4"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <MailCheck className="size-4 text-primary-ink" aria-hidden />
+                <h4 className="text-sm font-semibold">Forwarding</h4>
+                <ForwardingBadge status={f?.status} />
               </div>
-            ) : (
               <p className="mt-2 text-[13px] text-muted-foreground">
-                The forwarding address will show here once it is ready.
+                Set your mail provider to forward your support address to CeDesk, so customer emails
+                become tickets.
               </p>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-              <Button
-                size="sm"
-                variant="outline"
-                loading={forwarding.isPending}
-                disabled={waiting}
-                onClick={() =>
-                  forwarding.mutate(a.id, {
-                    onSuccess: () =>
-                      toast.success("Check email sent. This page updates when it arrives."),
-                  })
-                }
-              >
-                <Send className="size-3.5" />{" "}
-                {f?.status === "verified" ? "Check again" : "Send check"}
-              </Button>
-              {waiting && (
-                <span role="status" className="text-xs text-muted-foreground">
-                  Looking for the check mail. This can take a minute.
-                </span>
+              {forwardTo ? (
+                <div className="mt-2">
+                  <p className="text-[13px]">
+                    Forward <strong>{from}</strong> to
+                  </p>
+                  <Mono text={forwardTo} label={`Copy ${forwardTo}`} />
+                </div>
+              ) : (
+                <p className="mt-2 text-[13px] text-muted-foreground">
+                  The forwarding address will show here once it is ready.
+                </p>
               )}
-              {f?.checked_at && !waiting && (
-                <span className="text-xs text-subtle-foreground">
-                  Last checked {timeAgo(f.checked_at)}
-                </span>
-              )}
-            </div>
-          </section>
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={forwarding.isPending}
+                  disabled={waiting}
+                  onClick={() =>
+                    forwarding.mutate(a.id, {
+                      onSuccess: () =>
+                        toast.success("Check email sent. This page updates when it arrives."),
+                    })
+                  }
+                >
+                  <Send className="size-3.5" />{" "}
+                  {f?.status === "verified" ? "Check again" : "Send check"}
+                </Button>
+                {waiting && (
+                  <span role="status" className="text-xs text-muted-foreground">
+                    Looking for the check mail. This can take a minute.
+                  </span>
+                )}
+                {f?.checked_at && !waiting && (
+                  <span className="text-xs text-subtle-foreground">
+                    Last checked {timeAgo(f.checked_at)}
+                  </span>
+                )}
+              </div>
+            </section>
+          )}
 
           <section aria-label="DNS" className="rounded-xl border border-border bg-surface-2/40 p-4">
             <div className="flex flex-wrap items-center gap-2">

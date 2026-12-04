@@ -14,6 +14,7 @@ import { InfiniteScroll } from "@/components/ui/infinite-scroll";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button, Card, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useCompany } from "@/hooks/use-companies";
 import { useTicketFilters } from "@/hooks/use-ticket-filters";
 import { useTickets } from "@/hooks/use-tickets";
 import { useTeams } from "@/hooks/use-workspace";
@@ -49,7 +50,8 @@ export function TicketListView() {
   const counts = q.data?.pages[0]?.counts ?? {};
 
   const teamName = teams.data?.find((t) => t.id === filters.team)?.name;
-  const chips = activeChips(filters, teamName);
+  const companyName = useCompany(filters.company_id || undefined).data?.name;
+  const chips = activeChips(filters, teamName, companyName);
   // The selection belongs to one list view: it is dropped when the filters change.
   const listKey = JSON.stringify(filters);
   const [picked, setPicked] = useState<{ key: string; ids: ReadonlySet<string> }>({

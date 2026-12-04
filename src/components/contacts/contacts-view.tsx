@@ -305,7 +305,14 @@ function Rows({ rows }: { rows: ContactRow[] }) {
               )}
             </Td>
             <Td muted>
-              {c.organization ? (
+              {c.company ? (
+                <Link
+                  href={`/companies/${encodeURIComponent(c.company.id)}`}
+                  className="inline-flex items-center gap-1.5 hover:text-primary-ink hover:underline"
+                >
+                  <Building2 className="size-3.5 shrink-0" /> {c.company.name}
+                </Link>
+              ) : c.organization ? (
                 <span className="inline-flex items-center gap-1.5">
                   <Building2 className="size-3.5 shrink-0" /> {c.organization}
                 </span>
