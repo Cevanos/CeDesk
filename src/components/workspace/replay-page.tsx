@@ -93,7 +93,7 @@ export function ReplayPage({ id }: { id: string }) {
   return <ReplayBody r={q.data} />;
 }
 
-export function ReplayBody({ r }: { r: Replay }) {
+export function ReplayBody({ r, embedded = false }: { r: Replay; embedded?: boolean }) {
   const cancel = useCancelReplay(r.id);
   const state = STATE[r.state] ?? STATE.queued;
   const active = replayActive(r.state);
@@ -120,14 +120,17 @@ export function ReplayBody({ r }: { r: Replay }) {
   return (
     <div className="space-y-6">
       <div>
-        <Link
-          href={
-            sandbox ? "/settings/sandbox" : workflow ? "/settings/workflows" : "/settings/rules"
-          }
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="size-4" /> {sandbox ? "Sandbox" : workflow ? "Workflows" : "Rules"}
-        </Link>
+        {!embedded && (
+          <Link
+            href={
+              sandbox ? "/settings/sandbox" : workflow ? "/settings/workflows" : "/settings/rules"
+            }
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="size-4" />{" "}
+            {sandbox ? "Sandbox" : workflow ? "Workflows" : "Rules"}
+          </Link>
+        )}
         <h2 className="mt-2 text-lg font-semibold tracking-tight">
           {sandbox ? (
             "Sandbox vs live"
