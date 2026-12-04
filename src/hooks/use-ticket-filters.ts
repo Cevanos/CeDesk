@@ -80,7 +80,7 @@ export function useTicketFilters() {
   const clearAll = useCallback(() => {
     clearTimeout(timer.current);
     setText("");
-    set({ scope: null, priority: null, team: null, q: null, imported: null });
+    set({ scope: null, priority: null, team: null, company_id: null, q: null, imported: null });
   }, [set]);
 
   /** Replace the list filters with a saved view's. Also resets the search box. */

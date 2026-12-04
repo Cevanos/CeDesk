@@ -46,6 +46,7 @@ export const queryKeys = {
   },
   macros: { all: ["macros"] as const },
   emailAddresses: { all: ["email-addresses"] as const },
+  microsoft: { availability: ["email-microsoft", "availability"] as const },
   emailProviders: {
     all: ["email-providers"] as const,
     catalog: ["email-providers", "catalog"] as const,
@@ -67,6 +68,13 @@ export const queryKeys = {
     dashboards: ["reports", "dashboards"] as const,
     card: (p: object) => ["reports", "card", p] as const,
     schedules: ["reports", "schedules"] as const,
+  },
+  companies: {
+    all: ["companies"] as const,
+    list: (q: string) => ["companies", "list", q] as const,
+    detail: (id: string) => ["companies", id, "detail"] as const,
+    members: (id: string) => ["companies", id, "members"] as const,
+    tickets: (id: string) => ["companies", id, "tickets"] as const,
   },
   imports: {
     history: ["imports", "history"] as const,

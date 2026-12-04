@@ -40,6 +40,7 @@ import {
   type FieldDef,
   type SourceDef,
 } from "@/components/workspace/imports-sources";
+import { ZendeskRules } from "@/components/workspace/imports-zendesk-rules";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
 import { CutoverDialog, PreMigrationDialog } from "@/components/workspace/migration-readiness";
 import {
@@ -491,6 +492,7 @@ function PlanStep({
   return (
     <div className="space-y-4">
       <StepHeader title={`Import from ${account ?? label(source)}`} onBack={onBack} />
+      {source === "zendesk" && <ZendeskRules connectionId={connectionId} />}
       <Card className="space-y-4 p-5">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {Object.entries(d.counts).map(([k, n]) => (
