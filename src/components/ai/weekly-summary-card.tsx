@@ -1,7 +1,7 @@
 "use client";
 
 import { RefreshCw, Settings2 } from "lucide-react";
-import { useState } from "react";
+import { Component, type ReactNode, useState } from "react";
 
 import { AiDisabledNote, AiGate } from "@/components/ai/gate";
 import { AiBadge } from "@/components/ui/ai";
@@ -20,10 +20,44 @@ const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
 /** The weekly AI summary at the top of the main reports pages. Hidden for roles that get 403. */
 export function WeeklySummaryCard() {
   return (
-    <AiGate feature="weekly_summary" fallback={(r) => <AiDisabledNote reason={r} />}>
-      <SummaryBody />
-    </AiGate>
+    <CardBoundary>
+      <AiGate feature="weekly_summary" fallback={(r) => <AiDisabledNote reason={r} />}>
+        <SummaryBody />
+      </AiGate>
+    </CardBoundary>
   );
+}
+
+/** A bad summary hides this card only, never the whole Reports page. */
+class CardBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  override render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const isScalar = (v: unknown): v is string | number =>
+  (typeof v === "string" && v !== "") || (typeof v === "number" && Number.isFinite(v));
+
+/** Turns the server's free-form `numbers` into [label, value] pairs: scalars, plus one level of plain objects. */
+export function summaryNumbers(numbers: unknown): [string, string | number][] {
+  if (!isPlainObject(numbers)) return [];
+  const out: [string, string | number][] = [];
+  for (const [k, v] of Object.entries(numbers)) {
+    if (k === "period") continue; // shown on its own line
+
+    if (isScalar(v)) out.push([k, v]);
+    else if (isPlainObject(v)) {
+      for (const [k2, v2] of Object.entries(v)) if (isScalar(v2)) out.push([k2, v2]);
+    }
+  }
+  return out.map(([k, v], i) => [`${k.replace(/_/g, " ")}\u0000${i}`, v]);
 }
 
 function SummaryBody() {
@@ -37,7 +71,7 @@ function SummaryBody() {
 
   const s = q.data;
   const notEnough = !!s && /not_enough|too_few|no_data/i.test(s.state);
-  const numbers = Object.entries(s?.numbers ?? {}).filter(([, v]) => v !== null && v !== "");
+  const numbers = summaryNumbers(s?.numbers);
 
   const regenerate = () => {
     setMsg(null);
@@ -127,12 +161,12 @@ function SummaryBody() {
                 {numbers.map(([k, v]) => (
                   <li key={k} className="text-xs text-muted-foreground">
                     <span className="font-semibold text-foreground">{v}</span>{" "}
-                    {k.replace(/_/g, " ")}
+                    {k.split("\u0000")[0]}
                   </li>
                 ))}
               </ul>
             )}
-            {s.period && (
+            {s.period && typeof s.period.from === "string" && typeof s.period.to === "string" && (
               <p className="text-xs text-muted-foreground">
                 {s.period.from} to {s.period.to}
               </p>

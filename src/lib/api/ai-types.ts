@@ -367,10 +367,14 @@ export interface AiWeeklySummary {
   state: string;
   text?: string | null;
   suggestion?: string | null;
-  numbers?: Record<string, number | string | null> | null;
+  /** Free-form JSON from the server: scalars, nested objects, arrays. Never render it directly. */
+  numbers?: Record<string, AiJsonValue> | null;
   created_at?: string;
   updated_at?: string;
 }
+
+export type AiJsonValue =
+  string | number | boolean | null | AiJsonValue[] | { [key: string]: AiJsonValue };
 
 export interface AiSummarySettings {
   day: number;
