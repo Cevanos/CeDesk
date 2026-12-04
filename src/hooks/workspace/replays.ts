@@ -22,12 +22,21 @@ export type ReplayTarget =
 export function useStartReplay() {
   return useMutation({
     meta: { silent: true },
-    mutationFn: ({ target, limit }: { target: ReplayTarget; limit: number }) => {
+    mutationFn: ({
+      target,
+      limit,
+      includeResolved = false,
+    }: {
+      target: ReplayTarget;
+      limit: number;
+      includeResolved?: boolean;
+    }) => {
+      const scope = { ticket_limit: limit, include_resolved: includeResolved };
       switch (target.kind) {
         case "draft":
-          return api.post<Replay>("rules/replay", { rule: target.draft, ticket_limit: limit });
+          return api.post<Replay>("rules/replay", { rule: target.draft, ...scope });
         case "rule":
-          return api.post<Replay>(`rules/${target.ruleId}/replay`, { ticket_limit: limit });
+          return api.post<Replay>(`rules/${target.ruleId}/replay`, scope);
         case "flow":
           return api.post<Replay>(`flows/${target.flowId}/replay`, {
             ticket_limit: limit,
@@ -41,8 +50,17 @@ export function useStartReplay() {
 export function useStartSandboxReplay() {
   return useMutation({
     meta: { silent: true },
-    mutationFn: (ticketLimit: number) =>
-      api.post<Replay>("sandbox/replay", { ticket_limit: ticketLimit }),
+    mutationFn: ({
+      ticketLimit,
+      includeResolved = false,
+    }: {
+      ticketLimit: number;
+      includeResolved?: boolean;
+    }) =>
+      api.post<Replay>("sandbox/replay", {
+        ticket_limit: ticketLimit,
+        include_resolved: includeResolved,
+      }),
   });
 }
 

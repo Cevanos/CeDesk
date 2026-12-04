@@ -86,7 +86,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const suggested = useSuggestedCount(perms.assignOthers);
 
   const nav = (
-    <nav aria-label="Primary" className="flex flex-col gap-0.5">
+    <nav aria-label="Primary" className="flex shrink-0 flex-col gap-0.5">
       <p className="px-3 pb-2 text-[10.5px] font-semibold tracking-[0.12em] text-subtle-foreground uppercase">
         Workspace
       </p>
@@ -165,7 +165,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   const footer = (
-    <div className="mt-auto space-y-3 border-t border-border pt-3">
+    <div className="mt-auto shrink-0 space-y-3 border-t border-border pt-3">
       {aiStatus}
       <div className="flex items-center gap-2.5 px-2">
         <span className="grid size-8 shrink-0 place-items-center rounded-full bg-linear-to-br from-[#a99bff] to-[#5b3cf0] text-xs font-bold text-white">
@@ -194,7 +194,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-svh lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside className="sticky top-0 hidden h-svh flex-col gap-6 border-r border-border bg-surface px-3 py-5 lg:flex">
+      <aside className="sticky top-0 hidden h-svh flex-col gap-6 overflow-y-auto overscroll-contain border-r border-border bg-surface px-3 py-5 lg:flex">
         <Link href="/?landing=1" className="px-2" aria-label="CeDesk home">
           <Logo />
         </Link>
@@ -217,7 +217,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ref={drawerRef}
             tabIndex={-1}
             aria-label="Menu"
-            className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] animate-rise flex-col gap-6 bg-surface px-3 py-4 outline-none"
+            className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] animate-rise flex-col gap-6 overflow-y-auto overscroll-contain bg-surface px-3 py-4 outline-none"
           >
             <div className="flex items-center justify-between px-2">
               <Link href="/?landing=1" aria-label="CeDesk home">

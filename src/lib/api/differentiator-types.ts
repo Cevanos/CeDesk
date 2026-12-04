@@ -70,6 +70,8 @@ export interface Replay {
   };
   target_version?: number | null;
   state: ReplayState;
+  /** Rule and sandbox replays: whether Resolved tickets were in scope. Workflow replays omit it. */
+  include_resolved?: boolean;
   summary?: string | null;
   checked: number;
   matched: number;

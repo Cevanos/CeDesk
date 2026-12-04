@@ -29,7 +29,7 @@ describe("SandboxReplayDialog", () => {
     await user.type(input, "250");
     await user.click(screen.getByRole("button", { name: "Start replay" }));
 
-    await waitFor(() => expect(body).toEqual({ ticket_limit: 250 }));
+    await waitFor(() => expect(body).toEqual({ ticket_limit: 250, include_resolved: false }));
     expect(push).toHaveBeenCalledWith("/settings/replays/replay-7");
   });
 
