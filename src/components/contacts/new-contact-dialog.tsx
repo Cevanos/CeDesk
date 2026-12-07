@@ -5,12 +5,14 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { CompanyField } from "@/components/companies/company-picker";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Dialog } from "@/components/ui/overlay";
 import { Button, Field, Input, Select, Textarea } from "@/components/ui/primitives";
 import { FormError } from "@/components/workspace/list-shared";
 import { useContactFields, useCreateContact } from "@/hooks/use-contacts";
 import { ApiError } from "@/lib/api/client";
+import type { Company } from "@/lib/api/companies-types";
 import type { Attributes, ContactFieldRef } from "@/lib/api/contacts-types";
 import { attributeFromText, existingContactId, nameFromEmail } from "@/lib/contacts";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
@@ -44,9 +46,10 @@ function NewContactForm({ onClose }: { onClose: () => void }) {
   const [attrs, setAttrs] = useState<Record<string, string | boolean>>({});
   const [existing, setExisting] = useState<string>();
   const [error, setError] = useState<string>();
+  const [company, setCompany] = useState<Company | null>(null);
 
   const form = useFormik({
-    initialValues: { email: "", name: "", phone: "", organization: "", vip: false, note: "" },
+    initialValues: { email: "", name: "", phone: "", vip: false, note: "" },
     validationSchema: yup.object({
       email: yup
         .string()
@@ -56,7 +59,6 @@ function NewContactForm({ onClose }: { onClose: () => void }) {
         .matches(EMAIL, "Enter a valid email address."),
       name: yup.string().trim().required("Enter a name.").max(120, "Use at most 120 characters."),
       phone: yup.string().max(50, "Use at most 50 characters."),
-      organization: yup.string().max(200, "Use at most 200 characters."),
       note: yup.string().max(5000, "Use at most 5,000 characters."),
     }),
     onSubmit: (v) => {
@@ -82,7 +84,7 @@ function NewContactForm({ onClose }: { onClose: () => void }) {
           email: v.email.trim(),
           name: v.name.trim(),
           ...(v.phone.trim() ? { phone: v.phone.trim() } : {}),
-          ...(v.organization.trim() ? { organization: v.organization.trim() } : {}),
+          ...(company ? { company_id: company.id } : {}),
           vip: v.vip,
           attributes,
           ...(v.note.trim() ? { note: v.note.trim() } : {}),
@@ -143,17 +145,12 @@ function NewContactForm({ onClose }: { onClose: () => void }) {
           }}
         />
       </Field>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Phone (optional)" htmlFor="nc-phone" error={fieldError(form, "phone")}>
-          <Input id="nc-phone" type="tel" maxLength={50} {...bind(form, "phone")} />
-        </Field>
-        <Field
-          label="Organization (optional)"
-          htmlFor="nc-org"
-          error={fieldError(form, "organization")}
-        >
-          <Input id="nc-org" maxLength={200} {...bind(form, "organization")} />
-        </Field>
+      <Field label="Phone (optional)" htmlFor="nc-phone" error={fieldError(form, "phone")}>
+        <Input id="nc-phone" type="tel" maxLength={50} {...bind(form, "phone")} />
+      </Field>
+      <div className="space-y-1.5">
+        <p className="text-[13px] font-medium text-foreground-2">Company (optional)</p>
+        <CompanyField value={company} onChange={setCompany} label="Search companies" />
       </div>
       {fields.map((f) => (
         <AttributeInput
