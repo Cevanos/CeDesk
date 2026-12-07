@@ -66,7 +66,8 @@ function Stat({
 export function CompanyView({ id }: { id: string }) {
   const router = useRouter();
   const { perms } = useCurrentUser();
-  const canEdit = perms.manageSettings;
+  const canAdmin = perms.manageSettings;
+  const canEdit = perms.editTicket;
   const company = useCompany(id);
   const [tab, setTab] = useState<Tab>("members");
   const [adding, setAdding] = useState(false);
@@ -108,16 +109,15 @@ export function CompanyView({ id }: { id: string }) {
             <Building2 className="size-6" />
           </span>
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <CompanyNameEditor key={c.name} company={c} canEdit={canEdit} />
+            <CompanyNameEditor key={c.name} company={c} canEdit={canAdmin} />
           </div>
-          {canEdit && (
+          {canAdmin && (
             <Button
               variant="outline"
               onClick={() =>
                 ask({
                   title: "Delete this company?",
-                  message:
-                    "Its members are unlinked, not deleted. They keep their organisation text and all their tickets.",
+                  message: "Its members are unlinked, not deleted. They keep all their tickets.",
                   detail: c.name,
                   confirmLabel: "Delete company",
                   run: () =>
@@ -216,7 +216,7 @@ function Members({ id, canEdit, onAdd }: { id: string; canEdit: boolean; onAdd: 
       ) : members.length === 0 ? (
         <Card>
           <EmptyState icon={<Users className="size-6" />} title="No members yet">
-            {canEdit ? "Add contacts to this company." : "An admin can add contacts."}
+            {canEdit ? "Add contacts to this company." : "You can't add contacts."}
           </EmptyState>
         </Card>
       ) : (
@@ -254,7 +254,7 @@ function Members({ id, canEdit, onAdd }: { id: string; canEdit: boolean; onAdd: 
                       ask({
                         title: "Remove from company?",
                         message:
-                          "The customer keeps their tickets and their organisation text. Only the link to this company is removed.",
+                          "The customer keeps their tickets. Only the link to this company is removed.",
                         detail: m.name,
                         confirmLabel: "Remove",
                         run: () =>

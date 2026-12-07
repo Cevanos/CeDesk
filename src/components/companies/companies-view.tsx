@@ -30,9 +30,9 @@ export function CompaniesView() {
       <PageHeader
         icon={Building2}
         title="Companies"
-        description="Group customers who work for the same organisation and see all their tickets together."
+        description="Group customers who work for the same company and see all their tickets together."
         actions={
-          perms.manageSettings && (
+          perms.editTicket && (
             <Button onClick={() => setCreating(true)}>
               <Plus className="size-4" /> New company
             </Button>
@@ -77,9 +77,9 @@ export function CompaniesView() {
           <EmptyState icon={<Building2 className="size-6" />} title="No companies yet">
             {q.trim()
               ? "No company matches that name."
-              : perms.manageSettings
-                ? "Create a company, or build them from the organisation text on your contacts in Settings › Companies."
-                : "An admin can create companies."}
+              : perms.editTicket
+                ? "Create a company to group your customers."
+                : "You can't create companies."}
           </EmptyState>
         ) : (
           <>

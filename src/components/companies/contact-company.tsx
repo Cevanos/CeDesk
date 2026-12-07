@@ -14,20 +14,17 @@ import { ApiError } from "@/lib/api/client";
 import type { CompanyRef } from "@/lib/api/contacts-types";
 
 /**
- * The customer's company (a link to its page) or, with no company, the organisation text.
- * Admins get a picker to set, change or clear the company: a linked contact's organisation is
- * the company's name, so it is changed through the company, never as free text.
+ * The customer's company (a link to its page). Agents get a picker to set, change or clear it,
+ * and can create a company from the picker.
  */
 export function ContactCompany({
   contactId,
   company,
-  organization,
   canEdit,
   disabled,
 }: {
   contactId: string;
   company?: CompanyRef | null;
-  organization?: string | null;
   canEdit: boolean;
   /** An erased customer can't belong to a company. */
   disabled?: boolean;
@@ -61,10 +58,6 @@ export function ContactCompany({
             {company.name}
           </Link>
         </span>
-      ) : organization ? (
-        <span className="inline-flex items-center gap-1.5">
-          <Building2 className="size-3.5" aria-hidden /> {organization}
-        </span>
       ) : null}
       {editable && (
         <button
@@ -82,11 +75,12 @@ export function ContactCompany({
         open={open}
         onClose={() => setOpen(false)}
         title={company ? "Change company" : "Set company"}
-        description="The customer’s organisation then shows the company’s name."
+        description="Group this customer with the company they work for."
       >
         {open && (
           <div className="space-y-3">
             <CompanyPicker
+              allowCreate
               exceptId={company?.id}
               disabled={set.isPending}
               onPick={(c) => change(c.id)}

@@ -35,7 +35,7 @@ export function NewCompanyDialog({
       open={open}
       onClose={onClose}
       title="New company"
-      description="Group customers who work for the same organisation."
+      description="Group customers who work for the same company."
     >
       {open && <NewCompanyForm onClose={onClose} onCreated={onCreated} />}
     </Dialog>
@@ -218,7 +218,7 @@ function AddMembersForm({ company, onClose }: { company: Company; onClose: () =>
       <Input
         type="search"
         aria-label="Search contacts"
-        placeholder="Search name, email, phone or organization"
+        placeholder="Search name, email, phone or company"
         value={q}
         // The dialog opens to pick customers, so the search box takes focus.
         // eslint-disable-next-line jsx-a11y/no-autofocus
