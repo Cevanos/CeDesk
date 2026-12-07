@@ -29,12 +29,5 @@ export interface CompanyMembersPage {
   next_cursor: string | null;
 }
 
-export interface CompanyBackfillResult {
-  created: number;
-  linked: number;
-  remaining: number;
-  skipped_over_cap: number;
-}
-
 export const COMPANY_NAME_MAX = 200;
 export const COMPANY_MEMBERS_MAX = 100;
