@@ -4,6 +4,19 @@ Notable changes are listed here. The format follows [Keep a Changelog](https://k
 
 ## [Unreleased]
 
+### Changed (companies replace organizations)
+
+- Deploy with the matching backend (`feat/company-only-customers`): the `organization` field is gone from contacts, tickets, merge preview and CSV import.
+- New ticket, step "The customer": search existing customers (from 2 characters), pick one, or add a new customer with an optional company. A typed email that already belongs to a customer offers "Use this customer". The request sends `contact.company_id`.
+- Company picker can create a company on the spot (`allowCreate`) in New ticket, New contact and the customer's company dialog, not in the ticket list filter. New contact takes an optional company instead of organization text.
+- Contacts table column is now Company; the CSV import maps a `Company` column.
+- Agents can create companies and add or remove members; renaming and deleting stay Admin.
+
+### Removed
+
+- Settings › Companies (create companies from organization text) and the `POST /companies/from-organizations` call.
+- The Organization row on the ticket sidebar and the organization text on the customer page.
+
 ### Added (differentiators)
 
 - Ticket screen: a "Still needed" side panel from `GET /tickets/{id}/context`, the customer's other open tickets, a queue column on wide screens, keyboard shortcuts (`j k r n a e / ?`) and drafts kept per ticket in the browser.
