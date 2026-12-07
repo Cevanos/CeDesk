@@ -20,6 +20,11 @@ export const ROLE_LABEL: Record<ShareRole, string> = {
   reply: "View and reply",
 };
 
+const ROLE_OPTIONS = (Object.keys(ROLE_LABEL) as ShareRole[]).map((r) => ({
+  value: r,
+  label: ROLE_LABEL[r],
+}));
+
 /** The panel the person who opened a ticket uses to let colleagues read (or reply to) it. */
 export function ShareTicket({ id }: { id: string }) {
   const [open, setOpen] = useState(false);
@@ -36,6 +41,8 @@ export function ShareTicket({ id }: { id: string }) {
 function SharePanel({ id, onClose }: { id: string; onClose: () => void }) {
   const shares = usePortalShares(id);
   const share = useSharePortalTicket(id);
+  // Its own mutation, so changing a role doesn't spin the Invite button.
+  const changeRole = useSharePortalTicket(id);
   const remove = useRemovePortalShare(id);
   const [error, setError] = useState<string | null>(null);
   const form = useFormik<{ email: string; role: ShareRole }>({
@@ -81,10 +88,7 @@ function SharePanel({ id, onClose }: { id: string; onClose: () => void }) {
           <Select
             id="sh-role"
             {...bindSelect(form, "role")}
-            options={(Object.keys(ROLE_LABEL) as ShareRole[]).map((r) => ({
-              value: r,
-              label: ROLE_LABEL[r],
-            }))}
+            options={ROLE_OPTIONS}
           />
         </Field>
         <Button type="submit" loading={share.isPending}>
@@ -115,7 +119,23 @@ function SharePanel({ id, onClose }: { id: string; onClose: () => void }) {
           {shares.data.map((s) => (
             <li key={s.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
               <span className="min-w-0 flex-1 truncate text-sm font-medium">{s.email}</span>
-              <span className="text-xs text-muted-foreground">{ROLE_LABEL[s.role]}</span>
+              <Select
+                aria-label={`Access for ${s.email}`}
+                className="w-44"
+                searchable={false}
+                value={s.role}
+                options={ROLE_OPTIONS}
+                disabled={changeRole.isPending}
+                onChange={(e) => {
+                  const role = e.target.value as ShareRole;
+                  if (role === s.role) return;
+                  setError(null);
+                  changeRole.mutate(
+                    { email: s.email, role },
+                    { onError: (err) => setError(publicErrorMessage(err)) },
+                  );
+                }}
+              />
               <Button
                 size="sm"
                 variant="ghost"
