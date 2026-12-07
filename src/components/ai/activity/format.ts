@@ -1,6 +1,14 @@
 import { aiError } from "@/lib/ai";
 import { ApiError } from "@/lib/api/client";
 
+/** True for values with nothing to show: null, undefined, "", or an empty object/array. */
+export function isBlank(v: unknown): boolean {
+  if (v === null || v === undefined || v === "") return true;
+  if (Array.isArray(v)) return v.length === 0;
+  if (typeof v === "object") return Object.keys(v as object).length === 0;
+  return false;
+}
+
 /** A before/after value as readable text: strings as they are, objects as `key: value` lines. */
 export function readable(v: unknown): string {
   if (v === null || v === undefined || v === "") return "(empty)";
