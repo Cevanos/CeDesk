@@ -205,6 +205,7 @@ function ActionRow({
   const decider = who(a.decided_by);
   const undoer = who(a.undone_by);
   const hasChange = !isBlank(a.before) || !isBlank(a.after);
+  const proposedText = pending && !editing ? (a.proposed?.text ?? null) : null;
 
   const doUndo = () =>
     ask({
@@ -260,6 +261,12 @@ function ActionRow({
             )}
           </div>
           {a.reason && <p>{a.reason}</p>}
+          {a.state === "failed" && a.error && <p className="text-xs text-danger">{a.error}</p>}
+          {proposedText && (
+            <pre className="rounded-lg bg-surface-2 p-2.5 font-sans text-xs break-words whitespace-pre-wrap">
+              {proposedText}
+            </pre>
+          )}
           {a.sources && a.sources.length > 0 && (
             <p className="text-xs text-muted-foreground">
               Sources:{" "}
