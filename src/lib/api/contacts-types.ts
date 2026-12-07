@@ -29,8 +29,7 @@ export interface ContactRow {
   name: string;
   email: string;
   phone: string | null;
-  organization: string | null;
-  /** The company this customer belongs to; `organization` then shows its name. */
+  /** The company this customer belongs to. */
   company_id?: string | null;
   company?: CompanyRef | null;
   vip: boolean;
@@ -139,7 +138,7 @@ export interface ImportMapping {
   email?: string;
   name?: string;
   phone?: string;
-  organization?: string;
+  company?: string;
   vip?: string;
   attributes?: Record<string, string>;
 }
@@ -155,7 +154,5 @@ export interface ContactImportResult {
   updated: number;
   unchanged: number;
   error_count: number;
-  /** Organisation values skipped because the contact belongs to a company. */
-  organization_ignored?: number;
   errors: { line: number; reason: string }[];
 }

@@ -514,12 +514,6 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
                 </dd>
               </>
             )}
-            {ticket.contact?.organization && (
-              <>
-                <dt className="text-muted-foreground">Organization</dt>
-                <dd className="text-right">{ticket.contact.organization}</dd>
-              </>
-            )}
             {!!ticket.contact?.csat_count && (
               <>
                 <dt className="text-muted-foreground">Satisfaction</dt>
