@@ -148,7 +148,7 @@ export interface NewContact {
   email: string;
   name?: string;
   phone?: string;
-  organization?: string;
+  company_id?: string;
   vip: boolean;
   attributes: Attributes;
   note?: string;
