@@ -143,7 +143,7 @@ export function CustomerView({ id }: { id: string }) {
   const fromContacts = useSearchParams().get("from") === "contacts";
   const { user, perms } = useCurrentUser();
   const q = useContactTickets(id);
-  // Phone, organization, notes and attributes. Without it (older server) the page is as before.
+  // Phone, company, notes and attributes. Without it (older server) the page is as before.
   const detail = useContact(id).data;
   const [tab, setTab] = useState<"tickets" | "activity">("tickets");
   const [merging, setMerging] = useState(false);
@@ -258,8 +258,7 @@ export function CustomerView({ id }: { id: string }) {
                 <ContactCompany
                   contactId={id}
                   company={detail.company}
-                  organization={detail.organization}
-                  canEdit={perms.manageSettings}
+                  canEdit={perms.editTicket}
                   disabled={erased}
                 />
                 {detail.other_emails.length > 0 && (

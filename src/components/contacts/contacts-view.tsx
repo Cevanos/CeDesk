@@ -258,7 +258,7 @@ function Rows({ rows }: { rows: ContactRow[] }) {
     <DataTable minWidth="860px">
       <THead>
         <tr>
-          {["Contact", "Phone", "Organization", "Tickets", "Last activity", ""].map((h, i) => (
+          {["Contact", "Phone", "Company", "Tickets", "Last activity", ""].map((h, i) => (
             <Th key={h || i}>{h}</Th>
           ))}
         </tr>
@@ -312,10 +312,6 @@ function Rows({ rows }: { rows: ContactRow[] }) {
                 >
                   <Building2 className="size-3.5 shrink-0" /> {c.company.name}
                 </Link>
-              ) : c.organization ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Building2 className="size-3.5 shrink-0" /> {c.organization}
-                </span>
               ) : (
                 "—"
               )}
@@ -568,7 +564,7 @@ export function ContactsView() {
                   <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-subtle-foreground" />
                   <Input
                     aria-label="Search contacts"
-                    placeholder="Search name, email, phone or organization"
+                    placeholder="Search name, email, phone or company"
                     className="pl-9"
                     maxLength={200}
                     {...bind(searchForm, "text")}
