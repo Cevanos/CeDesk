@@ -5,7 +5,14 @@ import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
-import { actionText, isTextKind, readable, undoError, who } from "@/components/ai/activity/format";
+import {
+  actionText,
+  isBlank,
+  isTextKind,
+  readable,
+  undoError,
+  who,
+} from "@/components/ai/activity/format";
 import { AiBadge } from "@/components/ui/ai";
 import { useConfirm } from "@/components/ui/confirm";
 import { InfiniteScroll } from "@/components/ui/infinite-scroll";
@@ -197,7 +204,7 @@ function ActionRow({
   const canUndo = a.state === "executed" && a.reversible === true;
   const decider = who(a.decided_by);
   const undoer = who(a.undone_by);
-  const hasChange = a.before !== undefined || a.after !== undefined;
+  const hasChange = !isBlank(a.before) || !isBlank(a.after);
 
   const doUndo = () =>
     ask({
