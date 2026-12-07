@@ -90,6 +90,7 @@ export const ALLOWED_AREAS = new Set([
   // Phase 2: customer data (custom fields) and saved customer filters.
   "contact-fields",
   "segments",
+  "companies",
   "agents",
   "routing-defaults",
   "members",
