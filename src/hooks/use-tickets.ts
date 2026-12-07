@@ -102,7 +102,7 @@ export function useResendReply(id: string) {
 
 export interface NewTicketInput {
   subject: string;
-  contact: { name: string; email: string };
+  contact: { name: string; email: string; company_id?: string };
   description?: string;
   priority?: Priority;
   channel?: string;
