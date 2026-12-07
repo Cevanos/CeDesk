@@ -233,6 +233,10 @@ export interface AiAction {
   sources?: AiSource[];
   before?: unknown;
   after?: unknown;
+  /** What the AI proposes, e.g. `{ text }` for a suggested reply. */
+  proposed?: { text?: string | null } | null;
+  /** Why a failed action failed. */
+  error?: string | null;
   reversible?: boolean;
   decided_by?: { id?: string; name?: string } | string | null;
   decided_at?: string | null;
