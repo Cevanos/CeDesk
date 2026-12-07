@@ -59,6 +59,7 @@ describe("BulkBar undo", () => {
     const view = openBar();
     await userEvent.click(screen.getByRole("button", { name: "Unsnooze" }));
     expect(mocked.success.mock.calls[0]?.[1]?.action?.label).toBe("Undo");
+    expect(mocked.success.mock.calls[0]?.[1]?.duration).toBe(Infinity);
 
     view.unmount();
     mocked.success.mockClear();

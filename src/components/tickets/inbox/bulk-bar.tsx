@@ -73,7 +73,12 @@ export function BulkBar({
           const undoAction = canUndo
             ? { label: "Undo", onClick: () => runUndo(r.batch_id as string) }
             : undefined;
-          if (bad.length === 0) toast.success(bulkSummary(r), { action: undoAction });
+          // Undo has no other home, so its toast stays until the agent closes it.
+          if (bad.length === 0)
+            toast.success(bulkSummary(r), {
+              action: undoAction,
+              duration: undoAction ? Infinity : undefined,
+            });
           else {
             toast.warning(bulkSummary(r), {
               action:
@@ -85,7 +90,7 @@ export function BulkBar({
               cancel: undoAction
                 ? { label: `Show ${bad.length} problems`, onClick: () => setProblems(bad) }
                 : undefined,
-              duration: 10_000,
+              duration: undoAction ? Infinity : 10_000,
             });
           }
           onDone(bad.map((x) => x.ticket_id));
