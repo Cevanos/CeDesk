@@ -11,7 +11,6 @@ import {
 import { api, listOf } from "@/lib/api/client";
 import type {
   Company,
-  CompanyBackfillResult,
   CompanyDetail,
   CompanyMembersPage,
   CompanyTickets,
@@ -111,7 +110,7 @@ export function useCompanyTickets(id: string, enabled = true) {
   });
 }
 
-/** Linking changes a contact's company and organisation text, and the numbers on tickets. */
+/** Linking changes a contact's company and the numbers on tickets. */
 function useRefreshAfterLink() {
   const qc = useQueryClient();
   return () => {
@@ -137,7 +136,6 @@ export function useRenameCompany(id: string) {
     meta: { silent: true },
     mutationFn: (name: string) =>
       api.patch<Company>(`companies/${id}`, { name }).then((r) => r.data),
-    // The name is also the members' organisation text.
     onSuccess: refresh,
   });
 }
@@ -164,16 +162,6 @@ export function useRemoveCompanyMember(id: string) {
   const refresh = useRefreshAfterLink();
   return useMutation({
     mutationFn: (contactId: string) => api.delete<void>(`companies/${id}/members/${contactId}`),
-    onSuccess: refresh,
-  });
-}
-
-/** Works in batches: call again while `remaining` is above zero. */
-export function useCompanyBackfill() {
-  const refresh = useRefreshAfterLink();
-  return useMutation({
-    meta: { silent: true },
-    mutationFn: () => api.post<CompanyBackfillResult>("companies/from-organizations"),
     onSuccess: refresh,
   });
 }

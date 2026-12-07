@@ -219,12 +219,6 @@ const BASE_GROUPS: Group[] = [
         description: "Review and retry events that did not go through.",
       },
       {
-        href: "/settings/companies",
-        label: "Companies",
-        icon: Building2,
-        description: "Create companies from the organisation text on your contacts.",
-      },
-      {
         href: "/settings/imports",
         label: "Imports",
         icon: Download,
