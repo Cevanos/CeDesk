@@ -61,7 +61,7 @@ describe("proxy path classes", () => {
   });
 
   it("allows the Phase 2 contacts areas", () => {
-    for (const a of ["contacts", "contact-fields", "segments"])
+    for (const a of ["contacts", "contact-fields", "segments", "companies"])
       expect(ALLOWED_AREAS.has(a)).toBe(true);
   });
 
