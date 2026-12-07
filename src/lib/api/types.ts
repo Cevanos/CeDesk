@@ -71,7 +71,6 @@ export interface Contact {
   csat_average?: number | null;
   csat_count?: number;
   phone?: string | null;
-  organization?: string | null;
 }
 
 /** A customer's satisfaction rating of a resolved ticket. */

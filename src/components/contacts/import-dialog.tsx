@@ -19,7 +19,7 @@ const PROPS = [
   { key: "email", label: "Email", required: true },
   { key: "name", label: "Name" },
   { key: "phone", label: "Phone" },
-  { key: "organization", label: "Organization" },
+  { key: "company", label: "Company" },
   { key: "vip", label: "VIP" },
 ] as const;
 
@@ -72,13 +72,6 @@ function Numbers({ r }: { r: ContactImportResult }) {
     <p className="text-sm">
       <strong>{r.rows}</strong> rows: {r.created} new, {r.updated} updated, {r.unchanged} unchanged,{" "}
       {r.error_count} with problems
-      {!!r.organization_ignored && (
-        <span className="mt-1 block text-xs text-muted-foreground">
-          {r.organization_ignored} organisation{" "}
-          {r.organization_ignored === 1 ? "value was" : "values were"} skipped because the contact
-          belongs to a company.
-        </span>
-      )}
     </p>
   );
 }
