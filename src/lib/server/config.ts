@@ -105,6 +105,7 @@ export const ALLOWED_AREAS = new Set([
   "macros",
   "email-addresses",
   "email",
+  "email-providers",
   "outbox",
   "cevanos",
   "reports",
