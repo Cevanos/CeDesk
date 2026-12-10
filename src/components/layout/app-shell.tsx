@@ -28,7 +28,6 @@ import { NotificationBell } from "@/components/layout/notification-bell";
 import { ResourcesMenu } from "@/components/layout/resources-menu";
 import { UserMenu } from "@/components/layout/user-menu";
 import { WorkMenu } from "@/components/layout/work-menu";
-import { AiMark } from "@/components/ui/ai";
 import { Logo } from "@/components/ui/brand";
 import { Button } from "@/components/ui/primitives";
 import { ProviderHealthBanner } from "@/components/workspace/provider-health-banner";
@@ -133,22 +132,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     </nav>
   );
 
-  const askAi = (
-    <button
-      type="button"
-      onClick={() => window.dispatchEvent(new Event("cedesk:palette"))}
-      className="group ai-frame flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-[13px] font-medium shadow-card transition-shadow hover:shadow-pop focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:outline-none"
-    >
-      <AiMark className="size-7" />
-      <span className="min-w-0 flex-1">
-        <span className="block text-ai-gradient font-semibold">Ask Cevanos AI</span>
-        <span className="block truncate text-[11px] font-normal text-muted-foreground">
-          Search, act and get answers
-        </span>
-      </span>
-    </button>
-  );
-
   const aiStatus = (
     <div className="rounded-xl border border-border bg-surface-2/60 px-3 py-2.5">
       <div className="flex items-center gap-2 text-[12px] font-semibold">
@@ -156,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="absolute inline-flex size-full animate-ping rounded-full bg-success/60" />
           <span className="relative inline-flex size-2 rounded-full bg-success" />
         </span>
-        Cevanos AI is active
+        CeDesk AI is active
       </div>
       <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
         Summaries, suggested replies and handover context are on for new tickets.
@@ -199,7 +182,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <Logo />
         </Link>
         {newTicket}
-        {askAi}
         {nav}
         {footer}
       </aside>
@@ -232,7 +214,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </div>
             {newTicket}
-            {askAi}
             {nav}
             {footer}
           </aside>
