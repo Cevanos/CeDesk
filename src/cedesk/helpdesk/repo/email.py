@@ -18,7 +18,23 @@ _ADDRESS = (
     "(SELECT o.status FROM hd_email_out o WHERE o.id = a.verify_email_id) "
     "    AS verify_email_status, "
     "(SELECT o.last_error FROM hd_email_out o WHERE o.id = a.verify_email_id) "
-    "    AS verify_email_error "
+    "    AS verify_email_error, "
+    # NULL: not connected to Microsoft 365; else the connection's status.
+    "(SELECT c.status FROM hd_email_connection c WHERE c.address_id = a.id) "
+    "    AS microsoft_status, "
+    "(SELECT c.status_detail FROM hd_email_connection c WHERE c.address_id = a.id) "
+    "    AS microsoft_status_detail, "
+    "(SELECT c.connected_since FROM hd_email_connection c WHERE c.address_id = a.id) "
+    "    AS microsoft_connected_since, "
+    "(SELECT c.last_received_at FROM hd_email_connection c WHERE c.address_id = a.id) "
+    "    AS microsoft_last_received_at, "
+    "(SELECT c.last_polled_at FROM hd_email_connection c WHERE c.address_id = a.id) "
+    "    AS microsoft_last_polled_at, "
+    # The email provider it sends through: its own, else the workspace's default (an
+    # enabled one); NULL: the server's own sender, as before providers existed.
+    "a.provider_id, "
+    "coalesce(a.provider_id, (SELECT p.id FROM hd_email_provider p "
+    "    WHERE p.is_default AND p.enabled)) AS effective_provider_id "
     "FROM hd_email_address a"
 )
 
@@ -206,15 +222,21 @@ async def enqueue(
     references: Sequence[str],
     sensitive: bool = False,
     body_html: str | None = None,
+    reply_to: str | None = None,
+    via: str = "smtp",
+    provider_id: UUID | None = None,
 ) -> UUID:
-    """`body_html`: an HTML part as well (a campaign's test email); None for the rest."""
+    """`body_html`: an HTML part as well (a campaign's test email); None for the rest.
+    `reply_to`, `via` and `provider_id`: from `route_for` (md section 5); the defaults are
+    what every email did before Microsoft 365 addresses and email providers existed."""
     result = await session.execute(
         text(
             "INSERT INTO hd_email_out (workspace_id, ticket_id, message_id, from_address, "
             "from_name, to_addresses, cc_addresses, subject, body_text, header_message_id, "
-            "in_reply_to, references_ids, sensitive, body_html) VALUES (:ws, :ticket, "
-            ":message, :from_address, :from_name, :to, :cc, :subject, :body, :mid, "
-            ":in_reply_to, :refs, :sensitive, :html) RETURNING id"
+            "in_reply_to, references_ids, sensitive, body_html, reply_to, via, provider_id) "
+            "VALUES (:ws, :ticket, :message, :from_address, :from_name, :to, :cc, :subject, "
+            ":body, :mid, :in_reply_to, :refs, :sensitive, :html, :reply_to, :via, :provider) "
+            "RETURNING id"
         ),
         {
             "ws": workspace_id,
@@ -231,58 +253,166 @@ async def enqueue(
             "refs": list(references),
             "sensitive": sensitive,
             "html": body_html,
+            "reply_to": reply_to,
+            "via": via,
+            "provider": provider_id,
         },
     )
     return UUID(str(result.scalar_one()))
 
 
-async def claim_due(session: AsyncSession, limit: int, lease_seconds: int) -> Sequence[Row]:
+async def claim_due(
+    session: AsyncSession, limit: int, lease_seconds: int, *, microsoft: bool = True
+) -> Sequence[Row]:
     """Takes up to `limit` emails that are due, counts the attempt, and pushes their next
     try `lease_seconds` ahead, so another worker (or this one after a crash) only picks them
-    up again if this attempt never reports back."""
+    up again if this attempt never reports back. `microsoft=False` leaves the emails that go
+    through Microsoft unclaimed."""
     result = await session.execute(
         text(
             "UPDATE hd_email_out o SET attempts = attempts + 1, "
             "next_attempt_at = now() + make_interval(secs => :lease) "
             "FROM (SELECT id FROM hd_email_out WHERE status = 'pending' "
-            "      AND next_attempt_at <= now() ORDER BY next_attempt_at, id "
+            "      AND next_attempt_at <= now() "
+            "      AND (:microsoft OR via IS DISTINCT FROM 'microsoft') "
+            "      ORDER BY next_attempt_at, id "
             "      LIMIT :limit FOR UPDATE SKIP LOCKED) due "
             "WHERE o.id = due.id RETURNING o.*"
         ),
-        {"limit": limit, "lease": lease_seconds},
+        {"limit": limit, "lease": lease_seconds, "microsoft": microsoft},
     )
     return result.mappings().all()
 
 
-async def mark_sent(session: AsyncSession, email_id: UUID) -> None:
+async def mark_sent(
+    session: AsyncSession,
+    email_id: UUID,
+    *,
+    provider_message_id: str | None = None,
+    delivered_message_ids: Sequence[str] = (),
+) -> None:
+    """`provider_message_id`, `delivered_message_ids`: from the provider's receipt. Cut to
+    what the table takes (0123's checks): the email has already gone, so storing that must
+    never fail, or the worker would send it again."""
+    pmid = None if provider_message_id is None else provider_message_id[:250]
+    ids = [i[:998] for i in delivered_message_ids][:4]
     await session.execute(
         text(
             # A sensitive email (a reset link) has its text wiped once it is sent.
             "UPDATE hd_email_out SET status = 'sent', sent_at = now(), last_error = NULL, "
+            "error_code = NULL, provider_message_id = :pmid, delivered_message_ids = :ids, "
             "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END "
             "WHERE id = :id"
         ),
-        {"id": email_id},
+        {"id": email_id, "pmid": pmid, "ids": ids},
     )
+
+
+async def add_delivered_ids(session: AsyncSession, message_id: UUID, ids: Sequence[str]) -> None:
+    """The Message-IDs the provider gave a reply's email: a customer's answer names one of
+    them (In-Reply-To), so it must find the ticket like our own id does."""
+    await session.execute(
+        text(
+            "UPDATE hd_message SET email = jsonb_set(email, '{delivered_ids}', "
+            "CAST(:ids AS jsonb)) WHERE id = :id AND email IS NOT NULL"
+        ),
+        {"id": message_id, "ids": json.dumps(list(ids))},
+    )
+
+
+async def renew_send_claim(session: AsyncSession, row: Row, seconds: int) -> bool:
+    result = await session.execute(
+        text(
+            "UPDATE hd_email_out SET next_attempt_at = now() + make_interval(secs => :seconds) "
+            "WHERE id = :id AND status = 'pending' AND attempts = :attempts RETURNING id"
+        ),
+        {"id": row["id"], "attempts": row["attempts"], "seconds": seconds},
+    )
+    return result.first() is not None
+
+
+async def release_claims(session: AsyncSession, rows: Sequence[Row | Mapping[str, Any]]) -> None:
+    """Gives claimed emails back untried: due again at once, and the attempt they were claimed
+    with is not counted (an attempt is only used up by a try). Only the ones nobody else
+    claimed since (the attempt count still matches)."""
+    if not rows:
+        return
+    await session.execute(
+        text(
+            "UPDATE hd_email_out o SET attempts = o.attempts - 1, next_attempt_at = now() "
+            "FROM unnest(CAST(:ids AS uuid[]), CAST(:attempts AS int[])) AS d(id, attempts) "
+            "WHERE o.id = d.id AND o.attempts = d.attempts AND o.status = 'pending'"
+        ),
+        {"ids": [r["id"] for r in rows], "attempts": [int(r["attempts"]) for r in rows]},
+    )
+
+
+async def count_due_microsoft(session: AsyncSession, limit: int) -> int:
+    """How many Microsoft emails are due (at most `limit`)."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) FROM (SELECT 1 FROM hd_email_out WHERE status = 'pending' "
+            "AND via = 'microsoft' AND next_attempt_at <= now() LIMIT :limit) due"
+        ),
+        {"limit": limit},
+    )
+    return int(result.scalar_one())
+
+
+async def record_provider_message_id(session: AsyncSession, row: Row, message_id: str) -> None:
+    if message_id == row["header_message_id"]:
+        return
+    await session.execute(
+        text("UPDATE hd_email_out SET header_message_id = :mid WHERE id = :id"),
+        {"id": row["id"], "mid": message_id},
+    )
+    if row["message_id"] is not None:
+        await session.execute(
+            text(
+                "UPDATE hd_message SET email = jsonb_set(email, '{message_id}', "
+                "to_jsonb(CAST(:mid AS text))) WHERE id = :id AND email IS NOT NULL"
+            ),
+            {"id": row["message_id"], "mid": message_id},
+        )
+    elif row["header_message_id"] is not None and len(message_id) <= 200:
+        # Side conversation messages have their own table and no hd_message id.
+        await session.execute(
+            text(
+                "UPDATE hd_side_message SET header_message_id = :mid "
+                "WHERE direction = 'out' AND header_message_id = :old "
+                "AND NOT EXISTS (SELECT 1 FROM hd_side_message WHERE header_message_id = :mid)"
+            ),
+            {"old": row["header_message_id"], "mid": message_id},
+        )
 
 
 async def mark_retry(
-    session: AsyncSession, email_id: UUID, error: str, next_attempt_at: datetime
+    session: AsyncSession,
+    email_id: UUID,
+    error: str,
+    next_attempt_at: datetime,
+    *,
+    code: str | None = None,
 ) -> None:
     await session.execute(
-        text("UPDATE hd_email_out SET last_error = :error, next_attempt_at = :at WHERE id = :id"),
-        {"id": email_id, "error": error[:500], "at": next_attempt_at},
+        text(
+            "UPDATE hd_email_out SET last_error = :error, next_attempt_at = :at, "
+            "error_code = :code WHERE id = :id"
+        ),
+        {"id": email_id, "error": error[:500], "at": next_attempt_at, "code": code},
     )
 
 
-async def mark_failed(session: AsyncSession, email_id: UUID, error: str) -> None:
+async def mark_failed(
+    session: AsyncSession, email_id: UUID, error: str, *, code: str | None = None
+) -> None:
     await session.execute(
         text(
-            "UPDATE hd_email_out SET status = 'failed', last_error = :error, "
+            "UPDATE hd_email_out SET status = 'failed', last_error = :error, error_code = :code, "
             "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END "
             "WHERE id = :id"
         ),
-        {"id": email_id, "error": error[:500]},
+        {"id": email_id, "error": error[:500], "code": code},
     )
 
 
@@ -330,7 +460,10 @@ async def email_seen(session: AsyncSession, workspace_id: UUID, message_id: str)
     result = await session.execute(
         text(
             "SELECT 1 FROM hd_message WHERE workspace_id = :ws AND email IS NOT NULL "
-            "AND email->>'message_id' = :mid UNION ALL SELECT 1 FROM hd_ticket_archive "
+            "AND email->>'message_id' = :mid UNION ALL SELECT 1 FROM hd_message "
+            "WHERE workspace_id = :ws AND email ? 'delivered_ids' "
+            "AND email->'delivered_ids' ? CAST(:mid AS text) UNION ALL SELECT 1 "
+            "FROM hd_ticket_archive "
             "WHERE workspace_id = :ws AND email_ids @> ARRAY[CAST(:mid AS text)] LIMIT 1"
         ),
         {"ws": workspace_id, "mid": message_id},
@@ -353,6 +486,18 @@ async def ticket_for_email_ids(
         {"ws": workspace_id, "ids": list(ids)},
     )
     value = result.scalar_one_or_none()
+    if value is None:
+        # A reply sent by a provider that replaced our Message-ID (Amazon SES): the answer
+        # names the id the provider gave it.
+        result = await session.execute(
+            text(
+                "SELECT ticket_id FROM hd_message WHERE workspace_id = :ws "
+                "AND email ? 'delivered_ids' AND email->'delivered_ids' ?| CAST(:ids AS text[]) "
+                "ORDER BY created_at LIMIT 1"
+            ),
+            {"ws": workspace_id, "ids": list(ids)},
+        )
+        value = result.scalar_one_or_none()
     return None if value is None else UUID(str(value))
 
 
@@ -393,7 +538,8 @@ async def failed(
     result = await session.execute(
         text(
             "SELECT e.id, e.ticket_id, t.number AS ticket_number, e.message_id, "
-            "e.to_addresses, e.subject, e.attempts, e.last_error, e.sensitive, e.created_at "
+            "e.to_addresses, e.subject, e.attempts, e.last_error, e.sensitive, e.created_at, "
+            "e.via, e.provider_id, e.error_code "
             "FROM hd_email_out e LEFT JOIN hd_ticket t ON t.id = e.ticket_id "
             "WHERE e.status = 'failed' "
             "AND (CAST(:at AS timestamptz) IS NULL "
@@ -410,10 +556,42 @@ async def retry_failed(session: AsyncSession, email_id: UUID) -> Row | None:
     result = await session.execute(
         text(
             "UPDATE hd_email_out SET status = 'pending', attempts = 0, "
-            "next_attempt_at = now(), last_error = NULL "
+            "next_attempt_at = now(), last_error = NULL, error_code = NULL "
             "WHERE id = :id AND status = 'failed' AND NOT sensitive "
             "RETURNING id, ticket_id, subject"
         ),
         {"id": email_id},
     )
     return result.mappings().first()
+
+
+RETRY_MANY_LIMIT = 500
+
+
+async def retry_failed_by_provider(
+    session: AsyncSession, provider_id: UUID, *, reroute: bool
+) -> Sequence[Row]:
+    """Every failed email of one provider back in the queue (at most `RETRY_MANY_LIMIT`,
+    oldest first). `reroute`: each goes through the provider its From address uses now
+    (its own, else the default); one whose address uses no provider now stays on this
+    one (never moved to another kind of sender)."""
+    result = await session.execute(
+        text(
+            "WITH chosen AS (SELECT e.id FROM hd_email_out e WHERE e.status = 'failed' "
+            "    AND NOT e.sensitive AND e.via = 'provider' AND e.provider_id = :p "
+            "    ORDER BY e.created_at, e.id LIMIT :limit FOR UPDATE), "
+            "now_through AS (SELECT c.id, (SELECT coalesce(a.provider_id, "
+            "    (SELECT d.id FROM hd_email_provider d WHERE d.is_default AND d.enabled)) "
+            "    FROM hd_email_address a JOIN hd_email_out o ON lower(o.from_address) = "
+            "    lower(a.address) WHERE o.id = c.id AND NOT EXISTS (SELECT 1 FROM "
+            "    hd_email_connection m WHERE m.address_id = a.id)) AS target FROM chosen c) "
+            "UPDATE hd_email_out e SET status = 'pending', attempts = 0, "
+            "next_attempt_at = now(), last_error = NULL, error_code = NULL, "
+            "provider_id = CASE WHEN :reroute THEN coalesce(n.target, e.provider_id) "
+            "    ELSE e.provider_id END "
+            "FROM now_through n WHERE e.id = n.id "
+            "RETURNING e.id, e.ticket_id, e.provider_id"
+        ),
+        {"p": provider_id, "reroute": reroute, "limit": RETRY_MANY_LIMIT},
+    )
+    return result.mappings().all()

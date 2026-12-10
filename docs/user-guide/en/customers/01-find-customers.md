@@ -23,7 +23,7 @@ related:
 
 The top of the page shows four numbers for the list in view: contacts, VIPs, contacts with open tickets, and open tickets.
 
-Use the search box to find a customer by part of their name, email, phone or organization. It also finds the email addresses of customers merged into them. Capital letters do not matter.
+Use the search box to find a customer by part of their name, email, phone or company. It also finds the email addresses of customers merged into them. Capital letters do not matter.
 
 Narrow the list with:
 
@@ -40,7 +40,7 @@ To keep a set of filters, see [Segments](segments.md).
 
 ## Export to a file
 
-Select **Export CSV**. You get one row per customer with their email, name, phone, organization, VIP flag, dates, ticket counts, other email addresses and each custom field. The file uses the same filters as the list, so filter first to export part of it. It holds at most 50,000 customers; with more, add filters. Each export is recorded in the audit log.
+Select **Export CSV**. You get one row per customer with their email, name, phone, company, VIP flag, dates, ticket counts, other email addresses and each custom field. The file uses the same filters as the list, so filter first to export part of it. It holds at most 50,000 customers; with more, add filters. Each export is recorded in the audit log.
 
 ## Check it worked
 

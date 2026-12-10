@@ -134,7 +134,6 @@ def _contact(**values: object) -> dict[str, object]:
     base = {
         "name": "Ana",
         "phone": None,
-        "organization": None,
         "vip": False,
         "customer_since": datetime(2025, 1, 1, tzinfo=UTC),
         "attributes": {},
@@ -147,16 +146,15 @@ def test_the_merge_plan() -> None:
     duplicate = _contact(
         name="Ana B",
         phone="2",
-        organization="Shop",
         vip=True,
         customer_since=datetime(2024, 1, 1, tzinfo=UTC),
         attributes={"plan": "free", "bio": "Hi", "seats": 3},
     )
     p = merge.plan(survivor, duplicate)
-    assert (p.phone, p.organization, p.vip) == ("1", "Shop", True)
+    assert (p.phone, p.vip) == ("1", True)
     assert p.customer_since.year == 2024
     assert p.attributes == {"plan": "pro", "bio": "Hi", "seats": 3}
-    assert p.taken == ["organization", "attributes.bio", "attributes.seats", "vip"]
+    assert p.taken == ["attributes.bio", "attributes.seats", "vip"]
     assert [(c.field, c.kept, c.dropped) for c in p.conflicts] == [
         ("name", "Ana", "Ana B"),
         ("phone", "1", "2"),
@@ -195,7 +193,7 @@ def test_the_export_is_safe_for_spreadsheets() -> None:
         "name": "=SUM(1)",
         "phone": "+1 555",
         "vip": True,
-        "organization": None,
+        "company": None,
         "customer_since": None,
         "created_at": None,
         "ticket_count": 2,
@@ -210,3 +208,16 @@ def test_the_export_is_safe_for_spreadsheets() -> None:
     assert csv_rules.export_name(datetime(2026, 11, 20, 9, 5, tzinfo=UTC)) == (
         "contacts-20261120-0905.csv"
     )
+
+
+@pytest.mark.parametrize(
+    ("email", "name"),
+    [
+        ("ana.silva@shop.test", "ana.silva"),
+        ("x@y.test", "x"),
+        ("a" * 64 + "@y.test", "a" * 64),
+    ],
+)
+def test_a_customer_added_without_a_name_is_named_by_their_address(email: str, name: str) -> None:
+    assert rules.default_name(email) == name
+    assert len(rules.default_name("b" * 200 + "@y.test")) == rules.NAME_MAX

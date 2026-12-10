@@ -24,13 +24,16 @@ from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import companies as company_rules
 from cedesk.helpdesk.domain import contact_csv as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.contacts import ContactFilters, ContactSort
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.repo import companies as company_repo
 from cedesk.helpdesk.repo import contacts as repo
 from cedesk.helpdesk.service import audit, sla
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -53,6 +56,43 @@ class ImportResult:
     unchanged: int
     errors: list[rules.RowError]
     error_count: int
+    companies_skipped: int  # rows imported without their company: the company limit
+
+
+def _same_company(a: str, b: str) -> bool:
+    return company_rules.tidy(a).lower() == company_rules.tidy(b).lower()
+
+
+class _Companies:
+    """Company names to ids for one import. A dry run makes nothing but counts the companies
+    the real run would make, so both report the same rows over the company limit."""
+
+    def __init__(self, s: AsyncSession, workspace_id: UUID, *, dry_run: bool) -> None:
+        self._s, self._ws, self._dry_run = s, workspace_id, dry_run
+        self._planned: set[str] = set()
+        self._count: int | None = None
+        self.skipped = 0
+
+    async def resolve(self, name: str) -> tuple[bool, UUID | None]:
+        """(False, None) when the company can't be made: the workspace is full."""
+        if not self._dry_run:
+            found = await company_repo.ensure(
+                self._s, self._ws, name, cap=company_rules.MAX_COMPANIES
+            )
+            if found is None:
+                self.skipped += 1
+            return found is not None, found
+        found = await company_repo.find_by_name(self._s, name)
+        key = company_rules.tidy(name).lower()
+        if found is not None or key in self._planned:
+            return True, found
+        if self._count is None:
+            self._count = await company_repo.count(self._s)
+        if self._count + len(self._planned) < company_rules.MAX_COMPANIES:
+            self._planned.add(key)
+            return True, None
+        self.skipped += 1
+        return False, None
 
 
 def _merged(contact: Mapping[Any, Any], row: rules.Row, on_existing: OnExisting) -> dict[str, Any]:
@@ -61,10 +101,16 @@ def _merged(contact: Mapping[Any, Any], row: rules.Row, on_existing: OnExisting)
     out: dict[str, Any] = {
         "name": contact["name"],
         "phone": contact["phone"],
-        "organization": contact["organization"],
+        "company": contact["company_name"],
         "vip": contact["vip"],
     }
-    given: dict[str, Any] = {"name": row.name, "phone": row.phone, "organization": row.organization}
+    given: dict[str, Any] = {
+        "name": row.name,
+        "phone": row.phone,
+        "company": row.company,
+    }
+    if row.company and out["company"] and _same_company(row.company, out["company"]):
+        given["company"] = None
     for key, value in given.items():
         if value is None:
             continue
@@ -126,12 +172,16 @@ async def _import(
         existing = await repo.by_emails(s, [r.email for r in parsed.rows])
         errors = list(parsed.errors)
         created = updated = unchanged = 0
+        companies = _Companies(s, caller.workspace_id, dry_run=dry_run)
         vip_changed: list[UUID] = []
         seen_ids: dict[UUID, int] = {}
         for row in parsed.rows:
             contact = existing.get(row.email)
             if contact is None:
                 created += 1
+                company_id = None
+                if row.company:
+                    _, company_id = await companies.resolve(row.company)
                 if not dry_run:
                     await repo.insert_contact(
                         s,
@@ -139,7 +189,7 @@ async def _import(
                         email=row.email,
                         name=row.name or row.email,
                         phone=row.phone,
-                        organization=row.organization,
+                        company_id=company_id,
                         vip=bool(row.vip),
                         attributes=row.attributes,
                     )
@@ -159,14 +209,23 @@ async def _import(
                 unchanged += 1
                 continue
             after = _merged(contact, row, on_existing)
-            before = {k: contact[k] for k in ("name", "phone", "organization", "vip")}
+            company_id = contact["company_id"]
+            if after["company"] != contact["company_name"]:
+                made, found = await companies.resolve(after["company"])
+                if made:
+                    company_id = found
+                else:  # no room for the company: the rest of the row still counts
+                    after["company"] = contact["company_name"]
+            before = {k: contact[k] for k in ("name", "phone", "vip")}
+            before["company"] = contact["company_name"]
             before["attributes"] = dict(contact["attributes"] or {})
             if after == before:
                 unchanged += 1
                 continue
             updated += 1
             if not dry_run:
-                await repo.update_imported(s, contact["id"], **after)
+                del after["company"]
+                await repo.update_imported(s, contact["id"], company_id=company_id, **after)
                 if after["vip"] != contact["vip"]:
                     vip_changed.append(contact["id"])
         errors.sort(key=lambda e: e.line)
@@ -185,6 +244,7 @@ async def _import(
                     "updated": updated,
                     "unchanged": unchanged,
                     "errors": len(errors),
+                    "companies_skipped": companies.skipped,
                     "on_existing": on_existing,
                 },
             )
@@ -198,6 +258,7 @@ async def _import(
         unchanged=unchanged,
         errors=errors[: rules.MAX_ERRORS_SHOWN],
         error_count=len(errors),
+        companies_skipped=companies.skipped,
     )
 
 

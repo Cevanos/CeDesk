@@ -18,6 +18,7 @@ from cedesk.helpdesk.api.deps import (
 )
 from cedesk.helpdesk.api.ticket_schemas import TicketOut
 from cedesk.helpdesk.api.tickets import detail_response
+from cedesk.helpdesk.domain import ticket_tools as ticket_rules
 from cedesk.helpdesk.domain.ticket_tools import MINUTES_MAX, TEXT_MAX, Decision, DueIn
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.service import ticket_tools
@@ -86,6 +87,22 @@ async def merge(
     ticket_id: UUID, body: MergeIn, caller: CallerDep, sm: SessionmakerDep, response: Response
 ) -> TicketOut:
     view = await ticket_tools.merge(sm, caller, ticket_id, body.into)
+    return detail_response(view, response, caller)
+
+
+@router.post(
+    "/tickets/{ticket_id}/unmerge",
+    response_model=TicketOut,
+    summary="Undo the merge of this ticket (within 30 days); returns it, separate again",
+    description="The copies of its messages leave the ticket it went into, the open tasks "
+    "and waiting approvals that moved come back, and it gets its status back. Merges made "
+    "before undo existed can't be undone.",
+    responses={409: {"description": "Not merged, too old, or a customer was erased"}},
+)
+async def unmerge(
+    ticket_id: UUID, caller: CallerDep, sm: SessionmakerDep, response: Response
+) -> TicketOut:
+    view = await ticket_tools.unmerge(sm, caller, ticket_id)
     return detail_response(view, response, caller)
 
 
@@ -374,6 +391,7 @@ class TimeIn(_In):
 
 class TimeOut(BaseModel):
     id: UUID
+    ticket_id: UUID
     member_id: UUID | None
     member_name: str | None
     minutes: int
@@ -382,10 +400,61 @@ class TimeOut(BaseModel):
     logged_at: datetime
 
 
+class StoppedTimeOut(TimeOut):
+    ticket_label: str
+
+
+class TimerOut(BaseModel):
+    ticket_id: UUID
+    ticket_label: str
+    ticket_subject: str
+    started_at: datetime
+    elapsed_seconds: int
+    stale: bool = Field(
+        description="Running more than 12 hours: stopping it needs the real `minutes`."
+    )
+
+
 class TimeLogOut(BaseModel):
     total_minutes: int
     billable_minutes: int
     entries: list[TimeOut] = Field(description="Newest first.")
+    running: TimerOut | None = Field(
+        default=None, description="Your own timer, when it runs on this ticket."
+    )
+
+
+class TimePatch(_In):
+    minutes: Annotated[int, Field(ge=1, le=MINUTES_MAX)] = 1
+    note: _Text | None = None
+    billable: bool = False
+
+
+class StartTimerOut(BaseModel):
+    running: TimerOut
+    stopped: StoppedTimeOut | None = Field(
+        description="The entry logged for the timer this one replaced, if you had one running."
+    )
+
+
+class StopTimerIn(_In):
+    minutes: Annotated[int, Field(ge=1, le=MINUTES_MAX)] | None = Field(
+        default=None,
+        description="Replaces the clock. Required when the timer ran more than 12 hours.",
+    )
+    note: _Text | None = None
+    billable: bool = False
+
+
+def _timer(row: Any) -> TimerOut:
+    return TimerOut(
+        ticket_id=row["ticket_id"],
+        ticket_label=label(row["ticket_number"]),
+        ticket_subject=row["ticket_subject"],
+        started_at=row["started_at"],
+        elapsed_seconds=row["elapsed_seconds"],
+        stale=ticket_rules.timer_is_stale(row["elapsed_seconds"]),
+    )
 
 
 @router.post(
@@ -414,6 +483,7 @@ async def time_log(ticket_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> T
         total_minutes=log.total_minutes,
         billable_minutes=log.billable_minutes,
         entries=[TimeOut.model_validate(dict(r)) for r in log.entries],
+        running=_timer(log.running) if log.running is not None else None,
     )
 
 
@@ -424,3 +494,72 @@ async def time_log(ticket_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> T
 )
 async def delete_time(entry_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> None:
     await ticket_tools.delete_time(sm, caller, entry_id)
+
+
+@router.patch(
+    "/time/{entry_id}",
+    response_model=TimeOut,
+    summary="Change a time entry's minutes, note or billable flag (your own; an Admin: any)",
+)
+async def change_time(
+    entry_id: UUID, body: TimePatch, caller: CallerDep, sm: SessionmakerDep
+) -> TimeOut:
+    changes = {k: getattr(body, k) for k in body.model_fields_set}
+    row = await ticket_tools.change_time(sm, caller, entry_id, changes)
+    return TimeOut.model_validate(dict(row))
+
+
+@router.post(
+    "/tickets/{ticket_id}/time/timer",
+    response_model=StartTimerOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Start your timer on this ticket",
+    description=(
+        "You have one timer. Starting it here stops the one on another ticket and logs its "
+        "time (returned as `stopped`); starting on the ticket that already runs changes "
+        "nothing. 409 `TimerStale` when your other timer ran more than 12 hours: stop it "
+        "first with the real minutes. Not available to API keys."
+    ),
+)
+async def start_timer(ticket_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> StartTimerOut:
+    running, stopped, stopped_ticket_number = await ticket_tools.start_timer(sm, caller, ticket_id)
+    return StartTimerOut(
+        running=_timer(running),
+        stopped=(
+            StoppedTimeOut.model_validate(
+                dict(stopped) | {"ticket_label": label(stopped_ticket_number)}
+            )
+            if stopped is not None and stopped_ticket_number is not None
+            else None
+        ),
+    )
+
+
+@router.post(
+    "/tickets/{ticket_id}/time/timer/stop",
+    response_model=TimeOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Stop your timer on this ticket and log the time",
+    description=(
+        "Logs the elapsed minutes (rounded up) as a time entry. 409 when no timer runs on "
+        "this ticket, and 409 `TimerStale` when it ran more than 12 hours and `minutes` "
+        "was not sent. Not available to API keys."
+    ),
+)
+async def stop_timer(
+    ticket_id: UUID, body: StopTimerIn, caller: CallerDep, sm: SessionmakerDep
+) -> TimeOut:
+    row = await ticket_tools.stop_timer(
+        sm, caller, ticket_id, minutes=body.minutes, note=body.note, billable=body.billable
+    )
+    return TimeOut.model_validate(dict(row))
+
+
+@router.get(
+    "/me/timer",
+    response_model=TimerOut | None,
+    summary="Your running timer on any ticket, or null",
+)
+async def my_timer(caller: CallerDep, sm: SessionmakerDep) -> TimerOut | None:
+    row = await ticket_tools.my_timer(sm, caller)
+    return _timer(row) if row is not None else None

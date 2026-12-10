@@ -289,16 +289,17 @@ async def vote(
     visitor_hash: bytes,
     helpful: bool,
     locale: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """One vote per visitor per article; `locale` is the language of the page voted on
-    (the last vote wins, like `helpful`)."""
+    (the last vote wins, like `helpful` and `reason`)."""
     await session.execute(
         text(
             "INSERT INTO hd_article_vote (workspace_id, article_id, visitor_hash, helpful, "
-            "locale) VALUES (:ws, :article, :visitor, :helpful, :locale) "
+            "locale, reason) VALUES (:ws, :article, :visitor, :helpful, :locale, :reason) "
             "ON CONFLICT (workspace_id, article_id, visitor_hash) "
             "DO UPDATE SET helpful = EXCLUDED.helpful, locale = EXCLUDED.locale, "
-            "voted_at = now()"
+            "reason = EXCLUDED.reason, voted_at = now()"
         ),
         {
             "ws": workspace_id,
@@ -306,5 +307,6 @@ async def vote(
             "visitor": visitor_hash,
             "helpful": helpful,
             "locale": locale,
+            "reason": reason,
         },
     )

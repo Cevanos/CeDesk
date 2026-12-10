@@ -7,6 +7,7 @@ notes (2.2), attribute values (2.3) and the activity timeline (2.7).
   does a role with `manage_contacts` (Admins).
 - Attribute values: the right to change ticket fields (`change_fields`), as the
   customer's name and VIP flag. Checked against the workspace's contact fields.
+- Adding a customer by hand (without a ticket): `change_fields` too; the email is the key.
 - Audit entries name the contact by id and hold no customer words: a note's text and an
   attribute's value never go into the log (it can't be changed later, md S11).
 - The timeline's ticket items follow the caller's team scope (a team-only role sees only
@@ -22,6 +23,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import companies as company_rules
 from cedesk.helpdesk.domain import contact_fields as field_rules
 from cedesk.helpdesk.domain import contacts as rules
 from cedesk.helpdesk.domain import paging
@@ -31,13 +33,15 @@ from cedesk.helpdesk.domain.contact_fields import ContactField, ContactFieldKind
 from cedesk.helpdesk.domain.contacts import ContactFilters, ContactSort
 from cedesk.helpdesk.domain.paging import CursorError
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.portal import normalise_email
+from cedesk.helpdesk.repo import companies as company_repo
 from cedesk.helpdesk.repo import contact_fields as field_repo
 from cedesk.helpdesk.repo import contacts as repo
 from cedesk.helpdesk.repo.contacts import Row
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service import scope as scope_rules
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotFound
+from cedesk.helpdesk.service.errors import Conflict, Forbidden, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 
 NOT_FOUND = "Customer not found."
@@ -235,6 +239,106 @@ async def set_attributes(
                 target_id=contact_id,
                 detail={"fields": changed},
             )
+        latest = await repo.notes(s, contact_id, after=None, limit=LATEST_NOTES)
+        return ContactDetail(await _get(s, contact_id), defs, latest)
+
+
+# ---- adding a customer by hand ------------------------------------------------------
+
+EXISTS = "A customer with this email already exists."
+
+
+def _exists(contact_id: object | None) -> Conflict:
+    if contact_id is None:
+        return Conflict(EXISTS)
+    return Conflict(
+        EXISTS, details=[{"field": "email", "message": EXISTS, "contact_id": str(contact_id)}]
+    )
+
+
+async def create_contact(
+    sm: Sessionmaker,
+    caller: Caller,
+    *,
+    email: str,
+    name: str | None = None,
+    phone: str | None = None,
+    organization: str | None = None,
+    company_id: UUID | None = None,
+    vip: bool = False,
+    attributes: Mapping[str, object] | None = None,
+    note: str | None = None,
+) -> ContactDetail:
+    """A customer added without a ticket. The address is the key: one already in use (also
+    as an address merged into another customer) is a 409 naming that customer. Nothing is
+    sent to the customer."""
+    require(caller, Action.change_fields)
+    address = normalise_email(email)
+    if address is None:
+        raise Invalid("Enter a valid email address.")
+    if address.endswith(rules.ERASED_DOMAIN):
+        raise Invalid("This address can't be used.")
+    try:
+        clean_name = rules.clean_name(name) if name and name.strip() else None
+        clean_phone = rules.clean_optional(phone, "Phone", rules.PHONE_MAX)
+    except rules.ContactError as exc:
+        raise Invalid(str(exc)) from exc
+    text = None
+    if note is not None and note.strip():
+        require(caller, Action.private_note)
+        text = _body(note)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        if company_id is not None and await company_repo.get(s, company_id) is None:
+            raise NotFound("Company not found.")
+        if company_id is None and organization is not None and organization.strip():
+            # The v1 `organization` text, kept for old clients: the company of that name.
+            company_id = await company_repo.ensure(
+                s, caller.workspace_id, organization, cap=company_rules.MAX_COMPANIES
+            )
+            if company_id is None:
+                raise Conflict(
+                    f"A workspace can have at most {company_rules.MAX_COMPANIES} companies."
+                )
+        defs = await fields(s)
+        try:
+            cleaned = field_rules.clean_changes(defs, attributes or {})
+        except field_rules.ContactFieldError as exc:
+            raise Invalid(str(exc)) from exc
+        values = {k: v for k, v in cleaned.items() if v is not None}
+        found = (await repo.by_emails(s, [address])).get(address)
+        if found is not None:
+            raise _exists(found["id"])
+        contact_id = await repo.create_contact(
+            s,
+            caller.workspace_id,
+            email=address,
+            name=clean_name or rules.default_name(address),
+            phone=clean_phone,
+            company_id=company_id,
+            vip=vip,
+            attributes=values,
+        )
+        if contact_id is None:  # an email or ticket for it made the contact just now
+            raced = (await repo.by_emails(s, [address])).get(address)
+            raise _exists(raced["id"] if raced is not None else None)
+        if text is not None:
+            await repo.insert_note(s, caller.workspace_id, contact_id, caller.member_id, text)
+        # Ids and which fields were set; never a value (customer data, md S11).
+        await audit.record(
+            s,
+            caller,
+            Area.contacts,
+            "created",
+            contact_target(contact_id),
+            target_id=contact_id,
+            detail={
+                "vip": vip,
+                "phone": clean_phone is not None,
+                "company_id": str(company_id) if company_id is not None else None,
+                "fields": sorted(values),
+                "note": text is not None,
+            },
+        )
         latest = await repo.notes(s, contact_id, after=None, limit=LATEST_NOTES)
         return ContactDetail(await _get(s, contact_id), defs, latest)
 

@@ -20,9 +20,9 @@ _IMPORTED = (
 # What stops a ticket from moving, so no live ticket ever loses data by it (ON DELETE SET
 # NULL or CASCADE on the ticket row): another ticket still in `hd_ticket` names it as its
 # parent or as what it was merged into; it is linked to a live ticket that isn't resolved;
-# or an email of it is still waiting to be sent. Such a ticket waits: once the tickets
-# that name it are archived too (children and merged tickets move first, being named by
-# nobody), it moves on a later run.
+# an email of it is still waiting to be sent; or a scheduled reply is still pending. Such
+# a ticket waits: once the tickets that name it are archived too (children and merged
+# tickets move first, being named by nobody), it moves on a later run.
 _MOVABLE = """
     NOT EXISTS (SELECT 1 FROM hd_ticket r WHERE r.parent_id = t.id AND r.id <> t.id)
     AND NOT EXISTS (SELECT 1 FROM hd_ticket r WHERE r.merged_into_id = t.id AND r.id <> t.id)
@@ -32,6 +32,9 @@ _MOVABLE = """
         WHERE (l.ticket_a = t.id OR l.ticket_b = t.id) AND o.status <> 'resolved')
     AND NOT EXISTS (
         SELECT 1 FROM hd_email_out e WHERE e.ticket_id = t.id AND e.status = 'pending')
+    AND NOT EXISTS (
+        SELECT 1 FROM hd_scheduled_reply s
+        WHERE s.ticket_id = t.id AND s.status = 'scheduled')
 """
 
 
@@ -108,7 +111,11 @@ copied AS (
          WHERE r.ticket_id = t.id),
         {_RELATED},
         ARRAY(SELECT m.email->>'message_id' FROM hd_message m
-              WHERE m.ticket_id = t.id AND m.email->>'message_id' IS NOT NULL)
+              WHERE m.ticket_id = t.id AND m.email->>'message_id' IS NOT NULL
+              UNION ALL  -- the ids an email provider gave our replies (Amazon SES)
+              SELECT d.id FROM hd_message m,
+                   jsonb_array_elements_text(m.email->'delivered_ids') AS d(id)
+              WHERE m.ticket_id = t.id AND m.email ? 'delivered_ids')
     FROM hd_ticket t JOIN picked p ON p.id = t.id
     LEFT JOIN hd_team tm ON tm.id = t.team_id
     LEFT JOIN member mb ON mb.id = t.assignee_id

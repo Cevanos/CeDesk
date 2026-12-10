@@ -230,6 +230,16 @@ class PortalTicketRow(BaseModel):
         description='Resolved and checked: the receipt\'s result (e.g. "Refund issued"). '
         "Null until an agent or Shopify / Stripe verified it.",
     )
+    shared: bool = Field(
+        default=False,
+        description="true: someone else opened this ticket and shared it with the customer.",
+    )
+    can_reply: bool = Field(
+        default=True, description="false: shared as view only; hide the reply box."
+    )
+    shared_by: str | None = Field(
+        default=None, description="Shared tickets: the first name of the person who opened it."
+    )
 
 
 class PortalTicketsOut(BaseModel):
@@ -258,6 +268,7 @@ class PortalMessageOut(BaseModel):
     body: str
     created_at: datetime
     attachments: list[PortalFileOut]
+    sent_by_ai: bool = Field(default=False, description="Show the AI label (it is in `author`).")
 
 
 class PortalTicketOut(PortalTicketRow):
@@ -301,7 +312,7 @@ class PortalDownloadOut(BaseModel):
 
 # Columns read to work out where a ticket stands; never sent to the customer as they are.
 _INTERNAL = ("assignee_name", "team_name", "receipt_pending", "receipt_result",
-             "receipt_verified", "show_owner")  # fmt: skip
+             "receipt_verified", "show_owner", "requester_name")  # fmt: skip
 
 
 def _row(r: dict[str, object]) -> dict[str, object]:

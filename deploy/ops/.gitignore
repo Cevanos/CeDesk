@@ -1,0 +1,3 @@
+# deploy/backup.sh writes last-backup.json here; the api container reads it.
+*
+!.gitignore

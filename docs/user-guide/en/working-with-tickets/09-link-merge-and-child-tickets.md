@@ -5,7 +5,7 @@ topic: working-with-tickets
 order: 9
 summary: Connect similar tickets, combine duplicates, and hand part of the work to another team.
 status: draft
-updated: 2026-11-24
+updated: 2026-11-25
 who: Agents, Supervisors and Admins
 plan: All workspaces
 routes:
@@ -13,9 +13,11 @@ routes:
   - POST /api/v1/tickets/{ticket_id}/links
   - DELETE /api/v1/tickets/{ticket_id}/links/{other_id}
   - POST /api/v1/tickets/{ticket_id}/merge
+  - POST /api/v1/tickets/{ticket_id}/unmerge
   - POST /api/v1/tickets/{ticket_id}/children
 related:
   - working-with-tickets/change-ticket-details-and-bulk-edit
+  - working-with-tickets/one-customer-one-issue
 ---
 
 Open a ticket and select **More** in the side panel. The **Related** card shows its parent, children, links and merges, and has the buttons **Link**, **Merge into…** and **Child ticket**.
@@ -35,6 +37,12 @@ Merge when two tickets are the same conversation.
 3. Confirm.
 
 CeDesk copies the customer, agent, AI and note messages into the other ticket in time order, with their files. Open tasks and waiting approvals move there too. The duplicate is resolved and points to the other. No customer survey is sent.
+
+## Undo a merge
+
+Merged the wrong ticket? Open the merged ticket and select **Undo merge**, within 30 days. The copies of its messages leave the other ticket, its files, open tasks and waiting approvals come back, and it gets its status back. Both tickets get a line in their history.
+
+A merge can't be undone when it is older than 30 days, was made before undo existed, a customer on either ticket was erased, or the ticket it went into was merged again (undo that merge first).
 
 ## Make a child ticket
 
@@ -59,3 +67,6 @@ The Related card lists the link, the merge or the child, and the history has a l
 | "This ticket was already merged into another one." | It was merged before. | Work on the ticket it was merged into. |
 | "Resolve the live chat first, then merge it." | A live Cevanos chat is still open. | Resolve it, then merge. |
 | "Resolve the child tickets first" | The ticket has open children. | Resolve them first. |
+| "A merge can be undone for 30 days. This one is older." | The merge is too old. | Link the tickets instead, or copy what you need. |
+| "This merge was made before undo existed and can't be undone." | It was merged before undo was added. | As above. |
+| "The ticket it went into was merged too. Undo that merge first." | The other ticket was merged again. | Undo that merge, then this one. |

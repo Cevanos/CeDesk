@@ -34,7 +34,9 @@ async def contact(
 ) -> RowMapping | None:
     result = await session.execute(
         text(
-            "SELECT id, email, name, vip, phone, organization, customer_since, created_at, "
+            "SELECT id, email, name, vip, phone, company_id, "  # noqa: S608
+            "(SELECT name FROM hd_company WHERE id = company_id) AS company_name, "
+            "customer_since, created_at, "
             "erased_at, attributes "
             "FROM hd_contact WHERE id = :id" + (" FOR UPDATE" if lock else "")
         ),
@@ -281,6 +283,9 @@ async def erase_messages(session: AsyncSession, message_ids: list[UUID]) -> dict
             "WHERE id = ANY(:ids)",
             p,
         ),
+        "merged_translations": await _changed(
+            session, "DELETE FROM hd_message_translation WHERE message_id = ANY(:ids)", p
+        ),
         "merged_files": await _changed(
             session,
             "UPDATE hd_attachment SET name = 'erased', scan_status = 'erased', "
@@ -302,6 +307,13 @@ async def erase_tickets(session: AsyncSession, ids: list[UUID]) -> dict[str, int
             "WHERE id = ANY(:ids)",
             p,
         ),
+        "ai_proposals": await _changed(
+            session,
+            "UPDATE hd_ai_proposal SET body = CASE WHEN body ? 'text' "
+            "THEN jsonb_build_object('text', CAST(:erased AS text)) ELSE '{}' END, "
+            "reason = NULL WHERE ticket_id = ANY(:ids)",
+            p,
+        ),
         "resolution_receipts": await _changed(
             session,
             "UPDATE hd_resolution SET request = NULL, action_taken = :erased, result = NULL, "
@@ -314,6 +326,23 @@ async def erase_tickets(session: AsyncSession, ids: list[UUID]) -> dict[str, int
             "author_name = CASE WHEN kind = 'customer' THEN :name ELSE author_name END "
             "WHERE ticket_id = ANY(:ids)",
             {**p, "name": ERASED_NAME},
+        ),
+        "scheduled_replies": await _changed(
+            session, "DELETE FROM hd_scheduled_reply WHERE ticket_id = ANY(:ids)", p
+        ),
+        "translations": await _changed(
+            session,
+            "DELETE FROM hd_message_translation tr USING hd_message m "
+            "WHERE tr.message_id = m.id AND m.ticket_id = ANY(:ids)",
+            p,
+        ),
+        "learning_examples": await _changed(
+            session, "DELETE FROM hd_ai_edit_example WHERE ticket_id = ANY(:ids)", p
+        ),
+        "duplicate_checks": await _changed(
+            session,
+            "DELETE FROM hd_ai_duplicate_check WHERE ticket_a = ANY(:ids) OR ticket_b = ANY(:ids)",
+            p,
         ),
         "files": await _changed(
             session,
@@ -370,6 +399,11 @@ async def erase_tickets(session: AsyncSession, ids: list[UUID]) -> dict[str, int
         # it a later sync takes only status, priority, owner and tags, never the words.
         "import_snapshots": await _changed(
             session, "DELETE FROM hd_import_seen WHERE ticket_id = ANY(:ids)", p
+        ),
+        # Rule checks (whitespace task 3) can quote a contact field's value ("the
+        # customer's plan is gold"); they only explain past runs, so they go.
+        "rule_checks": await _changed(
+            session, "DELETE FROM hd_rule_check WHERE ticket_id = ANY(:ids)", p
         ),
     }
     return counts
@@ -467,6 +501,24 @@ async def erase_contact(session: AsyncSession, contact_id: UUID, email: str) -> 
             "WHERE contact_id = :c AND revoked_at IS NULL",
             p,
         ),
+        # Their grants as a colleague, and the grants on their own tickets (item 21): the
+        # contact is anonymised, not deleted, so nothing removes them by itself.
+        # A colleague's replies on someone else's ticket carry their contact id, so the name
+        # goes from exactly those messages. (This runs once per address of theirs, so it only
+        # counts messages not yet renamed.)
+        "shared_replies": await _changed(
+            session,
+            "UPDATE hd_message SET author_name = :erased "
+            "WHERE kind = 'customer' AND author_contact_id = :c AND author_name <> :erased",
+            {**p, "erased": ERASED},
+        ),
+        "ticket_shares": await _changed(
+            session,
+            "UPDATE hd_ticket_share SET revoked_at = now(), revoked_by = 'erased' "
+            "WHERE revoked_at IS NULL AND (contact_id = :c OR ticket_id IN "
+            "(SELECT id FROM hd_ticket WHERE contact_id = :c))",
+            p,
+        ),
         "portal_codes": await _changed(
             session, "DELETE FROM hd_portal_code WHERE email = :email", {"email": email}
         ),
@@ -531,7 +583,7 @@ async def erase_contact(session: AsyncSession, contact_id: UUID, email: str) -> 
     await session.execute(
         text(
             "UPDATE hd_contact SET email = :email, name = :name, vip = false, "
-            "phone = NULL, organization = NULL, "
+            "phone = NULL, company_id = NULL, "
             "erased_at = now(), updated_at = now() WHERE id = :c"
         ),
         {**p, "email": erased_email(contact_id), "name": ERASED_NAME},

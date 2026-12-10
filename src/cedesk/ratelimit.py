@@ -36,6 +36,19 @@ class SlidingWindowLimiter:
         hits.append(now)
         return None
 
+    def waiting(self, key: str) -> int | None:
+        """Like `hit`, without counting: None if one more is allowed, else the seconds to
+        wait. For budgets spent only by failures (a refused webhook)."""
+        now = self._clock()
+        hits = self._hits.get(key)
+        if not hits:
+            return None
+        while hits and hits[0] <= now - self.window:
+            hits.popleft()
+        if len(hits) >= self.limit:
+            return max(1, int(hits[0] + self.window - now) + 1)
+        return None
+
     def _sweep(self, now: float) -> None:
         """Drops keys with no attempt inside the window, so memory stays bounded."""
         for key in [k for k, v in self._hits.items() if not v or v[-1] <= now - self.window]:

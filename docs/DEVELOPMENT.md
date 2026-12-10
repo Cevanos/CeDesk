@@ -69,7 +69,8 @@ Every error, whatever its status, has one shape:
 | 422 | `Invalid` | Bad input. `details` lists each field for request-shape errors; never the submitted values |
 | 500 | `Internal` | Unexpected; details are logged, not returned |
 
-`details` appears only on request validation errors.
+`details` appears on request validation errors, and on a few errors that name an existing
+record (e.g. `POST /contacts` answers 409 with `[{"field": "email", "message": "...", "contact_id": "..."}]`).
 
 ## Lists and concurrent edits
 

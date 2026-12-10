@@ -34,9 +34,11 @@ class KeyAccess(StrEnum):
     read = "read"
     read_write = "read_write"
     admin = "admin"
+    # Any AI agent (differentiator plan #8): the agent routes only (domain/agent.py).
+    ai_agent = "ai_agent"
 
 
-_ORDER = {KeyAccess.read: 0, KeyAccess.read_write: 1, KeyAccess.admin: 2}
+_ORDER = {KeyAccess.read: 0, KeyAccess.read_write: 1, KeyAccess.admin: 2, KeyAccess.ai_agent: -1}
 
 
 def new_key(workspace_id: UUID) -> str:
@@ -76,7 +78,13 @@ def hint(last: str) -> str:
 # What each level may do at most; the creator's own rights limit it further.
 _READ = frozenset({Action.read_ticket, Action.list_members, Action.reports})
 _NEVER = frozenset(
-    {Action.manage_access, Action.approve, Action.export_contacts, Action.manage_campaigns}
+    {
+        Action.manage_access,
+        Action.approve,
+        Action.export_contacts,
+        Action.manage_campaigns,
+        Action.manage_ai,  # AI settings change what the AI may do: people only
+    }
 )
 _CAP: dict[KeyAccess, frozenset[Action]] = {
     KeyAccess.read: _READ,
@@ -85,6 +93,17 @@ _CAP: dict[KeyAccess, frozenset[Action]] = {
     - _NEVER
     - {Action.settings, Action.manage_contacts, Action.merge_contacts},
     KeyAccess.admin: frozenset(Action) - _NEVER,
+    # Reached only through the agent routes, whose service allows reading, notes (a
+    # handover) and unassigning (back to the team's queue). Never a reply or a change.
+    KeyAccess.ai_agent: frozenset(
+        {
+            Action.read_ticket,
+            Action.private_note,
+            Action.list_members,
+            Action.assign_self,
+            Action.assign_others,
+        }
+    ),
 }
 
 
@@ -144,9 +163,16 @@ def _group(path: str) -> str | None:
     return parts[0]
 
 
+AGENT_ONLY = "An AI agent key can only use the agent routes."
+
+
 def refusal(level: KeyAccess, method: str, path: str) -> str | None:
     """Why a key at `level` can't make this request, or None when it can."""
     group = _group(path)
+    if level is KeyAccess.ai_agent:
+        if group == "agent" or (group == "me" and method.upper() in _READS):
+            return None
+        return AGENT_ONLY
     route = ROUTES.get(group) if group is not None else None
     if route is None:
         return "An API key can't use this part of the API. Sign in as a person for it."

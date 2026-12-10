@@ -33,11 +33,12 @@ from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.rules import Event as RuleEvent
 from cedesk.helpdesk.domain.rules import is_thanks_only
 from cedesk.helpdesk.domain.tickets import Status, label
+from cedesk.helpdesk.repo import leave as leave_repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
 from cedesk.helpdesk.repo import tickets as repo
+from cedesk.helpdesk.service import ai_draft_queue, followers, routing, sla, triage
 from cedesk.helpdesk.service import automation as runs
-from cedesk.helpdesk.service import followers, routing, sla, triage
 from cedesk.helpdesk.service import rules as automation
 from cedesk.helpdesk.service.attachments import IncomingFiles, save_incoming
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -97,10 +98,12 @@ async def customer_reply(
     email: Mapping[str, Any] | None = None,
     channel_message_id: str | None = None,
     author_name: str | None = None,
+    author_contact_id: UUID | None = None,
     files: IncomingFiles | None = None,
 ) -> CustomerReply:
     """Adds the customer's message and does what md 6.4 says, in one transaction.
     `author_name`: who wrote it when that is not the ticket's contact (someone in CC).
+    `author_contact_id`: the person's contact when they have one (a portal colleague).
     `files`: the ones that came with it (an email's attachments)."""
     body = body.strip()
     if not body:
@@ -140,9 +143,12 @@ async def customer_reply(
             author_name=(author_name or str(detail["contact_name"]))[:120],
             email=email,
             channel_message_id=channel_message_id,
+            author_contact_id=author_contact_id,
         )
         if removed:
             await _line(s, workspace_id, ticket_id, triage.removed_line(removed))
+        # A reply draft for it, a minute from now (AI-native Feature 2; one row, no AI call).
+        await ai_draft_queue.after_customer_message(s, workspace_id, ticket_id)
         # Workflow runs waiting for this customer's reply go on now (plan 5.3). Not for a
         # thank-you on a resolved ticket: it stays resolved, and a resolved ticket's waiting
         # runs are cancelled, never moved on by `replied`.
@@ -219,6 +225,12 @@ async def customer_reply(
             if run is None or not run.team_changed:
                 tell = (after or before)["assignee_id"]
 
+        # The owner is on leave: the ticket goes to someone who is here (item 23).
+        after, rerouted = await _away_owner(
+            s, workspace_id, ticket_id, before, after, reply_note, before["subject"]
+        )
+        if rerouted:
+            tell = None  # the new owner heard of it in the "assigned" bell
         if after is not None:
             await sla.refresh(s, ticket_ids=[ticket_id])  # reopened, or a rule changed it
             for event, extra in events.after_change(before, after, None):
@@ -236,6 +248,88 @@ async def customer_reply(
         await followers.tell(s, workspace_id, ticket_id, f"{reply_note}: {subject}",
                              exclude=[tell])  # fmt: skip
     return CustomerReply(message_id, outcome)
+
+
+async def _away_owner(
+    s: AsyncSession,
+    workspace_id: UUID,
+    ticket_id: UUID,
+    before: Any,
+    after: dict[str, Any] | None,
+    reply_note: str,
+    subject: str,
+) -> tuple[dict[str, Any] | None, bool]:
+    """A customer wrote on a ticket whose owner is on leave (whitespace item 23): route it
+    again, in its team, as when a rule moves it, and tell whoever gets it. With no team, or
+    nobody free, it is left unassigned and whoever planned the leave is told. Returns the
+    ticket's changes so far and whether the away owner should NOT get the reply's bell."""
+    current = after if after is not None else before
+    owner = current["assignee_id"]
+    if owner is None or current["status"] == Status.resolved.value:
+        return after, False
+    leave = await leave_repo.running_for_member(s, owner)
+    if leave is None:
+        return after, False
+    away = str(leave["member_name"])
+    new_owner: UUID | None = None
+    if current["team_id"] is not None:
+        pick = await routing.route(
+            s,
+            ticket_id=ticket_id,
+            team_id=current["team_id"],
+            channel=str(before["channel"]),
+            type_id=current["type_id"],
+        )
+        new_owner = pick.agent.member_id if pick.agent else None
+        line = f"{pick.line} ({away} is on leave)"
+    else:
+        line = f"Left unassigned: {away} is on leave and the ticket has no team"
+    if after is None:
+        after = {
+            k: before[k]
+            for k in ("subject", "priority", "type_id", "team_id", "assignee_id", "tags")
+        } | {
+            "status": before["status"],
+            "reopen_count": before["reopen_count"],
+            "fields": dict(before["fields"]),
+        }
+    after["assignee_id"] = new_owner
+    await repo.set_assignee(s, ticket_id, new_owner)
+    await _line(s, workspace_id, ticket_id, line)
+    # Recorded like the leave's own hand-overs: in its counts and in the SLA explanation.
+    await leave_repo.record_move(
+        s,
+        workspace_id,
+        leave_id=leave["id"],
+        ticket_id=ticket_id,
+        from_member_id=owner,
+        to_member_id=new_owner,
+    )
+    if new_owner is None:
+        # Nobody is free: whoever planned the leave hears of it, not the person who is away.
+        planner = leave["created_by"]
+        if planner is not None and planner != owner:
+            await message_repo.notify(
+                s,
+                workspace_id=workspace_id,
+                member_ids=[planner],
+                ticket_id=ticket_id,
+                kind="assigned",
+                body=(
+                    f"{reply_note}, and nobody was free to take it while {away} is on "
+                    f"leave: {subject}"
+                )[:500],
+            )
+        return after, True
+    await message_repo.notify(
+        s,
+        workspace_id=workspace_id,
+        member_ids=[new_owner],
+        ticket_id=ticket_id,
+        kind="assigned",
+        body=f"{reply_note}, and it was assigned to you while {away} is on leave: {subject}"[:500],
+    )
+    return after, True
 
 
 async def _wake(s: AsyncSession, workspace_id: UUID, before: Any) -> Any:
