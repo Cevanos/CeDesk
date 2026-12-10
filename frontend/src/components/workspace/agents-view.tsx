@@ -24,6 +24,7 @@ import { ROLE_LABEL } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 import { Avatar, CHANNELS, LoadBar, totalCapacity } from "./agent-shared";
+import { leaveText, onLeave } from "./leave-section";
 
 // The drawer (routing editor, forms) is only needed once a row is opened.
 const AgentDrawer = dynamic(() => import("./agent-drawer").then((m) => m.AgentDrawer));
@@ -284,6 +285,12 @@ function AgentCard({
           aria-hidden
         />
       </div>
+
+      {a.leave && (
+        <Badge tone={onLeave(a.leave) ? "warning" : "info"} className="relative mt-3">
+          {leaveText(a.leave)}
+        </Badge>
+      )}
 
       <div className="relative mt-4">
         <div className="mb-1.5 flex items-baseline justify-between text-xs">

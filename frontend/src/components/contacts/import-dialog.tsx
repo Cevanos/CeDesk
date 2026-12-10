@@ -19,7 +19,7 @@ const PROPS = [
   { key: "email", label: "Email", required: true },
   { key: "name", label: "Name" },
   { key: "phone", label: "Phone" },
-  { key: "organization", label: "Organization" },
+  { key: "company", label: "Company" },
   { key: "vip", label: "VIP" },
 ] as const;
 

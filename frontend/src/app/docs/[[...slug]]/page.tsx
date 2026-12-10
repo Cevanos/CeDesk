@@ -332,7 +332,7 @@ function Home({ sections }: { sections: DocSection[] }) {
           </span>
           <h1 className="mt-6 text-4xl font-semibold tracking-tight text-balance text-foreground sm:text-6xl sm:leading-[1.05]">
             How can we{" "}
-            <span className="bg-gradient-to-r from-primary-ink via-primary to-[#2f7bff] bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-primary-ink via-primary to-[#7863f9] bg-clip-text text-transparent">
               help you
             </span>
             ?

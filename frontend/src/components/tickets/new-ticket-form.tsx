@@ -12,11 +12,12 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId } from "react";
+import { useId, useState } from "react";
 import { toast } from "sonner";
 
 import { PRIORITIES, PRIORITY_LABEL, PriorityBadge } from "@/components/tickets/badges";
 import { FromChatCard } from "@/components/tickets/from-chat-card";
+import { CustomerStep } from "@/components/tickets/new-ticket-customer";
 import { PageHeader } from "@/components/ui/page-header";
 import {
   Badge,
@@ -33,6 +34,7 @@ import { useCreateTicket } from "@/hooks/use-tickets";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { useAgents, useTeams, useTicketTypes } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
+import type { Company } from "@/lib/api/companies-types";
 import type { Priority } from "@/lib/api/types";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 import { cn } from "@/lib/utils";
@@ -87,6 +89,7 @@ export function NewTicketForm() {
   const types = useTicketTypes();
   const teams = useTeams();
   const agents = useAgents();
+  const [company, setCompany] = useState<Company | null>(null);
 
   const form = useFormik<Values>({
     initialValues: INITIAL,
@@ -132,7 +135,11 @@ export function NewTicketForm() {
     create.mutate(
       {
         subject: v.subject.trim(),
-        contact: { name: v.name.trim(), email: v.email.trim() },
+        contact: {
+          name: v.name.trim(),
+          email: v.email.trim(),
+          ...(company ? { company_id: company.id } : {}),
+        },
         description: v.description || undefined,
         priority: v.priority as Priority,
         channel: v.channel,
@@ -229,25 +236,7 @@ export function NewTicketForm() {
           </Panel>
 
           <Panel icon={<UserRound className="size-4" />} title="The customer" step={2}>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Name" htmlFor="name" error={fieldError(form, "name")}>
-                <Input
-                  id="name"
-                  autoComplete="off"
-                  placeholder="Asha Verma"
-                  {...bind(form, "name")}
-                />
-              </Field>
-              <Field label="Email" htmlFor="email" error={fieldError(form, "email")}>
-                <Input
-                  id="email"
-                  type="email"
-                  autoComplete="off"
-                  placeholder="asha@example.com"
-                  {...bind(form, "email")}
-                />
-              </Field>
-            </div>
+            <CustomerStep form={form} company={company} onCompanyChange={setCompany} />
           </Panel>
 
           {type && type.fields.length > 0 && (

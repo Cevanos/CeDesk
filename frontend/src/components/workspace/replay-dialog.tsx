@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { Dialog } from "@/components/ui/overlay";
 import { Button, Field, Input } from "@/components/ui/primitives";
+import { IncludeResolvedToggle } from "@/components/workspace/include-resolved-toggle";
 import { useStartReplay, type ReplayTarget } from "@/hooks/workspace/replays";
 import { ApiError } from "@/lib/api/client";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
@@ -28,6 +29,7 @@ export function ReplayDialog({
   const start = useStartReplay();
   const [error, setError] = useState<string>();
   const [busyId, setBusyId] = useState<string>();
+  const [includeResolved, setIncludeResolved] = useState(false);
   const form = useFormik({
     initialValues: { limit: "500" },
     validationSchema: yup.object({
@@ -42,7 +44,7 @@ export function ReplayDialog({
     onSubmit: (v) => {
       setError(undefined);
       start.mutate(
-        { target, limit: Number(v.limit) },
+        { target, limit: Number(v.limit), includeResolved },
         {
           onSuccess: (r) => router.push(`/settings/replays/${encodeURIComponent(r.id)}`),
           onError: (e) => {
@@ -80,6 +82,7 @@ export function ReplayDialog({
             aria-invalid={!!shownError}
           />
         </Field>
+        <IncludeResolvedToggle value={includeResolved} onChange={setIncludeResolved} />
         {shownError && (
           <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
             {shownError}

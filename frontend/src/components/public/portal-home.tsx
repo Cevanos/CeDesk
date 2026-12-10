@@ -110,6 +110,11 @@ export function PortalHome() {
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">{t.subject}</span>
+                  {t.shared && (
+                    <span className="mt-1 inline-block rounded-md bg-surface-3 px-2 py-0.5 text-xs font-medium text-foreground-2">
+                      Shared with you{t.shared_by ? ` by ${t.shared_by}` : ""}
+                    </span>
+                  )}
                   <span className="mt-0.5 block text-xs text-muted-foreground">
                     {t.label} · updated {timeAgo(t.updated_at)}
                     {t.owner_first_name ? ` · Handled by ${t.owner_first_name}` : ""}

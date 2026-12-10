@@ -4,6 +4,7 @@ import { Inbox, Plus, Ticket } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 
+import { BriefingCard } from "@/components/ai/briefing-card";
 import { BulkBar } from "@/components/tickets/inbox/bulk-bar";
 import { SavedViews } from "@/components/tickets/inbox/saved-views";
 import { FilterBar, SORTS, activeChips } from "@/components/tickets/list/filter-bar";
@@ -13,6 +14,7 @@ import { InfiniteScroll } from "@/components/ui/infinite-scroll";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button, Card, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useCompany } from "@/hooks/use-companies";
 import { useTicketFilters } from "@/hooks/use-ticket-filters";
 import { useTickets } from "@/hooks/use-tickets";
 import { useTeams } from "@/hooks/use-workspace";
@@ -48,7 +50,8 @@ export function TicketListView() {
   const counts = q.data?.pages[0]?.counts ?? {};
 
   const teamName = teams.data?.find((t) => t.id === filters.team)?.name;
-  const chips = activeChips(filters, teamName);
+  const companyName = useCompany(filters.company_id || undefined).data?.name;
+  const chips = activeChips(filters, teamName, companyName);
   // The selection belongs to one list view: it is dropped when the filters change.
   const listKey = JSON.stringify(filters);
   const [picked, setPicked] = useState<{ key: string; ids: ReadonlySet<string> }>({
@@ -73,6 +76,7 @@ export function TicketListView() {
   const allPicked = rows.length > 0 && selected.size === rows.length;
 
   const sortLabel = SORTS.find(([v]) => v === filters.sort)?.[1].toLowerCase();
+  const waiting = filters.waiting === "true";
 
   return (
     <div className="mx-auto w-full max-w-6xl px-3 py-5 sm:px-6 sm:py-8">
@@ -91,15 +95,30 @@ export function TicketListView() {
         }
       />
 
+      <BriefingCard />
+
       <StatusTabs
-        active={filters.snoozed === "true" ? "snoozed" : filters.status}
+        active={waiting ? "waiting" : filters.snoozed === "true" ? "snoozed" : filters.status}
         counts={counts}
         loading={q.isPending}
         onChange={(s) =>
-          s === "snoozed"
-            ? // Snoozed tickets are Pending until they wake up.
-              set({ status: "pending", snoozed: "true" })
-            : set({ status: s === "open" ? null : s, snoozed: null })
+          s === "waiting"
+            ? // Any status; longest waiting on top unless another sort was picked.
+              set({
+                waiting: "true",
+                status: null,
+                snoozed: null,
+                sort: filters.sort === "priority" ? "waiting" : (filters.sort ?? null),
+              })
+            : // Leaving the Waiting tab drops the sort it brought with it.
+              set({
+                ...(s === "snoozed"
+                  ? // Snoozed tickets are Pending until they wake up.
+                    { status: "pending", snoozed: "true" }
+                  : { status: s === "open" ? null : s, snoozed: null }),
+                waiting: null,
+                ...(waiting && filters.sort === "waiting" ? { sort: null } : {}),
+              })
         }
       />
 
@@ -180,7 +199,9 @@ export function TicketListView() {
           >
             {chips.length
               ? "Nothing matches these filters. Try another tab or clear the filters."
-              : "No tickets in this tab right now."}
+              : waiting
+                ? "No customer is waiting on a reply."
+                : "No tickets in this tab right now."}
             {chips.length > 0 && (
               <span className="mt-3 block">
                 <Button variant="outline" size="sm" onClick={clearAll}>
@@ -192,7 +213,7 @@ export function TicketListView() {
         ) : (
           <VirtualTicketList
             rows={rows}
-            activeStatus={filters.status}
+            activeStatus={waiting ? null : filters.status}
             selectable={canBulk}
             selected={selected}
             onToggle={toggle}

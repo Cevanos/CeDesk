@@ -39,6 +39,8 @@ export function normalizeTriage(raw: unknown): TriageSettings {
   return {
     topics,
     redact_cards: (o.redact_cards ?? o.redact_card_numbers) === true,
+    duplicate_window_days:
+      typeof o.duplicate_window_days === "number" ? o.duplicate_window_days : undefined,
     is_default: typeof o.is_default === "boolean" ? o.is_default : undefined,
     shape,
   };
@@ -46,13 +48,21 @@ export function normalizeTriage(raw: unknown): TriageSettings {
 
 /** The body for a save, in the same shape the API sent. */
 export function triageBody(
-  v: Pick<TriageSettings, "topics" | "redact_cards" | "shape">,
+  v: Pick<TriageSettings, "topics" | "redact_cards" | "shape"> &
+    Partial<Pick<TriageSettings, "duplicate_window_days">>,
 ): Record<string, unknown> {
   const topics =
     v.shape === "list"
       ? Object.entries(v.topics).map(([name, keywords]) => ({ name, keywords }))
       : v.topics;
-  return { topics, redact_cards: v.redact_cards };
+  // Leaving the window out keeps the current value.
+  return {
+    topics,
+    redact_cards: v.redact_cards,
+    ...(v.duplicate_window_days !== undefined
+      ? { duplicate_window_days: v.duplicate_window_days }
+      : {}),
+  };
 }
 
 /** The body that puts the built-in keyword lists back (`topics: null`). */
@@ -77,7 +87,8 @@ export function useSaveTriageSettings() {
   return useMutation({
     mutationFn: (
       body:
-        | Pick<TriageSettings, "topics" | "redact_cards" | "shape">
+        | (Pick<TriageSettings, "topics" | "redact_cards" | "shape"> &
+            Partial<Pick<TriageSettings, "duplicate_window_days">>)
         | { reset: true; redact_cards: boolean },
     ) => api.put<unknown>("triage-settings", "reset" in body ? resetBody(body) : triageBody(body)),
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.triage.all }),
