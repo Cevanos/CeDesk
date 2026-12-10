@@ -99,8 +99,4 @@ export function TicketLink({ t }: { t: TicketRef }) {
   );
 }
 
-export function fmtMinutes(m: number) {
-  const h = Math.floor(m / 60);
-  const r = m % 60;
-  return h ? `${h}h${r ? ` ${r}m` : ""}` : `${r}m`;
-}
+export { fmtMinutes } from "@/lib/format";

@@ -1,6 +1,7 @@
 "use client";
 
 import { Mail, Pencil, Plus, Send, Trash2 } from "lucide-react";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -14,24 +15,83 @@ import {
   Field,
   Input,
   Skeleton,
+  Select,
   Textarea,
 } from "@/components/ui/primitives";
 import { EmailChecks } from "@/components/workspace/email-checks";
+import { EmailProvidersView } from "@/components/workspace/email-providers-view";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
+import { MicrosoftSection, useMicrosoftReturn } from "@/components/workspace/microsoft-connect";
+import { ProviderHealthBanner } from "@/components/workspace/provider-health-banner";
+import { useCurrentUser } from "@/hooks/use-auth";
 import {
   useDeleteEmailAddress,
   useEmailAddresses,
+  useProviderCatalog,
+  useProviders,
   useSaveEmailAddress,
   useSendTestEmail,
+  useSetAddressProvider,
 } from "@/hooks/use-workspace";
+import { ApiError } from "@/lib/api/client";
+import type { ProviderOut } from "@/lib/api/email-provider-types";
 import type { EmailAddress } from "@/lib/api/types";
+import { kindLabel } from "@/lib/email-provider";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 
+/** Settings › Email: Addresses, and Providers when the server has them on. */
 export function EmailView() {
+  const params = useSearchParams();
+  useMicrosoftReturn();
+  const catalog = useProviderCatalog();
+  const hasProviders = catalog.available === true;
+  const [picked, setPicked] = useState<"addresses" | "providers" | null>(null);
+  const tab = hasProviders
+    ? (picked ?? (params.get("tab") === "providers" ? "providers" : "addresses"))
+    : "addresses";
+
+  return (
+    <div className="space-y-4">
+      <ProviderHealthBanner className="overflow-hidden rounded-xl" />
+      {hasProviders && (
+        <div role="tablist" aria-label="Email sections" className="flex gap-1">
+          {(["addresses", "providers"] as const).map((t) => (
+            <Button
+              key={t}
+              role="tab"
+              id={`email-tab-${t}`}
+              aria-selected={tab === t}
+              aria-controls={`email-panel-${t}`}
+              size="sm"
+              variant={tab === t ? "outline" : "ghost"}
+              onClick={() => setPicked(t)}
+            >
+              {t === "addresses" ? "Addresses" : "Providers"}
+            </Button>
+          ))}
+        </div>
+      )}
+      <div
+        role="tabpanel"
+        id={`email-panel-${tab}`}
+        aria-labelledby={hasProviders ? `email-tab-${tab}` : undefined}
+      >
+        {tab === "providers" ? (
+          <EmailProvidersView focusId={params.get("provider")} />
+        ) : (
+          <AddressesTab providersOn={hasProviders} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AddressesTab({ providersOn }: { providersOn: boolean }) {
   const addresses = useEmailAddresses();
   const del = useDeleteEmailAddress();
   const test = useSendTestEmail();
   const { ask, dialog } = useConfirm();
+  const { perms } = useCurrentUser();
   const [editing, setEditing] = useState<EmailAddress | "new" | null>(null);
 
   return (
@@ -103,6 +163,8 @@ export function EmailView() {
                 >
                   <Trash2 className="size-3.5" /> Delete
                 </Button>
+                {perms.manageSettings && <MicrosoftSection address={a} />}
+                {providersOn && <SendThrough address={a} />}
                 <EmailChecks address={a} />
               </li>
             ))}
@@ -216,5 +278,62 @@ function AddressForm({ address, onClose }: { address: EmailAddress | null; onClo
         </Button>
       </div>
     </form>
+  );
+}
+
+/** "Sends through: …" and the Send through select for one support address. */
+function SendThrough({ address: a }: { address: EmailAddress }) {
+  const catalog = useProviderCatalog();
+  const providers = useProviders();
+  const set = useSetAddressProvider();
+  const list = providers.data ?? [];
+  const byId = (id?: string | null) => list.find((p) => p.id === id);
+  const name = (p?: ProviderOut) => (p ? p.name || kindLabel(p.kind, catalog.data) : "");
+
+  const through =
+    a.sends_through === "microsoft"
+      ? "Microsoft 365"
+      : a.sends_through === "provider"
+        ? name(byId(a.effective_provider_id)) || "Email provider"
+        : "CeDesk's mail service";
+  const def = list.find((p) => p.is_default);
+  const id = `send-through-${a.id}`;
+
+  return (
+    <div className="basis-full text-[13px]">
+      <p>
+        <span className="text-muted-foreground">Sends through: </span>
+        <strong>{through}</strong>
+      </p>
+      {a.sends_through !== "microsoft" && (
+        <div className="mt-1.5 max-w-sm">
+          <label htmlFor={id} className="mb-1 block text-[13px] font-medium text-foreground-2">
+            Send through
+          </label>
+          <Select
+            id={id}
+            value={a.provider_id ?? ""}
+            disabled={set.isPending || providers.isPending}
+            options={[
+              {
+                value: "",
+                label: `Workspace default (${def ? name(def) : "CeDesk's mail service"})`,
+              },
+              ...list.map((p) => ({ value: p.id, label: name(p) + (p.enabled ? "" : " (off)") })),
+            ]}
+            onChange={(e) =>
+              set.mutate(
+                { id: a.id, provider_id: e.target.value || null },
+                {
+                  onSuccess: () => toast.success("Saved"),
+                  onError: (err) =>
+                    toast.error(err instanceof ApiError ? err.userMessage : "Couldn't save"),
+                },
+              )
+            }
+          />
+        </div>
+      )}
+    </div>
   );
 }

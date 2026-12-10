@@ -19,7 +19,8 @@ export function VirtualTicketList({
   onToggle,
 }: {
   rows: TicketSummary[];
-  activeStatus: TicketStatus;
+  /** The tab's status; null when the tab spans statuses (every row shows its own). */
+  activeStatus: TicketStatus | null;
   selectable?: boolean;
   selected?: ReadonlySet<string>;
   onToggle?: (id: string) => void;

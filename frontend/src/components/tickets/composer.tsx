@@ -3,6 +3,8 @@
 import {
   AlertTriangle,
   AtSign,
+  ChevronDown,
+  Clock,
   Loader2,
   Lock,
   Maximize2,
@@ -15,6 +17,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { AiDraftCard } from "@/components/ai/draft-card";
 import { ComposerAi } from "@/components/tickets/ai-assist";
 import { formatBytes } from "@/components/tickets/message-files";
 import {
@@ -22,12 +25,23 @@ import {
   describeCollision,
   type LatestMessage,
 } from "@/components/tickets/reply-collision";
+import { MenuItem, Popover } from "@/components/ui/overlay";
 import { Badge, Button, Select } from "@/components/ui/primitives";
 import { useEscape } from "@/hooks/use-escape";
+import { useScheduleReply } from "@/hooks/use-scheduled-replies";
 import { useSendMessage, useUploadAttachment } from "@/hooks/use-tickets";
 import { useUnsavedChanges } from "@/hooks/use-unsaved-changes";
 import { useAgents, useSavedReplies } from "@/hooks/use-workspace";
+import { ApiError } from "@/lib/api/client";
 import type { SavedReply } from "@/lib/api/types";
+import {
+  formatWhen,
+  nextMondayNine,
+  sendAtError,
+  toLocalInput,
+  toOffsetIso,
+  tomorrowNine,
+} from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
 export const MAX_FILES = 10;
@@ -88,6 +102,23 @@ export function SavedReplyList({
   );
 }
 
+const draftKey = (id: string) => `cedesk:draft:${id}`;
+function readDraft(ticketId: string): string {
+  try {
+    return localStorage.getItem(draftKey(ticketId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+function saveDraft(ticketId: string, text: string) {
+  try {
+    if (text) localStorage.setItem(draftKey(ticketId), text);
+    else localStorage.removeItem(draftKey(ticketId));
+  } catch {
+    /* storage unavailable: the draft just isn't kept */
+  }
+}
+
 export function Composer({
   ticketId,
   canReply,
@@ -118,12 +149,17 @@ export function Composer({
   const [picked, setKind] = useState<"reply" | "note" | null>(null);
   // Reply by default; a handover that is not accepted only allows notes.
   const kind = canReplyNow ? (picked ?? "reply") : "note";
-  const [body, setBody] = useState("");
+  // A draft is kept per ticket in this browser until it is sent.
+  const [body, setBody] = useState(() => readDraft(ticketId));
   const [files, setFiles] = useState<Pending[]>([]);
   const [uploading, setUploading] = useState(0);
   // A half-written reply is lost on reload or tab close: ask first.
   useUnsavedChanges(body.trim().length > 0 || files.length > 0);
   const [mentions, setMentions] = useState<{ id: string; name: string }[]>([]);
+  // The AI draft the text in the box came from, and drafts already sent (a second send is 409).
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [sentDrafts, setSentDrafts] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => saveDraft(ticketId, body), [ticketId, body]);
 
   const isChat = (channel ?? "").toLowerCase() === "chat";
   const filesAllowed = !(kind === "reply" && isChat);
@@ -172,6 +208,17 @@ export function Composer({
   const listOpen = matches.length > 0;
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  // `r` and `n` on the ticket screen ask the composer to switch mode and take focus.
+  useEffect(() => {
+    const onCompose = (e: Event) => {
+      const k = (e as CustomEvent<{ kind: "reply" | "note" }>).detail?.kind;
+      if (k === "reply" && !canReplyNow) return;
+      setKind(k === "note" ? "note" : "reply");
+      requestAnimationFrame(() => composerRef.current?.focus());
+    };
+    window.addEventListener("cedesk:compose", onCompose);
+    return () => window.removeEventListener("cedesk:compose", onCompose);
+  }, [canReplyNow]);
   const grow = (el: HTMLTextAreaElement, isFull: boolean) => {
     if (isFull) return;
     el.style.height = "auto";
@@ -206,11 +253,44 @@ export function Composer({
   const live = kind === "reply" && collided(baseline, latest, myId) ? latest : null;
   const clash = [found, live].find((m) => m && m.id !== ackId) ?? null;
 
+  // "Send later": the reply is not a message until the worker sends it at the chosen time.
+  const schedule = useScheduleReply(ticketId);
+  const [later, setLater] = useState<{ at: string; hold: boolean } | null>(null);
+  const laterAt = later ? new Date(later.at) : null;
+  const laterError = laterAt ? sendAtError(laterAt) : null;
+  const doSchedule = () => {
+    if (!later || !laterAt || laterError) return;
+    const text = body.trim();
+    if (!text && files.length === 0) return;
+    schedule.mutate(
+      {
+        body: text,
+        send_at: toOffsetIso(laterAt),
+        hold_if_replied: later.hold,
+        ...(files.length ? { attachment_ids: files.map((f) => f.id) } : {}),
+      },
+      {
+        onSuccess: () => {
+          setBody("");
+          setFiles([]);
+          setBaseline(null);
+          setFound(null);
+          setLater(null);
+          if (composerRef.current) composerRef.current.style.height = "auto";
+          toast.success(`Reply scheduled for ${formatWhen(later.at)}`);
+        },
+      },
+    );
+  };
+  const pickLater = (d: Date) => setLater((l) => ({ at: toLocalInput(d), hold: l?.hold ?? false }));
+
   const doSend = () => {
     const text = body.trim();
+    const aiDraft = kind === "reply" ? draftId : null;
     send.mutate(
       {
         kind,
+        ...(aiDraft ? { ai_draft_id: aiDraft } : {}),
         body: text,
         ...(kind === "note" && mentions.length ? { mention_ids: mentions.map((m) => m.id) } : {}),
         ...(files.length ? { attachment_ids: files.map((f) => f.id) } : {}),
@@ -222,8 +302,20 @@ export function Composer({
           setMentions([]);
           setBaseline(null);
           setFound(null);
+          if (aiDraft) {
+            setSentDrafts((s) => new Set(s).add(aiDraft));
+            setDraftId(null);
+          }
           if (composerRef.current) composerRef.current.style.height = "auto";
           toast.success(kind === "reply" ? "Reply sent" : "Note added");
+        },
+        onError: (e) => {
+          // The same draft can only be sent once.
+          if (aiDraft && e instanceof ApiError && e.status === 409) {
+            setSentDrafts((s) => new Set(s).add(aiDraft));
+            setDraftId(null);
+            toast.error("That AI draft was already sent.");
+          }
         },
       },
     );
@@ -360,6 +452,47 @@ export function Composer({
           </Button>
         </div>
       )}
+      {kind === "reply" && later && (
+        <div
+          data-testid="schedule-row"
+          className="mx-1 mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-primary/20 bg-primary-soft/50 px-3 py-2 text-sm"
+        >
+          <Clock className="size-4 flex-none text-primary-ink" aria-hidden />
+          <input
+            type="datetime-local"
+            aria-label="Send at"
+            value={later.at}
+            onChange={(e) => setLater({ ...later, at: e.target.value })}
+            className="h-8 rounded-lg border border-input bg-surface px-2 text-sm"
+          />
+          <label className="flex items-center gap-1.5 text-xs text-foreground-2">
+            <input
+              type="checkbox"
+              checked={later.hold}
+              onChange={(e) => setLater({ ...later, hold: e.target.checked })}
+            />
+            Don&apos;t send if the customer replies first
+          </label>
+          <div className="ml-auto flex items-center gap-1.5">
+            <Button
+              size="sm"
+              onClick={doSchedule}
+              loading={schedule.isPending}
+              disabled={(!body.trim() && files.length === 0) || uploading > 0 || !!laterError}
+            >
+              Schedule
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setLater(null)}>
+              Cancel
+            </Button>
+          </div>
+          {laterError && (
+            <p role="alert" className="w-full text-xs text-danger">
+              {laterError}
+            </p>
+          )}
+        </div>
+      )}
       {isNote && mentions.length > 0 && (
         <div className="flex flex-wrap gap-1.5 px-1 pb-1.5">
           {mentions.map((m) => (
@@ -374,6 +507,23 @@ export function Composer({
             </Badge>
           ))}
         </div>
+      )}
+      {canReplyNow && kind === "reply" && (
+        <AiDraftCard
+          ticketId={ticketId}
+          sentIds={sentDrafts}
+          onUse={(d, mode) => {
+            setBody(d.body);
+            setDraftId(d.id);
+            if (baseline === null) setBaseline(latest?.id ?? "");
+            requestAnimationFrame(() => {
+              const el = composerRef.current;
+              if (!el) return;
+              grow(el, full);
+              if (mode === "edit") el.focus();
+            });
+          }}
+        />
       )}
       <ComposerAi
         ticketId={ticketId}
@@ -487,6 +637,7 @@ export function Composer({
           ref={composerRef}
           onChange={(e) => {
             setBody(e.target.value);
+            if (!e.target.value) setDraftId(null);
             if (!e.target.value && files.length === 0) {
               setBaseline(null);
               setFound(null);
@@ -548,6 +699,63 @@ export function Composer({
         >
           {!send.isPending && <Send className="size-4" />}
         </Button>
+        {kind === "reply" && (
+          <Popover
+            className="top-auto bottom-[calc(100%+8px)] min-w-52"
+            trigger={({ props }) => (
+              <button
+                type="button"
+                {...props}
+                aria-label="More ways to send"
+                title="Send later"
+                className="mb-0.5 grid size-9 place-items-center rounded-full text-muted-foreground hover:bg-surface-3 hover:text-foreground"
+              >
+                <ChevronDown className="size-4" />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    void submit();
+                  }}
+                  disabled={(!body.trim() && files.length === 0) || uploading > 0 || filesBlocked}
+                >
+                  Send now
+                </MenuItem>
+                <p className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-subtle-foreground">
+                  Send later
+                </p>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(tomorrowNine());
+                  }}
+                >
+                  Tomorrow 9:00 am
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(nextMondayNine());
+                  }}
+                >
+                  Monday 9:00 am
+                </MenuItem>
+                <MenuItem
+                  onClick={() => {
+                    close();
+                    pickLater(tomorrowNine());
+                  }}
+                >
+                  Pick date and time…
+                </MenuItem>
+              </>
+            )}
+          </Popover>
+        )}
       </div>
       <p className="hidden px-2 pt-1 text-[11px] text-subtle-foreground sm:block">
         Ctrl/⌘ + Enter to send

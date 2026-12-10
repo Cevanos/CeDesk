@@ -44,6 +44,7 @@ next-env.d.ts
 
 # e2e
 /.next-e2e/
+/.next-shots/
 /playwright-report/
 /test-results/
 
@@ -63,9 +64,11 @@ Desktop.ini
 .cache/
 .turbo/
 *.local
+.claude/settings.local.json
 *.key
 *.p12
 *.pfx
 
 # Reference docs
 refDoc/
+docs/

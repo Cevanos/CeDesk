@@ -12,6 +12,7 @@ import {
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { ImportMapping, cleanMap, type SourceMap } from "@/components/ai/import-mapping";
 import { PasswordInput } from "@/components/auth/password-input";
 import { useConfirm } from "@/components/ui/confirm";
 import {
@@ -39,6 +40,7 @@ import {
   type FieldDef,
   type SourceDef,
 } from "@/components/workspace/imports-sources";
+import { ZendeskRules } from "@/components/workspace/imports-zendesk-rules";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
 import { CutoverDialog, PreMigrationDialog } from "@/components/workspace/migration-readiness";
 import {
@@ -460,6 +462,8 @@ function PlanStep({
   const start = useStartImport(connectionId);
   const [kinds, setKinds] = useState<ImportKind[]>(KINDS.map((k) => k.id));
   const [teamMap, setTeamMap] = useState<Record<string, string | null> | null>(null);
+  const [tagMap, setTagMap] = useState<SourceMap>({});
+  const [fieldMap, setFieldMap] = useState<SourceMap>({});
   const [sync, setSync] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -474,7 +478,12 @@ function PlanStep({
     );
   const d = discover.data;
   const map = teamMap ?? Object.fromEntries(d.groups.map((g) => [g.id, g.suggested_team_id]));
-  const opts = { kinds, team_map: map };
+  const opts = {
+    kinds,
+    team_map: map,
+    ...(cleanMap(tagMap) ? { tag_map: cleanMap(tagMap) } : {}),
+    ...(cleanMap(fieldMap) ? { field_map: cleanMap(fieldMap) } : {}),
+  };
   const teamOptions = [
     { value: "", label: "No team" },
     ...(teams.data ?? []).map((t) => ({ value: t.id, label: t.name })),
@@ -483,6 +492,7 @@ function PlanStep({
   return (
     <div className="space-y-4">
       <StepHeader title={`Import from ${account ?? label(source)}`} onBack={onBack} />
+      {source === "zendesk" && <ZendeskRules connectionId={connectionId} />}
       <Card className="space-y-4 p-5">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {Object.entries(d.counts).map(([k, n]) => (
@@ -534,6 +544,16 @@ function PlanStep({
             </ul>
           </div>
         )}
+
+        <ImportMapping
+          connectionId={connectionId}
+          discovery={d}
+          tagMap={tagMap}
+          fieldMap={fieldMap}
+          onTagMap={setTagMap}
+          onFieldMap={setFieldMap}
+          onGroups={(g) => setTeamMap({ ...map, ...g })}
+        />
 
         {d.status_map.length > 0 && (
           <p className="text-xs text-muted-foreground">
@@ -692,6 +712,7 @@ function RunStep({
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-base font-semibold">Import from {r.label ?? label(r.source)}</h3>
         <RunBadge run={r} />
+        <VerifiedBadge run={r} />
       </div>
       {busy && (
         <p role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -875,6 +896,16 @@ function RunBadge({ run }: { run: ImportRun }) {
   return <Badge tone="primary">Running</Badge>;
 }
 
+function VerifiedBadge({ run }: { run: ImportRun }) {
+  if (!run.signed_off_at) return null;
+  const who = run.signed_off_by ?? "Unknown";
+  return (
+    <Badge tone="success" title={`Verified by ${who} on ${formatDateTime(run.signed_off_at)}`}>
+      Verified
+    </Badge>
+  );
+}
+
 const pretty = (k: string) => k.replace(/_/g, " ");
 
 /** One panel per imported kind: the headline number (created) and the rest as small chips. */
@@ -1034,6 +1065,7 @@ function History() {
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-[15px] font-semibold">{label(r.source)}</h3>
                     <RunBadge run={r} />
+                    <VerifiedBadge run={r} />
                   </div>
                   {r.label && <p className="truncate text-xs text-muted-foreground">{r.label}</p>}
                 </div>

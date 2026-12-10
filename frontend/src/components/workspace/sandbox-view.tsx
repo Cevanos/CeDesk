@@ -27,7 +27,11 @@ import {
   type Item,
 } from "@/components/workspace/item-builder";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
-import { CompareDialog, TryDialog } from "@/components/workspace/sandbox-dialogs";
+import {
+  CompareDialog,
+  SandboxReplayDialog,
+  TryDialog,
+} from "@/components/workspace/sandbox-dialogs";
 import { msg, msg422 } from "@/components/workspace/sandbox-errors";
 import {
   useCreateSandbox,
@@ -89,6 +93,7 @@ function SandboxEditor({ sandbox }: { sandbox: Sandbox }) {
   const { ask, dialog } = useConfirm();
   const [tab, setTab] = useState<SandboxKind>("rules");
   const [showTry, setShowTry] = useState(false);
+  const [showReplay, setShowReplay] = useState(false);
   const [showCompare, setShowCompare] = useState(false);
 
   return (
@@ -107,6 +112,9 @@ function SandboxEditor({ sandbox }: { sandbox: Sandbox }) {
         </div>
         <Button variant="outline" onClick={() => setShowTry(true)}>
           <FlaskConical className="size-4" /> Try on samples
+        </Button>
+        <Button variant="outline" onClick={() => setShowReplay(true)}>
+          Replay on past tickets
         </Button>
         <Button variant="outline" onClick={() => setShowCompare(true)}>
           Compare with live
@@ -168,6 +176,7 @@ function SandboxEditor({ sandbox }: { sandbox: Sandbox }) {
       </div>
 
       <TryDialog open={showTry} onClose={() => setShowTry(false)} />
+      <SandboxReplayDialog open={showReplay} onClose={() => setShowReplay(false)} />
       <CompareDialog open={showCompare} onClose={() => setShowCompare(false)} />
     </div>
   );

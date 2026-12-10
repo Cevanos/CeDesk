@@ -7,6 +7,7 @@ import {
   Filter,
   Mail,
   Phone,
+  Plus,
   Search,
   Settings2,
   Star,
@@ -21,6 +22,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { ImportDialog } from "@/components/contacts/import-dialog";
+import { NewContactDialog } from "@/components/contacts/new-contact-dialog";
 import { SegmentNameDialog, SegmentsPanel } from "@/components/contacts/segments-panel";
 import { AiBadge, AiPanel } from "@/components/ui/ai";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -256,7 +258,7 @@ function Rows({ rows }: { rows: ContactRow[] }) {
     <DataTable minWidth="860px">
       <THead>
         <tr>
-          {["Contact", "Phone", "Organization", "Tickets", "Last activity", ""].map((h, i) => (
+          {["Contact", "Phone", "Company", "Tickets", "Last activity", ""].map((h, i) => (
             <Th key={h || i}>{h}</Th>
           ))}
         </tr>
@@ -303,10 +305,13 @@ function Rows({ rows }: { rows: ContactRow[] }) {
               )}
             </Td>
             <Td muted>
-              {c.organization ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Building2 className="size-3.5 shrink-0" /> {c.organization}
-                </span>
+              {c.company ? (
+                <Link
+                  href={`/companies/${encodeURIComponent(c.company.id)}`}
+                  className="inline-flex items-center gap-1.5 hover:text-primary-ink hover:underline"
+                >
+                  <Building2 className="size-3.5 shrink-0" /> {c.company.name}
+                </Link>
               ) : (
                 "—"
               )}
@@ -339,6 +344,7 @@ export function ContactsView() {
   const canImport = hasAction(user, "manage_contacts");
   const canExport = hasAction(user, "export_contacts");
   const canSegment = hasAction(user, "manage_segments");
+  const canCreate = hasAction(user, "change_fields");
 
   const fields = useContactFields();
   const [filters, setFilters] = useState<ContactFilters>(EMPTY_FILTERS);
@@ -353,6 +359,7 @@ export function ContactsView() {
   /** The segment whose filters are being changed in the list. */
   const [editing, setEditing] = useState<Segment | null>(null);
   const [importing, setImporting] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const updateSegment = useSaveSegment();
@@ -434,6 +441,11 @@ export function ContactsView() {
                 }}
               >
                 {!exporting && <Download className="size-4" />} Export CSV
+              </Button>
+            )}
+            {canCreate && (
+              <Button onClick={() => setAdding(true)}>
+                <Plus className="size-4" /> New contact
               </Button>
             )}
           </>
@@ -552,7 +564,7 @@ export function ContactsView() {
                   <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-subtle-foreground" />
                   <Input
                     aria-label="Search contacts"
-                    placeholder="Search name, email, phone or organization"
+                    placeholder="Search name, email, phone or company"
                     className="pl-9"
                     maxLength={200}
                     {...bind(searchForm, "text")}
@@ -655,6 +667,7 @@ export function ContactsView() {
       </div>
 
       <ImportDialog open={importing} onClose={() => setImporting(false)} />
+      <NewContactDialog open={adding} onClose={() => setAdding(false)} />
       <SegmentNameDialog
         open={saving}
         filters={filters}

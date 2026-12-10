@@ -5,7 +5,6 @@ import {
   CalendarDays,
   CheckCircle2,
   ChevronRight,
-  Building2,
   Clock,
   GitMerge,
   Inbox,
@@ -22,6 +21,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { ContactCompany } from "@/components/companies/contact-company";
 import { AttributesCard } from "@/components/contacts/attributes-card";
 import { MergeDialog } from "@/components/contacts/merge-dialog";
 import { NotesCard } from "@/components/contacts/notes-card";
@@ -143,7 +143,7 @@ export function CustomerView({ id }: { id: string }) {
   const fromContacts = useSearchParams().get("from") === "contacts";
   const { user, perms } = useCurrentUser();
   const q = useContactTickets(id);
-  // Phone, organization, notes and attributes. Without it (older server) the page is as before.
+  // Phone, company, notes and attributes. Without it (older server) the page is as before.
   const detail = useContact(id).data;
   const [tab, setTab] = useState<"tickets" | "activity">("tickets");
   const [merging, setMerging] = useState(false);
@@ -188,9 +188,9 @@ export function CustomerView({ id }: { id: string }) {
       </Link>
 
       <Card className="relative rounded-2xl border-0 shadow-pop ring-1 ring-border">
-        <div className="relative h-24 overflow-hidden rounded-t-2xl bg-gradient-to-br from-[#5b45e8] via-[#7762fb] to-[#a78bfa] sm:h-28">
+        <div className="relative h-24 overflow-hidden rounded-t-2xl bg-gradient-to-br from-[#5b45e8] via-[#816dfd] to-[#a78bfa] sm:h-28">
           <div className="pointer-events-none absolute -top-10 -right-8 size-48 rounded-full bg-white/15 blur-2xl" />
-          <div className="pointer-events-none absolute -bottom-16 left-1/3 size-40 rounded-full bg-[#2b6cf5]/30 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-16 left-1/3 size-40 rounded-full bg-[#7863f9]/30 blur-3xl" />
           <div
             className="pointer-events-none absolute inset-0 opacity-[0.12]"
             style={{
@@ -255,11 +255,12 @@ export function CustomerView({ id }: { id: string }) {
                     <Phone className="size-3.5" /> {detail.phone}
                   </a>
                 )}
-                {detail.organization && (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Building2 className="size-3.5" /> {detail.organization}
-                  </span>
-                )}
+                <ContactCompany
+                  contactId={id}
+                  company={detail.company}
+                  canEdit={perms.editTicket}
+                  disabled={erased}
+                />
                 {detail.other_emails.length > 0 && (
                   <span>Other emails: {detail.other_emails.join(", ")}</span>
                 )}

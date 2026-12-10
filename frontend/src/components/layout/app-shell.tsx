@@ -3,6 +3,7 @@
 import {
   Archive,
   BarChart3,
+  Building2,
   Contact,
   Inbox,
   Megaphone,
@@ -11,6 +12,7 @@ import {
   Settings,
   Sparkles,
   UsersRound,
+  Siren,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -18,6 +20,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 
+import { AiStateBanner } from "@/components/ai/ai-banner";
+import { AskBox } from "@/components/ai/ask-box";
 import { OfflineBanner } from "@/components/feedback/offline-banner";
 import { CommandPalette } from "@/components/layout/command-palette";
 import { NotificationBell } from "@/components/layout/notification-bell";
@@ -27,18 +31,23 @@ import { WorkMenu } from "@/components/layout/work-menu";
 import { AiMark } from "@/components/ui/ai";
 import { Logo } from "@/components/ui/brand";
 import { Button } from "@/components/ui/primitives";
+import { ProviderHealthBanner } from "@/components/workspace/provider-health-banner";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useEscape } from "@/hooks/use-escape";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
 import { useAgentLiveUpdates } from "@/hooks/use-live-stream";
+import { useSuggestedCount } from "@/hooks/workspace/incidents";
 import { ROLE_LABEL, canManageCampaigns, hasAction } from "@/lib/permissions";
 import { cn, initials } from "@/lib/utils";
 
 const NAV = [
   { href: "/tickets", label: "Tickets", icon: Inbox },
   { href: "/contacts", label: "Contacts", icon: Contact },
+  { href: "/companies", label: "Companies", icon: Building2 },
   { href: "/agents", label: "Agents", icon: UsersRound },
   { href: "/archive", label: "Archive", icon: Archive },
+  { href: "/ai", label: "AI", icon: Sparkles },
+  { href: "/incidents", label: "Incidents", icon: Siren, incidents: true },
   { href: "/campaigns", label: "Campaigns", icon: Megaphone, campaigns: true },
   { href: "/reports/team", label: "Reports", icon: BarChart3, reports: true, match: "/reports" },
   { href: "/settings/members", label: "Settings", icon: Settings, admin: true, match: "/settings" },
@@ -69,11 +78,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     (n) =>
       (!("admin" in n && n.admin) || perms.manageSettings) &&
       (!("reports" in n && n.reports) || hasAction(user, "reports", perms.viewReports)) &&
-      (!("campaigns" in n && n.campaigns) || canManageCampaigns(user)),
+      (!("campaigns" in n && n.campaigns) || canManageCampaigns(user)) &&
+      // Incidents: Supervisors and Admins only.
+      (!("incidents" in n && n.incidents) || perms.assignOthers),
   );
 
+  const suggested = useSuggestedCount(perms.assignOthers);
+
   const nav = (
-    <nav aria-label="Primary" className="flex flex-col gap-0.5">
+    <nav aria-label="Primary" className="flex shrink-0 flex-col gap-0.5">
       <p className="px-3 pb-2 text-[10.5px] font-semibold tracking-[0.12em] text-subtle-foreground uppercase">
         Workspace
       </p>
@@ -106,6 +119,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               strokeWidth={active ? 2.25 : 1.85}
             />
             {n.label}
+            {"incidents" in n && n.incidents && !!suggested.data && (
+              <span
+                aria-label={`${suggested.data} suggested`}
+                className="ml-auto grid min-w-5 place-items-center rounded-full bg-danger px-1.5 text-[10px] font-bold text-primary-foreground"
+              >
+                {suggested.data}
+              </span>
+            )}
           </Link>
         );
       })}
@@ -144,7 +165,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   const footer = (
-    <div className="mt-auto space-y-3 border-t border-border pt-3">
+    <div className="mt-auto shrink-0 space-y-3 border-t border-border pt-3">
       {aiStatus}
       <div className="flex items-center gap-2.5 px-2">
         <span className="grid size-8 shrink-0 place-items-center rounded-full bg-linear-to-br from-[#a99bff] to-[#5b3cf0] text-xs font-bold text-white">
@@ -173,7 +194,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="min-h-svh lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
-      <aside className="sticky top-0 hidden h-svh flex-col gap-6 border-r border-border bg-surface px-3 py-5 lg:flex">
+      <aside className="sticky top-0 hidden h-svh flex-col gap-6 overflow-y-auto overscroll-contain border-r border-border bg-surface px-3 py-5 lg:flex">
         <Link href="/?landing=1" className="px-2" aria-label="CeDesk home">
           <Logo />
         </Link>
@@ -196,7 +217,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             ref={drawerRef}
             tabIndex={-1}
             aria-label="Menu"
-            className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] animate-rise flex-col gap-6 bg-surface px-3 py-4 outline-none"
+            className="absolute inset-y-0 left-0 flex w-72 max-w-[85vw] animate-rise flex-col gap-6 overflow-y-auto overscroll-contain bg-surface px-3 py-4 outline-none"
           >
             <div className="flex items-center justify-between px-2">
               <Link href="/?landing=1" aria-label="CeDesk home">
@@ -220,6 +241,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-col">
         <OfflineBanner />
+        <AiStateBanner />
+        {pathname === "/tickets" && <ProviderHealthBanner />}
         <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-border px-3 glass sm:px-5">
           <button
             onClick={() => setOpen(true)}
@@ -240,6 +263,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {t("button")}
               <kbd className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[10px]">Ctrl K</kbd>
             </button>
+            <AskBox />
             <ResourcesMenu label="Help" newTab triggerClassName="hidden sm:inline-flex" />
             <WorkMenu />
             <NotificationBell />

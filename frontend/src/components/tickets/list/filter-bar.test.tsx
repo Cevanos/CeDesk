@@ -10,6 +10,7 @@ const base: TicketFilters = {
   scope: "everyone",
   priority: "",
   team: "",
+  company_id: "",
   q: "",
   sort: "priority",
 };
@@ -24,6 +25,14 @@ describe("activeChips", () => {
     );
     expect(chips.map((c) => c.label)).toEqual(["Mine", "High priority", "Billing", "“refund”"]);
     expect(chips[0]?.clear).toEqual({ scope: null });
+  });
+});
+
+describe("company filter chip", () => {
+  it("names the company, and clears only company_id", () => {
+    const chips = activeChips({ ...base, company_id: "c1" }, undefined, "Acme");
+    expect(chips.map((c) => c.label)).toEqual(["Acme"]);
+    expect(chips[0]?.clear).toEqual({ company_id: null });
   });
 });
 

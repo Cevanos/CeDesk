@@ -280,6 +280,7 @@ export interface ScheduleInput {
   day_of_month?: number;
   hour: number;
   recipient_ids: string[];
+  include_ai_summary?: boolean;
 }
 
 export function useCreateSchedule() {

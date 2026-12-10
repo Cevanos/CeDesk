@@ -20,12 +20,12 @@
   --border-strong: #cfd8e3;
   --input: #d5dde7;
 
-  --primary: #6c55f6;
-  --primary-hover: #5f48ee;
+  --primary: #7863f9;
+  --primary-hover: #6f57f3;
   --primary-ink: #5b45e8; /* brand as TEXT on light: clears 4.5:1 */
   --primary-soft: #efecff;
   --primary-foreground: #ffffff;
-  --ring: #7762fb;
+  --ring: #816dfd;
 
   --success: #0f7a52;
   --success-soft: #e8f6f0;
@@ -43,10 +43,10 @@
   --nav-foreground: #cfc8ee;
   --nav-active: #2a1f5e;
 
-  /* AI-native accent: violet to cyan, used only where Cevanos AI is acting. */
-  --ai-from: #7c5cff;
-  --ai-via: #5b8cff;
-  --ai-to: #1fc8e3;
+  /* AI-native accent: violet gradient, used only where Cevanos AI is acting. */
+  --ai-from: #816dfd;
+  --ai-via: #7863f9;
+  --ai-to: #6f57f3;
   --ai-soft: #f2efff;
 
   --shadow-sm: 0 1px 2px rgb(11 27 54 / 0.06);
@@ -91,9 +91,9 @@
   --nav-foreground: #b6aedc;
   --nav-active: #231a52;
 
-  --ai-from: #9b86ff;
-  --ai-via: #6fa0ff;
-  --ai-to: #3fd8ee;
+  --ai-from: #a594ff;
+  --ai-via: #8a78ff;
+  --ai-to: #7a63f5;
   --ai-soft: #1e1a45;
 
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);

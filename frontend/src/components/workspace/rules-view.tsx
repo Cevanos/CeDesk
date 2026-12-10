@@ -14,6 +14,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
 
+import { RuleFromText } from "@/components/ai/rule-from-text";
 import { useConfirm } from "@/components/ui/confirm";
 import { MenuItem, Dialog, Popover } from "@/components/ui/overlay";
 import {
@@ -80,7 +81,7 @@ export function RulesView() {
   const toggle = useSaveRule();
   const access = useAutomationAccess();
   const { ask, dialog } = useConfirm();
-  const [editing, setEditing] = useState<Rule | "new" | null>(null);
+  const [editing, setEditing] = useState<Rule | "new" | Partial<Rule> | null>(null);
   const [testing, setTesting] = useState<Rule | null>(null);
   const [replaying, setReplaying] = useState<Rule | null>(null);
 
@@ -110,6 +111,8 @@ export function RulesView() {
           <Plus className="size-4" /> Add rule
         </Button>
       </div>
+
+      <RuleFromText onOpenEditor={(r) => setEditing({ ...r, id: undefined } as Partial<Rule>)} />
 
       {rules.isPending ? (
         <Skeleton className="h-32" />
@@ -253,13 +256,13 @@ export function RulesView() {
       <Dialog
         open={editing !== null}
         onClose={() => setEditing(null)}
-        title={editing === "new" ? "Add rule" : "Edit rule"}
+        title={editing === "new" || !isSaved(editing) ? "Add rule" : "Edit rule"}
         className="max-w-2xl"
       >
         {editing !== null && (
           <RuleForm
-            key={editing === "new" ? "new" : editing.id}
-            rule={editing === "new" ? null : editing}
+            key={isSaved(editing) ? editing.id : "new"}
+            rule={editing === "new" ? null : (editing as Rule)}
             onClose={() => setEditing(null)}
           />
         )}
@@ -283,6 +286,9 @@ export function RulesView() {
     </div>
   );
 }
+
+const isSaved = (e: Rule | "new" | Partial<Rule> | null): e is Rule =>
+  e !== null && e !== "new" && !!e.id;
 
 const limit = (text: string, min: number, max: number): number | undefined | "bad" => {
   if (text.trim() === "") return undefined;

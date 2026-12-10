@@ -100,6 +100,16 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null) {
   onUnauthorized = fn;
 }
 
+// While an explicit sign-out is in progress, stray 401s from in-flight requests
+// must not redirect to /login?next=<page>; sign-out owns the navigation to plain /login.
+let signingOut = false;
+export function markSigningOut() {
+  signingOut = true;
+}
+function notifyUnauthorized() {
+  if (!signingOut) onUnauthorized?.();
+}
+
 async function parseError(res: Response): Promise<ApiError> {
   let code = "Internal";
   let message = "Something went wrong.";
@@ -159,7 +169,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     // 401 anywhere (except the sign-in call itself) ends the session.
     // Customer pages handle their own 401 (they show the code sign-in, not the agent login).
     const agentArea = !/^(auth\/(sign-in|2fa|sso-session)|portal\/|public\/)/.test(path);
-    if (res.status === 401 && agentArea) onUnauthorized?.();
+    if (res.status === 401 && agentArea) notifyUnauthorized();
     if (res.status === 409) {
       err.specificConflict = !Object.keys(headers).some((h) => h.toLowerCase() === "if-match");
     }
@@ -213,7 +223,7 @@ async function download(
   }
   if (!res.ok) {
     const err = await parseError(res);
-    if (res.status === 401 && !path.startsWith("portal/")) onUnauthorized?.();
+    if (res.status === 401 && !path.startsWith("portal/")) notifyUnauthorized();
     // No `If-Match` on a download, so a 409 always carries its own message.
     if (res.status === 409) err.specificConflict = true;
     throw err;

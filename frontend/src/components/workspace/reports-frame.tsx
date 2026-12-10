@@ -17,6 +17,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 
+import { WeeklySummaryCard } from "@/components/ai/weekly-summary-card";
 import { AiBadge } from "@/components/ui/ai";
 import { DatePicker } from "@/components/ui/date-picker";
 import { PageHeader } from "@/components/ui/page-header";
@@ -268,6 +269,9 @@ function FrameBody({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="mt-6" aria-live="polite">
+          {(pathname === "/reports/team" || pathname === "/reports/metrics") && (
+            <WeeklySummaryCard />
+          )}
           {children}
         </div>
       </div>

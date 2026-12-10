@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { slaNoReplyHint } from "@/components/workspace/reports-sections";
 import { normalizeTeamReport } from "@/hooks/workspace/reports";
 
 describe("normalizeTeamReport", () => {
@@ -85,6 +86,7 @@ describe("normalizeTeamReport: the API's own field names", () => {
         avg_first_response_minutes: 14.8,
         avg_resolution_minutes: 120,
         first_reply_sla_met_percent: 0.5,
+        first_reply_sla_no_reply: 4,
         csat: { ratings: 3, average: 4.7, happy_percent: 100, by_score: { "5": 2, "4": 1 } },
       },
       agents: [
@@ -103,6 +105,10 @@ describe("normalizeTeamReport: the API's own field names", () => {
     expect(r.summary.first_reply_minutes).toBe(14.8);
     // Already a percentage: 0.5% must not be read as a 0-1 ratio and become 50%.
     expect(r.summary.sla_met_pct).toBe(0.5);
+    // Resolved in time without a reply: left out of the % and counted on its own.
+    expect(r.summary.sla_no_reply).toBe(4);
+    expect(slaNoReplyHint(r.summary.sla_no_reply)).toBe("4 closed without reply (not counted)");
+    expect(slaNoReplyHint(0)).toBeUndefined();
     expect(r.agents[0]).toMatchObject({
       role: "supervisor",
       status: "available",
