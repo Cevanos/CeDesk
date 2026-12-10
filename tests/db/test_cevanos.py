@@ -46,6 +46,7 @@ class FakeCevanos:
         self.scopes = ["conversations:read", "conversations:write", "chat"]
         self.reads = 0
         self.contacts: dict[str, dict[str, Any]] = {}  # a chat's contact (AI6)
+        self.files: dict[tuple[str, str, str], bytes] = {}  # (chat, message, file)
 
     def connect(self, connection: Connection) -> "FakeApi":
         return FakeApi(self, connection.api_key)
@@ -57,10 +58,22 @@ class FakeCevanos:
             self.say(conversation, role, body)
         return conversation
 
-    def say(self, conversation: str, role: str, body: str) -> None:
-        self.chats[conversation].append(
-            {"id": str(uuid4()), "role": role, "text": body, "created_at": "2026-11-10T10:00:00Z"}
-        )
+    def say(
+        self, conversation: str, role: str, body: str, files: dict[str, bytes] | None = None
+    ) -> None:
+        """`files`: name -> bytes, sent with the message (an empty value: Cevanos lost it)."""
+        mid = str(uuid4())
+        row: dict[str, Any] = {
+            "id": mid, "role": role, "text": body, "created_at": "2026-11-10T10:00:00Z"
+        }  # fmt: skip
+        if files:
+            row["files"] = []
+            for i, (name, data) in enumerate(files.items()):
+                row["files"].append({"id": str(i), "name": name, "mime": "text/plain",
+                                     "size": len(data)})  # fmt: skip
+                if data:
+                    self.files[(conversation, mid, str(i))] = data
+        self.chats[conversation].append(row)
 
 
 class FakeApi:
@@ -85,6 +98,17 @@ class FakeApi:
             raise CevanosError("Cevanos answered 404 conversation_not_found", permanent=True,
                                status=404)  # fmt: skip
         return {"data": list(self.world.chats[conversation_id])}
+
+    async def file(
+        self, conversation_id: str, message_id: str, file_id: str, *, max_bytes: int
+    ) -> tuple[bytes, str | None]:
+        self._check("file")
+        found = self.world.files.get((conversation_id, message_id, file_id))
+        if found is None:
+            raise CevanosError("Cevanos answered 404 file_not_found", permanent=True, status=404)
+        if len(found) > max_bytes:
+            raise CevanosError("The file is larger than the limit.", permanent=True)
+        return found, "text/plain"
 
     async def conversation(self, conversation_id: str) -> Any:
         self._check("conversation")
@@ -132,7 +156,7 @@ async def cv(app_sessionmaker: Sm, world: FakeCevanos) -> AsyncIterator[AsyncCli
     settings = Settings(sign_in_limit=100_000)
     app = create_app(settings)
     app.state.sessionmaker = app_sessionmaker
-    app.state.cevanos = make_cevanos(settings, connect=world.connect)
+    app.state.cevanos = make_cevanos(settings, connect=world.connect, store=app.state.store)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
         c.cevanos = app.state.cevanos  # type: ignore[attr-defined]
         yield c
@@ -777,3 +801,59 @@ async def test_not_connected_changes_nothing(
     assert (await cv.post(f"{T}/{t['id']}/accept", headers=w["admin"])).status_code == 409
     poller = ChatPoller(app_sessionmaker, cv.cevanos)  # type: ignore[attr-defined]
     assert (await poller.poll_workspace(w["ws"])).read == 0
+
+
+# Files the customer sends in the chat
+
+
+def files_of(t: dict[str, Any]) -> list[tuple[str, list[str]]]:
+    return [(m["body"], [f["name"] for f in m["attachments"]]) for m in t["messages"]
+            if m["attachments"]]  # fmt: skip
+
+
+async def test_a_handover_copies_the_chats_files_onto_the_ticket(
+    cv: AsyncClient, app_sessionmaker: Sm, world: FakeCevanos
+) -> None:
+    w = await desk(cv, app_sessionmaker, world)
+    conversation = world.chat(("customer", "My order came broken"))
+    world.say(conversation, "customer", "", files={"photo.txt": b"a photo"})
+    world.say(conversation, "agent", "Sorry to hear that")
+    world.say(conversation, "customer", "And the invoice",
+              files={"invoice.txt": b"the invoice", "lost.txt": b""})  # fmt: skip
+    t = await hand_over(cv, w, conversation)
+    assert files_of(t) == [
+        ("Sent a file: photo.txt", ["photo.txt"]),
+        ("And the invoice", ["invoice.txt"]),
+    ]
+    assert "Not copied from the chat (Cevanos didn't send it): lost.txt" in lines(t)
+    photo = t["messages"][1]["attachments"][0]
+    assert (photo["size"], photo["mime"]) == (7, "text/plain")
+    link = ok(await cv.get(f"/api/v1/attachments/{photo['id']}", headers=w["admin"]))
+    assert link["url"]  # the agent can open it
+
+
+async def test_new_customer_files_are_read_by_polling(
+    cv: AsyncClient, app_sessionmaker: Sm, world: FakeCevanos
+) -> None:
+    w = await desk(cv, app_sessionmaker, world)
+    conversation = world.chat(("customer", "Hello"))
+    t = await hand_over(cv, w, conversation)
+    poller = ChatPoller(app_sessionmaker, cv.cevanos)  # type: ignore[attr-defined]
+
+    async def poll_now() -> Any:
+        async with workspace_session(app_sessionmaker, w["ws"]) as s:
+            await s.execute(text("UPDATE hd_cevanos_chat SET next_poll_at = now()"))
+        return await poller.poll_workspace(w["ws"])
+
+    world.say(conversation, "customer", "", files={"receipt.txt": b"paid"})
+    world.say(conversation, "customer", "Too big", files={"big.txt": b"x" * 2048})
+    world.say(conversation, "operator", "", files={"ours.txt": b"not copied"})
+    small = make_cevanos(Settings(attachment_max_bytes=1024), connect=world.connect,
+                         store=cv.cevanos.files.store)  # type: ignore[attr-defined]  # fmt: skip
+    poller = ChatPoller(app_sessionmaker, small)
+    assert (await poll_now()).added == 2
+    got = ok(await cv.get(f"{T}/{t['id']}", headers=w["admin"]))
+    assert files_of(got) == [("Sent a file: receipt.txt", ["receipt.txt"])]
+    assert ("customer", "Too big") in kinds(got)
+    assert lines(got)[-1] == "Not copied from the chat (Cevanos didn't send it): big.txt"
+    assert (await poll_now()).added == 0  # nothing twice

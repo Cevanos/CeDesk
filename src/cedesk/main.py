@@ -223,7 +223,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.ops_head = migration_head()
     # Built now, so a storage setting that is missing stops the app at start-up.
     app.state.store = make_store(settings)
-    app.state.cevanos = make_cevanos(settings)  # the connector; each workspace's key is in the db
+    # the connector (each workspace's key is in the db); chat files go to the store
+    app.state.cevanos = make_cevanos(settings, store=app.state.store)
     app.state.dns = DnsLookup()  # the support address DNS check (md C10)
     app.state.microsoft = make_microsoft(settings)  # Microsoft 365 connect; None when off
     app.state.stream_slots = Slots()  # open live streams per person (md C11)
