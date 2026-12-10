@@ -49,6 +49,7 @@ BODY_MAX = 50_000
 CHANNEL_ID_MAX = 200  # as hd_message.channel_message_id allows
 THANKED = "Thank-you detected · ticket stays resolved"
 REOPENED = "Customer replied · ticket reopened"
+NOTHING_NEEDED = "No reply needed · ticket stays resolved"
 
 
 class Outcome(StrEnum):
@@ -100,6 +101,7 @@ async def customer_reply(
     author_name: str | None = None,
     author_contact_id: UUID | None = None,
     files: IncomingFiles | None = None,
+    needs_nothing: bool = False,
 ) -> CustomerReply:
     """Adds the customer's message and does what md 6.4 says, in one transaction.
     `author_name`: who wrote it when that is not the ticket's contact (someone in CC).
@@ -147,12 +149,14 @@ async def customer_reply(
         )
         if removed:
             await _line(s, workspace_id, ticket_id, triage.removed_line(removed))
+        kept = before["status"] == Status.resolved.value and (needs_nothing or is_thanks_only(body))
         # A reply draft for it, a minute from now (AI-native Feature 2; one row, no AI call).
-        await ai_draft_queue.after_customer_message(s, workspace_id, ticket_id)
+        if not (kept and needs_nothing):
+            await ai_draft_queue.after_customer_message(s, workspace_id, ticket_id)
         # Workflow runs waiting for this customer's reply go on now (plan 5.3). Not for a
         # thank-you on a resolved ticket: it stays resolved, and a resolved ticket's waiting
         # runs are cancelled, never moved on by `replied`.
-        if not (before["status"] == Status.resolved.value and is_thanks_only(body)):
+        if not kept:
             await runs.customer_replied(s, ticket_id)
         # Topic and language from all they wrote; the mood from this message (I4).
         await triage.retriage(s, ticket_id, newest=body, cfg=cfg)
@@ -169,8 +173,9 @@ async def customer_reply(
         reply_note = f"{detail['contact_name']} replied on {label(before['number'])}"
         tell = before["assignee_id"]  # who hears about the reply (not for a thank-you)
         if before["status"] == Status.resolved.value:
-            if is_thanks_only(body):
-                await _line(s, workspace_id, ticket_id, THANKED)
+            if kept:
+                line = THANKED if is_thanks_only(body) else NOTHING_NEEDED
+                await _line(s, workspace_id, ticket_id, line)
                 return CustomerReply(message_id, Outcome.thanked)
             after = {
                 k: before[k]
