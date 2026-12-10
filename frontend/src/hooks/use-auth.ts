@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { api, request } from "@/lib/api/client";
+import { api, markSigningOut, request } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
 import { normalizeMe } from "@/lib/api/schemas";
 import type { AgentStatus, Me, SignInResponse } from "@/lib/api/types";
@@ -74,7 +74,10 @@ export function useSsoInfo(workspace: string) {
 export function useSignOut() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: () => api.post<void>("auth/sign-out"),
+    mutationFn: () => {
+      markSigningOut();
+      return api.post<void>("auth/sign-out");
+    },
     // Whatever the server says, this browser is done: drop cached data.
     onSettled: () => {
       qc.clear();

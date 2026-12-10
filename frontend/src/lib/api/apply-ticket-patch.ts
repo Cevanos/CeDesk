@@ -7,6 +7,8 @@ export type TicketPatch = Partial<{
   team_id: string | null;
   assignee_id: string | null;
   subject: string;
+  /** The reply language (AI cross-language). */
+  language: string | null;
   fields: Record<string, string | number>;
   add_tags: string[];
   remove_tags: string[];
@@ -22,6 +24,7 @@ export function applyTicketPatch(ticket: Ticket, patch: TicketPatch): Ticket {
   if (patch.status !== undefined) next.status = patch.status;
   if (patch.priority !== undefined) next.priority = patch.priority;
   if (patch.subject !== undefined) next.subject = patch.subject;
+  if (patch.language !== undefined) next.language = patch.language;
   if (patch.type_id !== undefined) next.type_id = patch.type_id;
   if (patch.team_id !== undefined) next.team_id = patch.team_id;
   if (patch.assignee_id !== undefined) next.assignee_id = patch.assignee_id;

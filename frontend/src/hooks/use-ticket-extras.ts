@@ -8,8 +8,12 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { ApiError, api, createIdempotency, listOf } from "@/lib/api/client";
+import { queryKeys } from "@/lib/api/query-keys";
+import type { TicketShare } from "@/lib/api/types";
+import { fmtMinutes } from "@/lib/format";
 
 export type ExtraKind =
   "related" | "approvals" | "tasks" | "time" | "side" | "jira" | "orders" | "payments";
@@ -46,6 +50,9 @@ export interface Approval {
   approver_name?: string;
   decided_by_name?: string | null;
   decision_note?: string | null;
+  /** Asked by an outside AI agent: no requester or approver person. */
+  asked_by_ai?: boolean;
+  key_name?: string | null;
   created_at?: string;
 }
 
@@ -60,17 +67,28 @@ export interface TicketTask {
 
 export interface TimeEntry {
   id: string;
+  ticket_id: string;
   minutes: number;
   note?: string | null;
   billable?: boolean;
   member_id?: string | null;
   member_name?: string | null;
-  created_at?: string;
+  logged_at?: string;
+  ticket_label?: string | null;
+}
+export interface Timer {
+  ticket_id: string;
+  ticket_label: string;
+  ticket_subject: string;
+  started_at: string;
+  elapsed_seconds: number;
+  stale: boolean;
 }
 export interface TimeLog {
   entries: TimeEntry[];
   total_minutes: number;
   billable_minutes: number;
+  running: Timer | null;
 }
 
 export interface SideMessage {
@@ -160,7 +178,10 @@ function useExtraMutation<V, R = unknown>(
     mutationFn: (v: V) => run(v, opts.creating ? idem.header(JSON.stringify(v)) : {}),
     onSuccess: () => {
       idem.done();
-      for (const k of kinds) qc.invalidateQueries({ queryKey: extraKeys.one(ticketId, k) });
+      for (const k of kinds) {
+        qc.invalidateQueries({ queryKey: extraKeys.one(ticketId, k) });
+        if (k === "time") qc.invalidateQueries({ queryKey: queryKeys.tickets.time(ticketId) });
+      }
       if (opts.invalidateTicket) qc.invalidateQueries({ queryKey: ["tickets"] });
     },
     onError: (e) => {
@@ -271,17 +292,26 @@ export function useUpdateTask(ticketId: string) {
 
 /* ---------- time ---------- */
 
-export function useTimeLog(ticketId: string) {
-  return useExtra<TimeLog>(ticketId, "time", "time", (d) => {
-    const o = obj(d);
-    const entries = listOf<TimeEntry>(o.entries ?? o.items ?? d).filter((e) => e && e.id);
-    const sum = (f: (e: TimeEntry) => boolean) =>
-      entries.reduce((n, e) => (f(e) ? n + (Number(e.minutes) || 0) : n), 0);
-    return {
-      entries,
-      total_minutes: Number(o.total_minutes ?? o.total) || sum(() => true),
-      billable_minutes: Number(o.billable_minutes ?? o.billable_total) || sum((e) => !!e.billable),
-    };
+export function useTimeLog(ticketId: string, enabled = true) {
+  return useQuery<unknown, Error, TimeLog>({
+    queryKey: queryKeys.tickets.time(ticketId),
+    queryFn: () => api.get<unknown>(`${t(ticketId)}/time`),
+    enabled,
+    retry: (n, e) => !(e instanceof ApiError && e.status >= 400 && e.status < 500) && n < 2,
+    staleTime: 15_000,
+    select: (d) => {
+      const o = obj(d);
+      const entries = listOf<TimeEntry>(o.entries ?? o.items ?? d).filter((e) => e && e.id);
+      const sum = (f: (e: TimeEntry) => boolean) =>
+        entries.reduce((n, e) => (f(e) ? n + (Number(e.minutes) || 0) : n), 0);
+      return {
+        entries,
+        total_minutes: Number(o.total_minutes ?? o.total) || sum(() => true),
+        billable_minutes:
+          Number(o.billable_minutes ?? o.billable_total) || sum((e) => !!e.billable),
+        running: o.running ? (o.running as unknown as Timer) : null,
+      };
+    },
   });
 }
 export function useLogTime(ticketId: string) {
@@ -296,6 +326,116 @@ export function useLogTime(ticketId: string) {
 export function useDeleteTime(ticketId: string) {
   return useExtraMutation(ticketId, ["time"], (entryId: string) =>
     api.delete(`time/${encodeURIComponent(entryId)}`),
+  );
+}
+
+function useTimerMutation<V, R>(
+  ticketId: string,
+  run: (v: V, headers: Record<string, string>) => Promise<R>,
+  creating = false,
+  updateCache?: (data: R) => void,
+) {
+  const qc = useQueryClient();
+  const [idem] = useState(createIdempotency);
+  return useMutation({
+    mutationFn: (v: V) => run(v, creating ? idem.header(JSON.stringify(v)) : {}),
+    onSuccess: (data) => {
+      idem.done();
+      updateCache?.(data);
+      qc.invalidateQueries({ queryKey: queryKeys.tickets.time(ticketId) });
+      qc.invalidateQueries({ queryKey: queryKeys.timer.mine });
+    },
+    onError: (e) => {
+      if (!(e instanceof ApiError) || [404, 409, 413, 422].includes(e.status)) idem.done();
+      if (e instanceof ApiError && e.status === 409 && e.code !== "TimerStale") {
+        qc.refetchQueries({ queryKey: queryKeys.tickets.time(ticketId) });
+        qc.refetchQueries({ queryKey: queryKeys.timer.mine });
+      }
+    },
+  });
+}
+
+export function useMyTimer(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.timer.mine,
+    queryFn: () => api.get<Timer | null>("me/timer"),
+    enabled,
+    retry: false,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: true,
+  });
+}
+
+interface StartTimerResponse {
+  running: Timer;
+  stopped: (TimeEntry & { ticket_label: string }) | null;
+}
+
+export function useStartTimer(ticketId: string) {
+  const qc = useQueryClient();
+  const [idem] = useState(createIdempotency);
+  return useMutation({
+    mutationFn: () =>
+      api.post<StartTimerResponse>(`${t(ticketId)}/time/timer`, undefined, idem.header("start")),
+    onSuccess: ({ running, stopped }) => {
+      idem.done();
+      qc.setQueryData(queryKeys.timer.mine, running);
+      qc.setQueryData(queryKeys.tickets.time(ticketId), (current: unknown) =>
+        current ? { ...obj(current), running } : current,
+      );
+      qc.invalidateQueries({ queryKey: queryKeys.tickets.time(ticketId) });
+      if (stopped?.ticket_id) {
+        // The replaced ticket's cached log must not keep showing the timer as running.
+        qc.setQueryData(queryKeys.tickets.time(stopped.ticket_id), (current: unknown) =>
+          current ? { ...obj(current), running: null } : current,
+        );
+        qc.invalidateQueries({ queryKey: queryKeys.tickets.time(stopped.ticket_id) });
+      }
+      qc.invalidateQueries({ queryKey: queryKeys.timer.mine });
+      if (stopped) {
+        toast.success(
+          `Logged ${fmtMinutes(stopped.minutes)}${stopped.ticket_label ? ` on ${stopped.ticket_label}` : ""}`,
+        );
+      }
+    },
+    onError: (e) => {
+      if (!(e instanceof ApiError) || [404, 409, 413, 422].includes(e.status)) idem.done();
+      if (e instanceof ApiError && e.status === 409 && e.code !== "TimerStale") {
+        qc.refetchQueries({ queryKey: queryKeys.tickets.time(ticketId) });
+        qc.refetchQueries({ queryKey: queryKeys.timer.mine });
+      }
+    },
+  });
+}
+
+export interface StopTimerInput {
+  minutes?: number;
+  note?: string;
+  billable?: boolean;
+}
+
+export function useStopTimer(ticketId: string) {
+  const qc = useQueryClient();
+  return useTimerMutation<StopTimerInput, TimeEntry>(
+    ticketId,
+    (body, headers) => api.post(`${t(ticketId)}/time/timer/stop`, body, headers),
+    true,
+    () => {
+      qc.setQueryData(queryKeys.timer.mine, null);
+      qc.setQueryData(queryKeys.tickets.time(ticketId), (current: unknown) =>
+        current ? { ...obj(current), running: null } : current,
+      );
+    },
+  );
+}
+
+export function useChangeTime(ticketId: string) {
+  return useTimerMutation<
+    { id: string; minutes?: number; note?: string; billable?: boolean },
+    TimeEntry
+  >(ticketId, ({ id, ...body }) =>
+    api.patch<TimeEntry>(`time/${encodeURIComponent(id)}`, body).then((r) => r.data),
   );
 }
 
@@ -393,4 +533,24 @@ export function useOrders(ticketId: string) {
 }
 export function usePayments(ticketId: string) {
   return useExtra<CommerceCard>(ticketId, "payments", "payments", commerce);
+}
+
+/* ---------- shared with colleagues (customer portal) ---------- */
+
+export function useTicketShares(ticketId: string) {
+  return useQuery({
+    queryKey: queryKeys.tickets.shares(ticketId),
+    queryFn: async () => listOf<TicketShare>(await api.get<unknown>(`${t(ticketId)}/shares`)),
+    retry: false,
+    staleTime: 15_000,
+  });
+}
+
+export function useRemoveTicketShare(ticketId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (shareId: string) =>
+      api.delete<void>(`${t(ticketId)}/shares/${encodeURIComponent(shareId)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.shares(ticketId) }),
+  });
 }

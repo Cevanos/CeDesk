@@ -243,6 +243,7 @@ function ScheduleDialog({
   const [recipients, setRecipients] = useState<string[]>(
     schedule?.recipients.map((r) => r.member_id) ?? [],
   );
+  const [aiSummary, setAiSummary] = useState(schedule?.include_ai_summary ?? false);
   const [error, setError] = useState<string | null>(null);
   const busy = create.isPending || update.isPending;
 
@@ -274,6 +275,7 @@ function ScheduleDialog({
       cadence,
       hour,
       recipient_ids: recipients,
+      include_ai_summary: aiSummary,
       ...(cadence === "weekly" ? { weekday } : {}),
       ...(cadence === "monthly" ? { day_of_month: day } : {}),
     };
@@ -419,6 +421,15 @@ function ScheduleDialog({
             Recipients need the reports right. The server checks each one.
           </p>
         </fieldset>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={aiSummary}
+            onChange={(e) => setAiSummary(e.target.checked)}
+          />
+          Put the AI summary at the top of the email
+        </label>
 
         {error && (
           <p role="alert" className="text-sm text-danger">

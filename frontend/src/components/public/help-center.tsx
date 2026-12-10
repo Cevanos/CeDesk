@@ -355,13 +355,51 @@ function Vote({ ws, id, locale }: { ws: string; id: string; locale: string }) {
   const vote = useVoteArticle(ws, id, locale);
   const [voted, setVoted] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState("");
+
+  const send = (helpful: boolean, why = "") => {
+    setError(null);
+    vote.mutate(
+      { helpful, reason: why },
+      {
+        onSuccess: () => {
+          setVoted(helpful);
+          setAsking(false);
+        },
+        onError: (e) => setError(publicErrorMessage(e)),
+      },
+    );
+  };
 
   return (
     <Card className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl p-5">
       <p className="text-sm font-medium" id="helpful-q">
         Was this helpful?
       </p>
-      {voted === null ? (
+      {asking && voted === null ? (
+        <div className="w-full space-y-2">
+          <label htmlFor="vote-reason" className="text-sm text-muted-foreground">
+            What was missing? (optional)
+          </label>
+          <textarea
+            id="vote-reason"
+            rows={2}
+            maxLength={300}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+          />
+          <div className="flex gap-2">
+            <Button disabled={vote.isPending} onClick={() => send(false, reason)}>
+              Send
+            </Button>
+            <Button variant="ghost" disabled={vote.isPending} onClick={() => send(false)}>
+              Skip
+            </Button>
+          </div>
+        </div>
+      ) : voted === null ? (
         <div role="group" aria-labelledby="helpful-q" className="flex gap-2">
           {[
             { v: true, label: "Yes", icon: ThumbsUp },
@@ -371,13 +409,7 @@ function Vote({ ws, id, locale }: { ws: string; id: string; locale: string }) {
               key={label}
               variant="outline"
               disabled={vote.isPending}
-              onClick={() => {
-                setError(null);
-                vote.mutate(v, {
-                  onSuccess: () => setVoted(v),
-                  onError: (e) => setError(publicErrorMessage(e)),
-                });
-              }}
+              onClick={() => (v ? send(true) : setAsking(true))}
             >
               <Icon className="size-4" /> {label}
             </Button>

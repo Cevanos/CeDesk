@@ -48,6 +48,11 @@ const EVENTS: { value: string; label: string }[] = [
   },
   { value: "ticket.resolved", label: "A ticket is resolved" },
   { value: "message.created", label: "A customer or agent replies (never notes)" },
+  { value: "incident.created", label: "An incident is created" },
+  { value: "incident.updated", label: "An incident changes or customers are updated" },
+  { value: "incident.resolved", label: "An incident is resolved" },
+  { value: "proposal.decided", label: "An AI agent's proposal is approved, edited or rejected" },
+  { value: "approval.decided", label: "An approval is decided" },
 ];
 
 const isOn = (w: WebhookRow) => w.active ?? w.enabled ?? true;

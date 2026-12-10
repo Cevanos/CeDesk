@@ -36,3 +36,5 @@ fe539cbff22f7b5c021b2f158ea5841f9c71b5f3:tests/db/test_import_failures.py:generi
 396082e92c59055178c25c21cd773381c30c9ae0:tests/db/test_rule_import.py:generic-api-key:146
 396082e92c59055178c25c21cd773381c30c9ae0:tests/unit/test_email_providers.py:aws-access-token:141
 396082e92c59055178c25c21cd773381c30c9ae0:tests/unit/test_email_providers.py:aws-access-token:80
+c9c315de9e7ddc32fcf0b3ac4d40adcda541ae6b:src/app/api/[...path]/route.test.ts:generic-api-key:443
+c9c315de9e7ddc32fcf0b3ac4d40adcda541ae6b:src/components/auth/sso-callback.test.tsx:generic-api-key:21

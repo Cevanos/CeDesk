@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 
 import { Button } from "@/components/ui/primitives";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { lockScroll } from "@/lib/scroll-lock";
 import { cn } from "@/lib/utils";
 
 /** What the box is for: picks the icon and colour. `danger` is the default. */
@@ -69,12 +70,11 @@ export function ConfirmDialog({
     if (!open) return;
     // Land on Cancel, so a stray Enter never destroys anything.
     cancelRef.current?.focus();
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    const unlock = lockScroll();
     const key = (e: KeyboardEvent) => e.key === "Escape" && close();
     document.addEventListener("keydown", key);
     return () => {
-      document.body.style.overflow = prev;
+      unlock();
       document.removeEventListener("keydown", key);
     };
   }, [open, close]);

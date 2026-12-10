@@ -184,6 +184,7 @@ export interface ReportSchedule {
   recipients: { member_id: string; name: string }[];
   can_edit: boolean;
   is_recipient: boolean;
+  include_ai_summary?: boolean;
 }
 
 /* ---------- formatting ---------- */

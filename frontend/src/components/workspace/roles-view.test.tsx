@@ -18,6 +18,7 @@ const role = (over: Record<string, unknown> = {}) => ({
   reports: true,
   settings: false,
   approve: false,
+  ai: false,
   scope: "all",
   team_id: null,
   team_name: null,
@@ -62,6 +63,7 @@ describe("RolesView", () => {
       reports: true,
       settings: false,
       approve: false,
+      ai: false,
       scope: "all",
       team_id: null,
     });

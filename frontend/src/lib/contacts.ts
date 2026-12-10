@@ -128,3 +128,33 @@ export function showValue(v: AttributeValue | undefined): string {
   if (typeof v === "boolean") return v ? "Yes" : "No";
   return String(v);
 }
+
+/** The name a new customer gets from their address until one is typed: the part before @. */
+export function nameFromEmail(email: string): string {
+  const local = email.trim().split("@")[0] ?? "";
+  return local.slice(0, 120);
+}
+
+/** POST /contacts answers 409 with the customer who already has the address. */
+export function existingContactId(details: unknown): string | undefined {
+  if (!Array.isArray(details)) return undefined;
+  for (const d of details) {
+    const id = (d as { contact_id?: unknown } | null)?.contact_id;
+    if (typeof id === "string" && id) return id;
+  }
+  return undefined;
+}
+
+/** A typed attribute value as the API takes it; "invalid" when a number isn't one. */
+export function attributeFromText(
+  kind: ContactFieldRef["kind"],
+  text: string,
+): AttributeValue | "invalid" {
+  const t = text.trim();
+  if (t === "") return null;
+  if (kind === "number") {
+    const n = Number(t);
+    return Number.isFinite(n) ? n : "invalid";
+  }
+  return t;
+}

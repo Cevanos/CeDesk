@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "author": "Cevanos",
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -21,7 +20,7 @@
     "gen:api": "openapi-typescript $OPENAPI_SPEC -o src/lib/api/schema.d.ts",
     "audit": "npm audit --omit=dev --audit-level=high",
     "validate": "npm run typecheck && npm run lint && npm run format:check && npm run test && npm run build",
-    "prepare": "cd .. && husky frontend/.husky"
+    "prepare": "husky"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.107.1",
