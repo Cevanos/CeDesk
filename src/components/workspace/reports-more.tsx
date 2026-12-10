@@ -304,7 +304,7 @@ export function AiPanel({ params }: { params: ReportParams }) {
         />
         <AiMark className="relative size-10 rounded-xl [&_svg]:size-5" />
         <div className="relative min-w-0 flex-1 basis-60">
-          <h2 className="text-[15px] font-semibold">CeDesk AI assistant</h2>
+          <h2 className="text-[15px] font-semibold">Cevanos AI assistant</h2>
           <p className="text-sm text-muted-foreground">
             How the AI is handling customer chats before they reach your team.
           </p>
