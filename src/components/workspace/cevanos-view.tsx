@@ -88,7 +88,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
             h.resetForm({
               values: { ...v, api_key: "", webhook_secret: "" },
             });
-            toast.success("Cevanos settings saved");
+            toast.success("CeDesk settings saved");
           },
           onError: (err) => setSrv(fieldErrors(err)),
         },
@@ -103,7 +103,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
       {dialog}
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm text-muted-foreground">
-          Connect Cevanos so AI chats that need a person arrive here as tickets and agents can reply
+          Connect CeDesk so AI chats that need a person arrive here as tickets and agents can reply
           to the customer.
         </p>
         <Badge tone={conn.connected ? "success" : "neutral"} className="ml-auto">
@@ -120,7 +120,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
             hint={
               conn.api_key_hint
                 ? `Saved key ends in ${conn.api_key_hint}. Leave empty to keep it.`
-                : "Paste the API key from Cevanos."
+                : "Paste the API key from CeDesk."
             }
           >
             <PasswordInput id="cv-key" autoComplete="off" {...bind(form, "api_key")} />
@@ -129,7 +129,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
             label="Webhook secret"
             htmlFor="cv-secret"
             error={errs("webhook_secret")}
-            hint="Used to check that events really come from Cevanos. Leave empty to keep the saved one."
+            hint="Used to check that events really come from CeDesk. Leave empty to keep the saved one."
           >
             <PasswordInput id="cv-secret" autoComplete="off" {...bind(form, "webhook_secret")} />
           </Field>
@@ -157,7 +157,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
               checked={form.values.close_on_resolve}
               onChange={form.handleChange}
             />
-            Close the chat in Cevanos when the ticket is resolved
+            Close the chat in CeDesk when the ticket is resolved
           </label>
           <FormError message={srv._form} />
           <div className="flex flex-wrap justify-end gap-2">
@@ -167,12 +167,12 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
                 loading={disconnect.isPending}
                 onClick={() =>
                   ask({
-                    title: "Disconnect Cevanos?",
+                    title: "Disconnect CeDesk?",
                     message: "Chats will stop arriving as tickets.",
                     confirmLabel: "Disconnect",
                     run: () =>
                       disconnect.mutate(undefined, {
-                        onSuccess: () => toast.success("Cevanos disconnected"),
+                        onSuccess: () => toast.success("CeDesk disconnected"),
                       }),
                   })
                 }
@@ -191,7 +191,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
         <div>
           <h2 className="text-base font-semibold">Webhook address</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            In Cevanos, add a webhook at this address and use the signing secret you saved above.
+            In CeDesk, add a webhook at this address and use the signing secret you saved above.
             Without it, no handover from the AI agent reaches CeDesk.
           </p>
         </div>
@@ -227,7 +227,7 @@ function CevanosBody({ conn }: { conn: CevanosConnection }) {
         <div>
           <h2 className="text-base font-semibold">Webhook events</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Subscribe the Cevanos webhook to these events.
+            Subscribe the CeDesk webhook to these events.
           </p>
         </div>
         <ul aria-label="Webhook events" className="flex flex-wrap gap-2">

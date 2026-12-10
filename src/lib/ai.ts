@@ -10,7 +10,7 @@ export function featureState(me: Me | undefined, key: AiFeatureKey): AiFeatureSt
   if (me?.ai_features) return { state: "not_built" };
   return me?.ai === true
     ? { state: "available" }
-    : { state: "locked", reason: "Available with Cevanos. Connect it in Settings." };
+    : { state: "locked", reason: "Available with CeDesk. Connect it in Settings." };
 }
 
 /** Draw the feature at all? (`no_access` and `not_built` are hidden.) */
@@ -35,13 +35,13 @@ export function aiBanner(
     case "not_connected":
       return null; // Features show their own "locked" note; no banner nagging everyone.
     case "key_unreadable":
-      return { tone: "danger", text: "The Cevanos connection needs to be set up again." };
+      return { tone: "danger", text: "The CeDesk connection needs to be set up again." };
     case "off":
       return { tone: "info", text: "AI is switched off for this workspace." };
     case "down":
       return {
         tone: "warning",
-        text: "AI is paused: Cevanos is not answering. It resumes by itself.",
+        text: "AI is paused: CeDesk is not answering. It resumes by itself.",
       };
     case "credits_exhausted":
       return { tone: "danger", text: "AI is paused: no AI credits left." };
@@ -64,13 +64,13 @@ export function aiError(e: unknown): string {
   if (!(e instanceof ApiError)) return "The AI request failed. Try again.";
   switch (e.code) {
     case "cevanos_not_connected":
-      return "Connect Cevanos to use AI.";
+      return "Connect CeDesk to use AI.";
     case "cevanos_refused":
-      return "The Cevanos connection needs to be set up again.";
+      return "The CeDesk connection needs to be set up again.";
     case "ai_off":
       return "AI is switched off for this workspace.";
     case "ai_unavailable":
-      return `AI is paused, Cevanos is not answering.${waitText(e.retryAfter)}`;
+      return `AI is paused, CeDesk is not answering.${waitText(e.retryAfter)}`;
     case "ai_credits_exhausted":
       return "No AI credits left.";
     case "ai_daily_cap":

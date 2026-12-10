@@ -19,7 +19,7 @@ export function AiPageView() {
   const canManage = useCanManageAi();
   const handover = useAiFeature("handover_insights");
   const showHandover = canManage && handover.visible;
-  const lockedReason = handover.usable ? null : (handover.reason ?? "Available with Cevanos.");
+  const lockedReason = handover.usable ? null : (handover.reason ?? "Available with CeDesk.");
 
   const wanted = params.get("tab") === "handover" ? "handover" : "activity";
   const tab: Tab =
