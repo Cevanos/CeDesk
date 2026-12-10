@@ -19,12 +19,19 @@ export interface ContactField {
 /** The field as `GET /contacts/{id}` lists it (no id). */
 export type ContactFieldRef = Pick<ContactField, "key" | "label" | "kind" | "options">;
 
+export interface CompanyRef {
+  id: string;
+  name: string;
+}
+
 export interface ContactRow {
   id: string;
   name: string;
   email: string;
   phone: string | null;
-  organization: string | null;
+  /** The company this customer belongs to. */
+  company_id?: string | null;
+  company?: CompanyRef | null;
   vip: boolean;
   customer_since?: string | null;
   created_at?: string;
@@ -131,7 +138,7 @@ export interface ImportMapping {
   email?: string;
   name?: string;
   phone?: string;
-  organization?: string;
+  company?: string;
   vip?: string;
   attributes?: Record<string, string>;
 }

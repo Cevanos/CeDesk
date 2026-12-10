@@ -10,7 +10,7 @@ import { LoadError } from "@/components/workspace/list-shared";
 import { useAutomationAccess } from "@/hooks/use-workspace";
 import { replayActive, useCancelReplay, useReplay } from "@/hooks/workspace/replays";
 import { ApiError } from "@/lib/api/client";
-import type { Replay, ReplayState } from "@/lib/api/differentiator-types";
+import type { Replay, ReplayChange, ReplayState } from "@/lib/api/differentiator-types";
 import { formatDateTime } from "@/lib/utils";
 
 const STATE: Record<
@@ -30,6 +30,43 @@ const show = (v: unknown): string => {
   if (typeof v === "object") return JSON.stringify(v);
   return String(v);
 };
+
+const CHANGE_LABELS: Record<string, string> = {
+  status: "Status",
+  priority: "Priority",
+  type: "Type",
+  team: "Team",
+  tags: "Tags added",
+};
+
+export function ReplayChanges({
+  changes,
+  compare = false,
+}: {
+  changes?: ReplayChange[] | null;
+  compare?: boolean;
+}) {
+  if (!changes?.length) return compare ? "Only actions differ" : "–";
+
+  return (
+    <ul className="space-y-0.5">
+      {changes.map((change, index) => (
+        <li key={`${change.field}-${index}`}>
+          <span className="text-muted-foreground">
+            {CHANGE_LABELS[change.field] ?? change.field}:
+          </span>{" "}
+          {change.field === "tags" && !compare ? (
+            <span className="font-medium">{change.after ?? "–"}</span>
+          ) : (
+            <>
+              {change.before ?? "–"} → <span className="font-medium">{change.after ?? "–"}</span>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function ReplayPage({ id }: { id: string }) {
   const access = useAutomationAccess();
@@ -53,43 +90,69 @@ export function ReplayPage({ id }: { id: string }) {
       <LoadError error={q.error} />
     );
   }
-  return <Body r={q.data} />;
+  return <ReplayBody r={q.data} />;
 }
 
-function Body({ r }: { r: Replay }) {
+export function ReplayBody({ r, embedded = false }: { r: Replay; embedded?: boolean }) {
   const cancel = useCancelReplay(r.id);
   const state = STATE[r.state] ?? STATE.queued;
   const active = replayActive(r.state);
-  const workflow = r.kind === "workflow";
+  const workflow = r.kind === "flow" || r.kind === "workflow";
+  const sandbox = r.kind === "sandbox";
   const samples = r.samples ?? [];
   const conflicts = r.conflict_samples ?? [];
+  const liveTeams = r.team_counts?.live ?? {};
+  const draftTeams = r.team_counts?.draft ?? {};
+  const teams = [...new Set([...Object.keys(liveTeams), ...Object.keys(draftTeams)])].sort(
+    (a, b) =>
+      Math.max(draftTeams[b] ?? 0, liveTeams[b] ?? 0) -
+        Math.max(draftTeams[a] ?? 0, liveTeams[a] ?? 0) || a.localeCompare(b),
+  );
 
   const counters = [
     { label: "Checked", value: r.checked },
     { label: "Matched", value: r.matched },
-    { label: "Would change", value: r.would_change },
+    { label: sandbox ? "Would end differently" : "Would change", value: r.would_change },
     ...(workflow ? [{ label: "Would wait", value: r.would_wait ?? 0 }] : []),
-    { label: "Conflicts", value: r.conflicts },
+    ...(!sandbox ? [{ label: "Conflicts", value: r.conflicts }] : []),
   ];
 
   return (
     <div className="space-y-6">
       <div>
-        <Link
-          href={workflow ? "/settings/workflows" : "/settings/rules"}
-          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
-        >
-          <ArrowLeft className="size-4" /> {workflow ? "Workflows" : "Rules"}
-        </Link>
+        {!embedded && (
+          <Link
+            href={
+              sandbox ? "/settings/sandbox" : workflow ? "/settings/workflows" : "/settings/rules"
+            }
+            className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground"
+          >
+            <ArrowLeft className="size-4" />{" "}
+            {sandbox ? "Sandbox" : workflow ? "Workflows" : "Rules"}
+          </Link>
+        )}
         <h2 className="mt-2 text-lg font-semibold tracking-tight">
-          Replay of {workflow ? "workflow" : "rule"}{" "}
-          <em className="not-italic">{r.name || "(unsaved)"}</em>
-          {workflow && r.target_version ? `, version ${r.target_version}` : ""}
+          {sandbox ? (
+            "Sandbox vs live"
+          ) : (
+            <>
+              Replay of {workflow ? "workflow" : "rule"}{" "}
+              <em className="not-italic">{r.name || "(unsaved)"}</em>
+              {workflow && r.target_version ? `, version ${r.target_version}` : ""}
+            </>
+          )}
         </h2>
         <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <Badge tone={state.tone}>
             {active && <Loader2 className="size-3 animate-spin" aria-hidden />} {state.label}
           </Badge>
+          {!workflow && (
+            <Badge tone="neutral">
+              {r.include_resolved === false
+                ? "Unresolved tickets only"
+                : "Includes resolved tickets"}
+            </Badge>
+          )}
           {r.summary && <span>{r.summary}</span>}
           {active && (
             <Button
@@ -110,7 +173,9 @@ function Body({ r }: { r: Replay }) {
           )}
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          Test only: nothing on any ticket changed and nothing was sent.
+          {sandbox
+            ? "Both sides start from each ticket as it is now. Workflows aren't included."
+            : "Test only: nothing on any ticket changed and nothing was sent."}
         </p>
       </div>
 
@@ -139,6 +204,32 @@ function Body({ r }: { r: Replay }) {
         ))}
       </ul>
 
+      {sandbox && teams.length > 0 && (
+        <section aria-label="Where tickets end up">
+          <h3 className="mb-2 text-sm font-semibold">Where tickets end up</h3>
+          <Card>
+            <DataTable>
+              <THead>
+                <tr>
+                  <Th>Team</Th>
+                  <Th>Live</Th>
+                  <Th>Sandbox</Th>
+                </tr>
+              </THead>
+              <TBody>
+                {teams.map((team) => (
+                  <Tr key={team}>
+                    <Td>{team}</Td>
+                    <Td>{liveTeams[team] ?? 0}</Td>
+                    <Td>{draftTeams[team] ?? 0}</Td>
+                  </Tr>
+                ))}
+              </TBody>
+            </DataTable>
+          </Card>
+        </section>
+      )}
+
       <section aria-label="What it would have done">
         <h3 className="mb-2 text-sm font-semibold">
           What it would have done{" "}
@@ -157,7 +248,7 @@ function Body({ r }: { r: Replay }) {
               <THead>
                 <tr>
                   <Th>Ticket</Th>
-                  <Th>Changes</Th>
+                  <Th>{sandbox ? "Live → Sandbox" : "Changes"}</Th>
                   <Th>Would write</Th>
                 </tr>
               </THead>
@@ -168,19 +259,7 @@ function Body({ r }: { r: Replay }) {
                       <TicketLink id={s.ticket_id} number={s.number} subject={s.subject} />
                     </Td>
                     <Td>
-                      {Object.entries(s.changes ?? {}).length === 0 ? (
-                        "–"
-                      ) : (
-                        <ul className="space-y-0.5">
-                          {Object.entries(s.changes ?? {}).map(([field, c]) => (
-                            <li key={field}>
-                              <span className="text-muted-foreground">{field}:</span>{" "}
-                              {show(c?.old ?? c?.from)} →{" "}
-                              <span className="font-medium">{show(c?.new ?? c?.to)}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      )}
+                      <ReplayChanges changes={s.changes} compare={sandbox} />
                     </Td>
                     <Td>
                       {(s.said ?? []).length === 0 ? (
@@ -203,7 +282,7 @@ function Body({ r }: { r: Replay }) {
         </Card>
       </section>
 
-      {(r.conflicts > 0 || conflicts.length > 0) && (
+      {!sandbox && (r.conflicts > 0 || conflicts.length > 0) && (
         <section aria-label="Conflicts">
           <h3 className="mb-2 text-sm font-semibold">
             Conflicts with other rules{" "}

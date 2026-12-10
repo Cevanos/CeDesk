@@ -173,3 +173,18 @@ export interface RunFilters {
   state?: string;
   trigger?: string;
 }
+
+export interface RuleCheck {
+  id: string;
+  event: string;
+  checked_at: string;
+  entries: {
+    rule_id: string;
+    name: string;
+    current_name: string | null;
+    order: number;
+    outcome: "ran" | "no_change" | "blocked" | "no_match";
+    reason: string | null;
+    failed: { condition: string; why: string }[];
+  }[];
+}

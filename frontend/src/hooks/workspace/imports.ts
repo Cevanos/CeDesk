@@ -10,11 +10,15 @@ import type {
   ImportDiscovery,
   ImportDryRun,
   ImportFailurePage,
+  ImportCheckPage,
+  ImportCheckState,
   ImportGroup,
   ImportKind,
   ImportReport,
   ImportRun,
+  ImportRecheckResult,
 } from "@/lib/api/types";
+import type { RuleImportItem, RuleImportReport, RuleOutcome } from "@/lib/api/zendesk-rules-types";
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -34,6 +38,13 @@ function numbers(v: unknown): Record<string, number> {
 
 /** 4xx means the server understood and refused: the same Idempotency-Key must not be reused. */
 const clientError = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.status < 500;
+
+const names = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? v
+        .map((x) => (isObj(x) ? (text(x.source) ?? text(x.name) ?? text(x.key) ?? "") : String(x)))
+        .filter(Boolean)
+    : [];
 
 /** The field names are not pinned down in the plan, so accept the likely spellings. */
 export function normalizeDiscovery(raw: unknown): ImportDiscovery {
@@ -56,6 +67,15 @@ export function normalizeDiscovery(raw: unknown): ImportDiscovery {
     groups: groups.filter((g) => g.id),
     status_map,
     warnings: strings(r.warnings),
+    ai: isObj(r.ai)
+      ? {
+          state: text(r.ai.state) ?? "not_connected",
+          reason: text(r.ai.reason),
+          suggestions: r.ai.suggestions,
+        }
+      : null,
+    source_tags: names(r.tags ?? r.source_tags),
+    source_fields: names(r.fields ?? r.source_fields),
   };
 }
 
@@ -133,12 +153,22 @@ export function normalizeRun(raw: unknown): ImportRun {
     outcome: text(r.outcome),
     retry_attempts: int(r.retry_attempts) ?? 0,
     report: normalizeReport(r.report),
+    open_checks: int(r.open_checks) ?? 0,
+    signed_off_at: text(r.signed_off_at),
+    signed_off_by_id: text(r.signed_off_by_id),
+    signed_off_by: text(r.signed_off_by),
+    sign_off_note: text(r.sign_off_note),
+    accepted_exceptions: int(r.accepted_exceptions),
   };
 }
 
 export interface RunOptions {
   kinds?: ImportKind[];
   team_map?: Record<string, string | null>;
+  /** {source tag: CeDesk tag | null}; null drops it. Works without AI. */
+  tag_map?: Record<string, string | null>;
+  /** {source field: CeDesk field key | null}; null drops it. Works without AI. */
+  field_map?: Record<string, string | null>;
 }
 
 export function useConnectImport() {
@@ -305,6 +335,51 @@ export function useImportFailures(runId: string, enabled: boolean) {
   });
 }
 
+export function useImportChecks(runId: string, state: ImportCheckState) {
+  return useInfiniteQuery({
+    queryKey: queryKeys.imports.checks(runId, state),
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }): Promise<ImportCheckPage> => {
+      const r = await api.get<ImportCheckPage>(`imports/runs/${runId}/checks`, {
+        state,
+        limit: 50,
+        ...(pageParam ? { cursor: pageParam } : {}),
+      });
+      return { checks: r.checks ?? [], next_cursor: r.next_cursor ?? null };
+    },
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+}
+
+function useChecksAction(runId: string) {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.run(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.checks(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.migration.cutover(runId) });
+    void qc.invalidateQueries({ queryKey: queryKeys.imports.history });
+  };
+}
+
+export function useRecheckImport(runId: string) {
+  const invalidate = useChecksAction(runId);
+  return useMutation({
+    mutationFn: () => api.post<ImportRecheckResult>(`imports/runs/${runId}/checks/recheck`),
+    meta: { silent: true },
+    onSuccess: invalidate,
+  });
+}
+
+export function useSignOffImport(runId: string) {
+  const invalidate = useChecksAction(runId);
+  return useMutation({
+    mutationFn: (body: { note?: string; accept_exceptions?: boolean }) =>
+      api.post<unknown>(`imports/runs/${runId}/sign-off`, body).then(normalizeRun),
+    meta: { silent: true },
+    onSuccess: invalidate,
+  });
+}
+
 export function useDismissImportFailure(runId: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -324,5 +399,63 @@ export function useImportHistory() {
     queryFn: async () =>
       listOf<unknown>(await api.get<unknown>("imports/history")).map(normalizeRun),
     staleTime: 10_000,
+  });
+}
+
+const OUTCOMES: RuleOutcome[] = [
+  "would_create",
+  "draft_created",
+  "already_exists",
+  "cannot_convert",
+  "no_room",
+  "report_only",
+];
+
+/** Every total key is always present; fill any the server left out so the screen can rely on it. */
+export function normalizeRuleReport(raw: unknown): RuleImportReport {
+  const r: Obj = isObj(raw) ? raw : {};
+  const totals = Object.fromEntries(OUTCOMES.map((o) => [o, 0])) as Record<RuleOutcome, number>;
+  for (const [k, n] of Object.entries(numbers(r.totals))) {
+    if ((OUTCOMES as string[]).includes(k)) totals[k as RuleOutcome] = n;
+  }
+  const lines = (v: unknown) => (Array.isArray(v) ? v.map(String).filter(Boolean) : []);
+  return {
+    preview: r.preview !== false,
+    totals,
+    sla_note: text(r.sla_note),
+    items: listOf<Obj>(r.items).map((i) => ({
+      kind: (text(i.kind) ?? "trigger") as RuleImportItem["kind"],
+      source_id: String(i.source_id ?? ""),
+      title: text(i.title) ?? "Untitled rule",
+      outcome: ((OUTCOMES as string[]).includes(String(i.outcome))
+        ? i.outcome
+        : "cannot_convert") as RuleOutcome,
+      name: text(i.name),
+      active: i.active !== false,
+      reasons: lines(i.reasons),
+      notes: lines(i.notes),
+      lines: lines(i.lines),
+      hint: text(i.hint),
+      can_replay: i.can_replay === true,
+    })),
+  };
+}
+
+/**
+ * Bring a Zendesk connection's rules over as Sandbox drafts. `preview: true` writes nothing;
+ * `false` saves the drafts (always disabled). It is not part of an import run. The server's
+ * message is shown as written, so the global toast stays quiet.
+ */
+export function useBringRulesOver(connectionId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: async (preview: boolean) =>
+      normalizeRuleReport(
+        await api.post<unknown>(`imports/connections/${connectionId}/rules?preview=${preview}`),
+      ),
+    onSuccess: (report) => {
+      if (!report.preview) void qc.invalidateQueries({ queryKey: ["sandbox"] });
+    },
   });
 }

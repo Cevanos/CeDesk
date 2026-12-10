@@ -90,6 +90,7 @@ export const ALLOWED_AREAS = new Set([
   // Phase 2: customer data (custom fields) and saved customer filters.
   "contact-fields",
   "segments",
+  "companies",
   "agents",
   "routing-defaults",
   "members",
@@ -104,6 +105,7 @@ export const ALLOWED_AREAS = new Set([
   "macros",
   "email-addresses",
   "email",
+  "email-providers",
   "outbox",
   "cevanos",
   "reports",
@@ -113,6 +115,14 @@ export const ALLOWED_AREAS = new Set([
   "holidays",
   "triage-settings",
   "portal-settings",
+  // Differentiators: receipts, replays, duplicates/issue (under `tickets`), AI proposals,
+  // incidents and the server control center.
+  "resolution-receipts",
+  "replays",
+  "proposals",
+  "incidents",
+  "incident-settings",
+  "ops",
   "article-categories",
   "articles",
   "help-center",
@@ -139,6 +149,11 @@ export const ALLOWED_AREAS = new Set([
   "api-keys",
   "apps",
   "assist",
+  // AI-native features: settings, action log, briefing, ask-or-tell and per-message translate.
+  "ai",
+  "briefing",
+  "ask",
+  "messages",
   "side-conversations",
   "time",
   // Phase 6: email campaigns and the suppression list (Admin only, enforced by the API).

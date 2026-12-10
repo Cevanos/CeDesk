@@ -2,12 +2,13 @@
 
 import { ArrowLeft, CheckCircle2, LifeBuoy, Send, UserRound } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useState } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 
 import { publicErrorMessage } from "@/components/public/errors";
 import { PortalSignIn } from "@/components/public/portal-signin";
 import { RatingPicker, scoreLabel } from "@/components/public/rating";
+import { ShareTicket, SharedWithYou } from "@/components/public/share-ticket";
 import { StatusBadge } from "@/components/tickets/badges";
 import { FileChip } from "@/components/tickets/message-files";
 import { LinkifiedText } from "@/components/ui/linkified-text";
@@ -29,6 +30,7 @@ import {
   useSendPortalMessage,
   useWorkspaceSlug,
 } from "@/hooks/use-portal";
+import { ApiError } from "@/lib/api/client";
 import type { PortalMessage, PortalTicket } from "@/lib/api/types";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 import { cn, formatDateTime } from "@/lib/utils";
@@ -41,7 +43,14 @@ export function PortalTicketPage() {
   const ws = useWorkspaceSlug();
   const { id } = useParams<{ id: string }>();
   const ticket = usePortalTicket(id);
+  const router = useRouter();
   usePortalLiveUpdates(ticket.isSuccess);
+  // Access removed while the ticket was open: it now answers 404, so go back to the list.
+  const removed =
+    !!ticket.data && ticket.error instanceof ApiError && ticket.error.status === 404;
+  useEffect(() => {
+    if (removed) router.replace(`/${encodeURIComponent(ws)}/portal`);
+  }, [removed, router, ws]);
 
   if (ticket.isPending) {
     return (
@@ -73,6 +82,8 @@ export function PortalTicketPage() {
 
   const t = ticket.data;
   const resolved = t.status === "resolved";
+  const shared = !!t.shared;
+  const canReply = t.can_reply !== false;
   return (
     <div className="mx-auto max-w-3xl animate-rise">
       <Link
@@ -93,6 +104,7 @@ export function PortalTicketPage() {
         <StatusBadge status={t.status} label={t.status_label} />
       </div>
 
+      {shared ? <SharedWithYou id={t.id} by={t.shared_by} canReply={canReply} /> : <ShareTicket id={t.id} />}
       <StatusInfo t={t} />
       <TicketDetails ws={ws} t={t} />
 
@@ -102,8 +114,8 @@ export function PortalTicketPage() {
         ))}
       </ol>
 
-      {resolved && <Rating id={t.id} ticket={t} />}
-      <ReplyBox id={t.id} resolved={resolved} />
+      {resolved && !shared && <Rating id={t.id} ticket={t} />}
+      {canReply && <ReplyBox id={t.id} resolved={resolved} />}
     </div>
   );
 }
@@ -200,7 +212,7 @@ function Bubble({ m }: { m: PortalMessage }) {
       <div className={cn("min-w-0 max-w-[85%]", mine && "text-right")}>
         <p className="text-xs text-muted-foreground">
           <span className="font-medium text-foreground-2">
-            {mine ? "You" : (m.author || "Support team")}
+            {mine ? (m.author || "You") : (m.author || "Support team")}
           </span>{" "}
           · {formatDateTime(m.created_at)}
         </p>

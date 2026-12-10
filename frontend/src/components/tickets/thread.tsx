@@ -4,12 +4,19 @@ import { AlertCircle, Check, CheckCircle2, Loader2, Lock, Sparkles } from "lucid
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
+import { AiGate } from "@/components/ai/gate";
+import { TranslateAction, TranslationToggle } from "@/components/ai/translation";
 import { TranslateMessage } from "@/components/tickets/ai-assist";
 import { FileChip } from "@/components/tickets/message-files";
+import { SplitBar, canPick, fromHere } from "@/components/tickets/split";
+import { AiBadge } from "@/components/ui/ai";
 import { LinkifiedText } from "@/components/ui/linkified-text";
-import { Badge, Button, Card } from "@/components/ui/primitives";
+import { Dialog } from "@/components/ui/overlay";
+import { Badge, Button, Card, Field, Input } from "@/components/ui/primitives";
+import { useAiFeature } from "@/hooks/ai/feature";
 import { useCurrentUser } from "@/hooks/use-auth";
-import { useAcceptTicket, useOlderMessages } from "@/hooks/use-tickets";
+import { useAcceptTicket, useOlderMessages, useResendReply } from "@/hooks/use-tickets";
+import { ApiError } from "@/lib/api/client";
 import type { Delivery, Message, Ticket } from "@/lib/api/types";
 import { cn, formatDateTime, initials } from "@/lib/utils";
 
@@ -94,7 +101,14 @@ function AcceptBar({ ticket }: { ticket: Ticket }) {
   );
 }
 
-function DeliveryStatus({ delivery }: { delivery: Delivery }) {
+function DeliveryStatus({ delivery, reason }: { delivery: Delivery; reason?: string | null }) {
+  if (delivery === "bounced") {
+    return (
+      <Badge tone="danger" title={reason ?? undefined}>
+        Bounced
+      </Badge>
+    );
+  }
   if (delivery === "failed") {
     return (
       <span className="inline-flex items-center gap-1 font-medium text-danger">
@@ -116,8 +130,100 @@ function DeliveryStatus({ delivery }: { delivery: Delivery }) {
   );
 }
 
-function Bubble({ m, mine }: { m: Message; mine: boolean }) {
+function ResendDialog({
+  ticketId,
+  message,
+  onClose,
+}: {
+  ticketId: string;
+  message: Message;
+  onClose: () => void;
+}) {
+  const original = message.email?.to?.[0] ?? "";
+  const [to, setTo] = useState(original);
+  const [error, setError] = useState<string | null>(null);
+  const resend = useResendReply(ticketId);
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="Send again"
+      description="Try this reply at another address."
+    >
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          const address = to.trim();
+          resend.mutate(
+            { messageId: message.id, ...(address !== original ? { to: address } : {}) },
+            {
+              onSuccess: (r) => {
+                toast.success(`Sending again to ${r.to.join(", ")}`);
+                onClose();
+              },
+              onError: (e) =>
+                setError(
+                  e instanceof ApiError ? e.message || e.userMessage : "Couldn't send again.",
+                ),
+            },
+          );
+        }}
+      >
+        <Field label="Email address" htmlFor={`resend-${message.id}`}>
+          <Input
+            id={`resend-${message.id}`}
+            type="email"
+            required
+            value={to}
+            onChange={(e) => setTo(e.target.value)}
+          />
+        </Field>
+        <p className="text-xs text-muted-foreground">
+          The customer&apos;s saved email isn&apos;t changed. Edit it on the customer page.
+        </p>
+        {error && (
+          <p role="alert" className="text-sm text-danger">
+            {error}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={resend.isPending}>
+            Send
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+/** Split selection mode: a checkbox per message and a "From here to the end" shortcut. */
+interface Picking {
+  picked: Set<string>;
+  toggle: (id: string) => void;
+  fromHere: (id: string) => void;
+}
+
+function Bubble({
+  m,
+  mine,
+  ticketId,
+  picking,
+}: {
+  m: Message;
+  mine: boolean;
+  ticketId: string;
+  picking?: Picking;
+}) {
+  const [resending, setResending] = useState(false);
+  const [showTranslation, setShowTranslation] = useState(false);
+  const crossLanguage = useAiFeature("cross_language");
   if (m.kind === "system") {
+    // System lines can't be picked, so they get no checkbox.
     return (
       <p className="mx-auto max-w-[92%] py-1 text-center text-xs text-subtle-foreground">
         {m.body}
@@ -161,8 +267,20 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
         .map(([k, v]) => `${k}: ${v!.join(", ")}`)
         .join(" · ")
     : "";
+  const pickBox = picking && (
+    <div className="flex flex-none flex-col items-center gap-1 pt-1.5">
+      <input
+        type="checkbox"
+        className="size-4 accent-[var(--primary)]"
+        aria-label={`Select message from ${m.author_name ?? (customer ? "customer" : "agent")}`}
+        checked={picking.picked.has(m.id)}
+        onChange={() => picking.toggle(m.id)}
+      />
+    </div>
+  );
   return (
     <div className={cn("flex gap-2.5", left ? "justify-start" : "justify-end")}>
+      {pickBox}
       {left && avatar}
       <div
         className={cn(
@@ -183,21 +301,60 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
             {m.author_name ?? (ai ? "AI assistant" : customer ? "Customer" : "Agent")}
           </span>
           {ai && <Badge tone="primary">AI</Badge>}
+          {m.sent_by_ai && (
+            <span title="Sent by AI">
+              {m.ai_action_id ? (
+                <a
+                  href="#ai-actions"
+                  aria-label="Sent by AI, see the AI action"
+                  className="hover:opacity-80"
+                >
+                  <AiBadge>Sent by AI</AiBadge>
+                </a>
+              ) : (
+                <AiBadge>Sent by AI</AiBadge>
+              )}
+            </span>
+          )}
           {note && (
             <span className="inline-flex items-center gap-1 font-medium text-warning">
               <Lock className="size-3" /> Private note
             </span>
           )}
           <time dateTime={m.created_at}>{formatDateTime(m.created_at)}</time>
-          {m.delivery && !left && <DeliveryStatus delivery={m.delivery} />}
+          {m.delivery && !left && (
+            <DeliveryStatus delivery={m.delivery} reason={m.delivery_reason} />
+          )}
         </div>
         {recipientLine && <p className="mb-1 text-[11px] text-muted-foreground">{recipientLine}</p>}
         {m.body && (
           <p className="text-sm leading-relaxed wrap-break-word whitespace-pre-wrap">
-            <LinkifiedText text={m.body} />
+            <LinkifiedText text={showTranslation && m.translation ? m.translation.text : m.body} />
           </p>
         )}
-        {m.body && <TranslateMessage text={m.body} />}
+        {m.translation && (
+          <TranslationToggle
+            from={m.translation.from}
+            language={m.translation.language}
+            showing={showTranslation}
+            onToggle={() => setShowTranslation((v) => !v)}
+          />
+        )}
+        {m.body && !m.translation && (
+          <div className="mt-1.5">
+            <AiGate feature="cross_language" quiet>
+              <TranslateAction ticketId={ticketId} messageId={m.id} />
+            </AiGate>
+          </div>
+        )}
+        {m.body && !m.translation && !crossLanguage.usable && <TranslateMessage text={m.body} />}
+        {m.delivery === "bounced" && m.delivery_reason && !left && (
+          <p className="mt-1 text-xs text-muted-foreground" title={m.delivery_reason}>
+            {m.delivery_reason.length > 140
+              ? `${m.delivery_reason.slice(0, 137)}…`
+              : m.delivery_reason}
+          </p>
+        )}
         {files.length > 0 && (
           <ul className={cn("flex flex-wrap gap-1.5", m.body && "mt-2.5")} aria-label="Attachments">
             {files.map((f) => (
@@ -207,14 +364,40 @@ function Bubble({ m, mine }: { m: Message; mine: boolean }) {
             ))}
           </ul>
         )}
+        {!left &&
+          (m.kind === "reply" || m.kind === "agent") &&
+          (m.delivery === "bounced" || m.delivery === "failed") && (
+            <Button className="mt-2" size="sm" variant="ghost" onClick={() => setResending(true)}>
+              Send again
+            </Button>
+          )}
+        {resending && (
+          <ResendDialog ticketId={ticketId} message={m} onClose={() => setResending(false)} />
+        )}
+        {picking && (
+          <Button className="mt-2" size="sm" variant="ghost" onClick={() => picking.fromHere(m.id)}>
+            From here to the end
+          </Button>
+        )}
       </div>
       {!left && avatar}
     </div>
   );
 }
 
-export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
+export function Thread({
+  ticket,
+  myId,
+  splitting = false,
+  onSplitEnd,
+}: {
+  ticket: Ticket;
+  myId?: string;
+  splitting?: boolean;
+  onSplitEnd?: () => void;
+}) {
   const older = useOlderMessages(ticket.id);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
   const [prepended, setPrepended] = useState<Message[]>([]);
   const [cursor, setCursor] = useState<string | null | undefined>(undefined);
 
@@ -225,6 +408,23 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
     for (const m of [...prepended, ...(ticket.messages ?? [])]) byId.set(m.id, m);
     return [...byId.values()].sort((a, b) => a.created_at.localeCompare(b.created_at));
   }, [prepended, ticket.messages]);
+
+  const picking: Picking | undefined = splitting
+    ? {
+        picked,
+        toggle: (id) =>
+          setPicked((p) => {
+            const next = new Set(p);
+            if (!next.delete(id)) next.add(id);
+            return next;
+          }),
+        fromHere: (id) => setPicked(new Set(fromHere(messages, id))),
+      }
+    : undefined;
+  const endSplit = () => {
+    setPicked(new Set());
+    onSplitEnd?.();
+  };
 
   const loadOlder = () => {
     if (!nextCursor) return;
@@ -238,6 +438,15 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
 
   return (
     <div className="space-y-3">
+      {splitting && (
+        <SplitBar
+          ticket={ticket}
+          messages={messages}
+          picked={picked}
+          moreOlder={!!nextCursor}
+          onCancel={endSplit}
+        />
+      )}
       {nextCursor && (
         <div className="text-center">
           <Button variant="outline" size="sm" onClick={loadOlder} disabled={older.isPending}>
@@ -249,7 +458,13 @@ export function Thread({ ticket, myId }: { ticket: Ticket; myId?: string }) {
         <p className="py-8 text-center text-sm text-muted-foreground">No messages yet.</p>
       )}
       {messages.map((m) => (
-        <Bubble key={m.id} m={m} mine={m.author_member_id === myId} />
+        <Bubble
+          key={m.id}
+          m={m}
+          mine={m.author_member_id === myId}
+          ticketId={ticket.id}
+          picking={picking && canPick(m) ? picking : undefined}
+        />
       ))}
     </div>
   );

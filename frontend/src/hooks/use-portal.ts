@@ -17,6 +17,8 @@ import type {
   PublicForm,
   PublicHelp,
   PublicType,
+  ShareRole,
+  TicketShare,
 } from "@/lib/api/types";
 import {
   browserLocale,
@@ -186,6 +188,41 @@ export function useRatePortalTicket(id: string) {
   });
 }
 
+/* ---------- Sharing a ticket with colleagues ---------- */
+
+export function usePortalShares(id: string, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.portal.shares(id),
+    queryFn: async () =>
+      listOf<TicketShare>(await api.get<unknown>(`portal/tickets/${seg(id)}/shares`)),
+    enabled,
+    retry: false,
+    staleTime: 10_000,
+  });
+}
+
+/** Share with an email (or change that person's role: the same email stays one entry). */
+export function useSharePortalTicket(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (v: { email: string; role: ShareRole }) =>
+      api.post<TicketShare>(`portal/tickets/${seg(id)}/shares`, v),
+    meta: { silent: true },
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.portal.shares(id) }),
+  });
+}
+
+/** Remove someone, or (for a colleague) leave. */
+export function useRemovePortalShare(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (shareId: string) =>
+      api.delete<void>(`portal/tickets/${seg(id)}/shares/${seg(shareId)}`),
+    meta: { silent: true },
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.portal.shares(id) }),
+  });
+}
+
 /* ---------- Web form ---------- */
 
 export function usePublicForm(ws: string) {
@@ -263,6 +300,7 @@ export function usePublicHelp(ws: string, q: string, locale = "") {
       const raw = await api.get<Record<string, unknown>>(`public/${seg(ws)}/articles`, {
         q,
         locale: locale || undefined,
+        visitor: q ? await hashedVisitorId() : undefined,
       });
       const articles = listOf<Article>(raw?.articles ?? raw);
       let categories = listOf<ArticleCategory>(raw?.categories);
@@ -332,14 +370,28 @@ export function visitorId(): string {
   }
 }
 
+/** SHA-256 hex of the visitor id, so the help-center search can count misses without the raw id. */
+export async function hashedVisitorId(): Promise<string | undefined> {
+  try {
+    const data = new TextEncoder().encode(visitorId());
+    const buf = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    return undefined;
+  }
+}
+
 export function useVoteArticle(ws: string, id: string, locale = "") {
   return useMutation({
-    mutationFn: (helpful: boolean) =>
-      api.post<unknown>(`public/${seg(ws)}/articles/${seg(id)}/vote`, {
+    mutationFn: (v: boolean | { helpful: boolean; reason?: string }) => {
+      const { helpful, reason } = typeof v === "boolean" ? { helpful: v, reason: "" } : v;
+      return api.post<unknown>(`public/${seg(ws)}/articles/${seg(id)}/vote`, {
         helpful,
+        ...(reason?.trim() ? { reason: reason.trim().slice(0, 300) } : {}),
         visitor: visitorId(),
         ...(locale ? { locale } : {}),
-      }),
+      });
+    },
     meta: { silent: true },
   });
 }
