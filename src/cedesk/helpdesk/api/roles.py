@@ -31,6 +31,10 @@ class RoleBody(Body):
         "members, roles or security: those stay with Admins.",
     )
     approve: bool = Field(default=False, description="Can be asked to approve, and decide.")
+    ai: bool = Field(
+        default=False,
+        description="Manage Cevanos AI: daily caps, autonomy, guardrails, switching AI back on.",
+    )
     scope: Scope = Field(
         default=Scope.all,
         description="all tickets; team_edit: edit the team's tickets, view the rest; "
@@ -50,6 +54,7 @@ class RoleOut(BaseModel):
     reports: bool
     settings: bool
     approve: bool
+    ai: bool
     scope: Scope
     team_id: UUID | None
     team_name: str | None

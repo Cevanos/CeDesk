@@ -1,6 +1,7 @@
 """Replay (differentiator plan #3): a rule or workflow tried on past tickets, Admin only.
-Started from Settings > Rules (`POST /rules/replay`, `POST /rules/{id}/replay`) or a
-workflow (`POST /flows/{id}/replay`); read and cancelled here."""
+Started from Settings > Rules (`POST /rules/replay`, `POST /rules/{id}/replay`), a
+workflow (`POST /flows/{id}/replay`) or the Sandbox (`POST /sandbox/replay`: its rules
+against the live ones); read and cancelled here."""
 
 from datetime import datetime
 from typing import Any, Literal
@@ -25,10 +26,20 @@ class ReplayBody(Body):
     )  # fmt: skip
 
 
+class TicketReplayBody(ReplayBody):
+    include_resolved: bool = Field(False, description="Include tickets currently resolved.")
+
+
 class ChangeOut(BaseModel):
     field: str = Field(description="status, priority, type, team or tags (tags it would add).")
-    before: str | None
-    after: str | None
+    before: str | None = Field(
+        description="The ticket's value now. A sandbox replay: the live rules' value "
+        "(tags: those only the live rules add)."
+    )
+    after: str | None = Field(
+        description="The value it would get. A sandbox replay: the Sandbox rules' value "
+        "(tags: those only the Sandbox rules add)."
+    )
 
 
 class SampleOut(BaseModel):
@@ -56,11 +67,14 @@ class ConflictOut(BaseModel):
 
 class ReplayOut(BaseModel):
     id: UUID
-    kind: Literal["rule", "flow"]
+    kind: Literal["rule", "flow", "sandbox"] = Field(
+        description="sandbox: the Sandbox's enabled rules against the enabled live rules."
+    )
     target_id: UUID | None = Field(description="The saved rule or workflow; null: unsaved.")
     target_version: int | None = Field(description="The workflow version tried.")
     name: str
     ticket_limit: int
+    include_resolved: bool = Field(description="Whether resolved tickets are eligible.")
     state: Literal["queued", "running", "done", "failed", "cancelled"]
     summary: str = Field(description="One line for the screen.")
     checked: int = Field(description="Tickets tried so far.")
@@ -70,6 +84,15 @@ class ReplayOut(BaseModel):
     conflicts: int
     samples: list[SampleOut] = Field(description="Up to 200 tickets it would change.")
     conflict_samples: list[ConflictOut] = Field(description="Up to 200 conflicts.")
+    event: str | None = Field(
+        default=None, description="A sandbox replay: the event both rule sets ran for."
+    )
+    team_counts: dict[str, dict[str, int]] = Field(
+        default_factory=dict,
+        description="A sandbox replay: where the tickets would end up, per side: "
+        '{"live": {team: n}, "draft": {team: n}}, with "No team" and "Deleted team". '
+        "Empty for other replays.",
+    )
     error: str | None
     requested_by_name: str | None
     created_at: datetime
@@ -80,8 +103,11 @@ class ReplayOut(BaseModel):
 def replay_out(row: Row) -> ReplayOut:
     data: dict[str, Any] = dict(row)
     data["summary"] = rules.summary(
-        row["state"], row["checked"], row["ticket_limit"], row["would_change"], row["conflicts"]
-    )
+        row["state"], row["checked"], row["ticket_limit"], row["would_change"],
+        row["conflicts"], kind=row["kind"],
+    )  # fmt: skip
+    if row["kind"] == rules.KIND_SANDBOX:
+        data["event"] = (row["draft"] or {}).get("event")
     return ReplayOut.model_validate(data)
 
 

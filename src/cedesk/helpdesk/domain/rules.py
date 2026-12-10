@@ -56,7 +56,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from cedesk.helpdesk.domain.sla import SlaState
+from cedesk.helpdesk.domain.sla import RULE_SLA_STATES, SlaState
 from cedesk.helpdesk.domain.tickets import (
     MAX_TAGS,
     TAG,
@@ -408,7 +408,12 @@ def parse_condition(raw: Mapping[str, Any]) -> Condition:
     if kind == "sentiment_in":
         return SentimentIn(_enums(raw, "sentiments", Sentiment))
     if kind == "sla_in":
-        return SlaIn(_enums(raw, "states", SlaState))
+        states = _enums(raw, "states", SlaState)
+        if not states <= RULE_SLA_STATES:
+            raise RuleError(
+                "A rule can't test for 'no_reply': it only applies to resolved tickets."
+            )
+        return SlaIn(states)
     if kind == "contact_field":
         return _contact_field(raw)
     if kind == "contact_vip":
@@ -887,6 +892,46 @@ def explain(rule: Rule, facts: Facts, state: State, targets: Targets) -> Explain
             state, said = act(action, state, targets.types, targets.teams, targets)
             would.append((stored_action(action), said))
     return Explained(checks, ok, would, state)
+
+
+# Rule checks: what every enabled rule did on a ticket for one event
+
+
+class CheckOutcome(StrEnum):
+    ran = "ran"  # it changed something
+    no_change = "no_change"  # it matched; there was nothing to change
+    blocked = "blocked"  # it matched; a safeguard stopped it
+    no_match = "no_match"  # its conditions didn't match
+
+
+WHY_MAX = 200
+REASON_MAX = 300
+
+
+def check_entry(
+    rule: Rule,
+    order: int,
+    outcome: CheckOutcome,
+    *,
+    reason: str | None = None,
+    facts: Facts | None = None,
+    state: State | None = None,
+) -> dict[str, Any]:
+    """One rule's line in a rule check. For `no_match`, the conditions that failed, each
+    with the same plain-words fact test mode shows (`why`), against the facts and the
+    state the decision was made on."""
+    failed = []
+    if outcome is CheckOutcome.no_match:
+        assert facts is not None and state is not None
+        failed = [
+            {"condition": stored_condition(c)["kind"], "why": why(c, facts, state)[:WHY_MAX]}
+            for c in rule.conditions
+            if not matches(c, facts, state)
+        ]
+    return {
+        "rule_id": str(rule.id), "name": rule.name, "order": order, "outcome": outcome.value,
+        "reason": reason[:REASON_MAX] if reason else None, "failed": failed,
+    }  # fmt: skip
 
 
 def run(

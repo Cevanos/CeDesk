@@ -195,6 +195,21 @@ Admins should forward to, so the page can say it. "Check DNS" reads the domain's
 DKIM (at the selector the Admin enters) and DMARC records; set `CEDESK_MAIL_SPF_INCLUDE`
 to your mail service's SPF name so it checks SPF names it.
 
+Microsoft 365 (Settings › Email › Connect Microsoft 365) uses the same credentials on the
+API and worker to connect, read, and send from a support mailbox.
+Create one multi-tenant app in
+Microsoft Entra and set `CEDESK_MICROSOFT_CLIENT_ID` and `CEDESK_MICROSOFT_CLIENT_SECRET`
+(the secret lasts 24 months at most: renew it before it expires, or every connected
+mailbox stops). Its redirect URIs are `<CEDESK_API_URL>/api/v1/microsoft/consent` and
+`<CEDESK_API_URL>/api/v1/microsoft/callback`. `CEDESK_API_URL` must be https, and system
+emails (sign-in codes, reset links) still go by SMTP from `CEDESK_MAIL_FROM_ADDRESS`. The
+customer's Microsoft admin approves the app, and must limit it to the support mailbox
+before first use.
+
+Set `"groupMembershipClaims": "DirectoryRole"` in the Entra app registration manifest
+to emit the `wids` claim for Global and Exchange administrators. A mailbox owner can also finish
+the sign-in by proving their Entra account resolves to the requested mailbox in Graph.
+
 SLA breach alerts: the worker checks once a minute and notifies the assignee and the
 Supervisors of the ticket's team when a ticket's SLA runs out. Nothing to set.
 

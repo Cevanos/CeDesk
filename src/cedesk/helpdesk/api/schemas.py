@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from cedesk.helpdesk.domain.ai_features import AiState, FeatureState
 from cedesk.helpdesk.domain.permissions import Access, Action, Role, Scope
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -90,6 +91,16 @@ class SignedInOut(BaseModel):
     )
 
 
+class AiFeatureOut(BaseModel):
+    state: FeatureState = Field(
+        description="`available`; `locked` (no working Cevanos connection: show it with "
+        "`reason` and, for Admins, a Connect Cevanos link); `no_access` (this person's role, "
+        "or an API key, can't use it); `not_built` (planned, not in this version: don't draw "
+        "a button); later `off` (AI switched off) and `paused` (Cevanos down or out of credits)."
+    )
+    reason: str | None = Field(default=None, description="What to show when not available.")
+
+
 class MeOut(BaseModel):
     member: MemberOut
     workspace: WorkspaceOut
@@ -104,9 +115,21 @@ class MeOut(BaseModel):
     )
     ai: bool = Field(
         default=False,
-        description="True: the workspace has a Cevanos connection, so show the AI buttons "
-        "(summary, improve, translate, suggested reply) and the AI card in Reports. False: "
-        "hide them; their routes answer 409 `cevanos_not_connected`.",
+        description="True: the workspace has a working Cevanos connection, so the AI features "
+        "can be used. False: show them locked (`ai_features`); their routes answer 409 "
+        "`cevanos_not_connected`.",
+    )
+    ai_state: AiState = Field(
+        default=AiState.not_connected,
+        description="The workspace's AI state: `ok`, `not_connected`, `key_unreadable` (an "
+        "Admin enters the Cevanos key again); later also `off`, `down`, `credits_exhausted`.",
+    )
+    ai_features: dict[str, AiFeatureOut] = Field(
+        default_factory=dict,
+        description="Every AI feature by key (summary, improve, translate, draft, orders, "
+        "contact, ai_report, drafts_ahead, autonomy, ...), for the person asking. Show a built "
+        "feature that isn't `available` disabled with its `reason` (e.g. \"Available with "
+        'Cevanos"); skip `not_built` ones. The server refuses anything not available anyway.',
     )
 
 

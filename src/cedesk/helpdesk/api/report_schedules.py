@@ -65,6 +65,11 @@ class SchedulePatch(Body):
     day_of_month: int | None = None
     hour: Hour | None = None
     enabled: bool | None = Field(default=None, description="Turning it on re-times it from now.")
+    include_ai_summary: bool | None = Field(
+        default=None,
+        description="Add the weekly AI summary at the top of the email (needs Cevanos; "
+        "only when the owner sees every team). Missing, the email goes out without it.",
+    )
     recipient_ids: list[UUID] | None = Field(
         default=None, min_length=1, max_length=rules.MAX_RECIPIENTS, description="The whole list."
     )
@@ -73,7 +78,7 @@ class SchedulePatch(Body):
     def not_empty(self) -> Self:
         if not self.model_fields_set:
             raise ValueError("Send at least one field to change.")
-        for name in ("name", "cadence", "hour", "enabled", "recipient_ids"):
+        for name in ("name", "cadence", "hour", "enabled", "include_ai_summary", "recipient_ids"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
         return self
@@ -101,6 +106,7 @@ class ScheduleOut(BaseModel):
     hour: int
     timezone: str = Field(description="What `hour` is in: the workspace's time zone.")
     enabled: bool = Field(description="The worker switches it off if its owner loses the right.")
+    include_ai_summary: bool = Field(description="The weekly AI summary is added to the email.")
     next_run_at: datetime
     last_sent_at: datetime | None
     last_error: str | None = Field(description="Why the last run sent nothing, if it didn't.")
@@ -126,7 +132,8 @@ def _out(caller: Caller, found: report_schedules.Schedule) -> ScheduleOut:
         target=TargetOut(report_id=r["report_id"], preset=r["preset"], label=_label(found)),
         range=r["range_preset"], cadence=r["cadence"], weekday=r["weekday"],
         day_of_month=r["day_of_month"], hour=r["hour"], timezone=found.timezone,
-        enabled=r["enabled"], next_run_at=r["next_run_at"], last_sent_at=r["last_sent_at"],
+        enabled=r["enabled"], include_ai_summary=r["include_ai_summary"],
+        next_run_at=r["next_run_at"], last_sent_at=r["last_sent_at"],
         last_error=r["last_error"], owner_id=r["owner_id"], owner_name=r["owner_name"],
         recipients=[
             RecipientOut(member_id=p["member_id"], name=p["name"]) for p in found.recipients

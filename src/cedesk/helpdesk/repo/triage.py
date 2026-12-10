@@ -11,7 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 async def settings_row(session: AsyncSession) -> RowMapping | None:
     result = await session.execute(
         text(
-            "SELECT s.topic_keywords, s.redact_cards, s.updated_at, m.name AS updated_by_name "
+            "SELECT s.topic_keywords, s.redact_cards, s.duplicate_window_days, s.updated_at, "
+            "m.name AS updated_by_name "
             "FROM hd_triage_settings s LEFT JOIN member m ON m.id = s.updated_by"
         )
     )

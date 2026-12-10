@@ -24,7 +24,10 @@ _STATS = """
     ) s ON true
 """
 _COLUMNS = (
-    "c.id, c.name, c.email, c.phone, c.organization, c.vip, c.customer_since, "
+    "c.id, c.name, c.email, c.phone, c.company_id, "
+    "CASE WHEN c.company_id IS NULL THEN NULL ELSE jsonb_build_object("
+    "'id', c.company_id, 'name', (SELECT name FROM hd_company WHERE id = c.company_id)) END "
+    "AS company, c.vip, c.customer_since, "
     "c.created_at, c.updated_at, c.erased_at, c.attributes, "
     "coalesce(s.ticket_count, 0) AS ticket_count, "
     "coalesce(s.open_ticket_count, 0) AS open_ticket_count, "
@@ -46,7 +49,8 @@ _FILTERS = """
            OR c.name ILIKE CAST(:q_like AS text) ESCAPE '!'
            OR c.email ILIKE CAST(:q_like AS text) ESCAPE '!'
            OR c.phone ILIKE CAST(:q_like AS text) ESCAPE '!'
-           OR c.organization ILIKE CAST(:q_like AS text) ESCAPE '!'
+           OR EXISTS (SELECT 1 FROM hd_company co WHERE co.id = c.company_id
+                      AND co.name ILIKE CAST(:q_like AS text) ESCAPE '!')
            OR EXISTS (SELECT 1 FROM hd_contact_alias a WHERE a.contact_id = c.id
                       AND a.email ILIKE CAST(:q_like AS text) ESCAPE '!'))
 """
@@ -159,29 +163,10 @@ async def lock(session: AsyncSession, contact_ids: Sequence[UUID]) -> None:
     )
 
 
-async def update_profile(
-    session: AsyncSession,
-    contact_id: UUID,
-    *,
-    phone: str | None,
-    organization: str | None,
-    set_phone: bool,
-    set_organization: bool,
-) -> None:
+async def set_company(session: AsyncSession, contact_id: UUID, company_id: UUID | None) -> None:
     await session.execute(
-        text(
-            "UPDATE hd_contact SET "
-            "phone = CASE WHEN :sp THEN CAST(:phone AS text) ELSE phone END, "
-            "organization = CASE WHEN :so THEN CAST(:org AS text) ELSE organization END, "
-            "updated_at = now() WHERE id = :id"
-        ),
-        {
-            "id": contact_id,
-            "phone": phone,
-            "org": organization,
-            "sp": set_phone,
-            "so": set_organization,
-        },
+        text("UPDATE hd_contact SET company_id = :company, updated_at = now() WHERE id = :id"),
+        {"id": contact_id, "company": company_id},
     )
 
 
@@ -416,6 +401,11 @@ async def move_everything(
         "other_emails": await _changed(
             session, "UPDATE hd_contact_alias SET contact_id = :s WHERE contact_id = :d", p
         ),
+        "message_authors": await _changed(
+            session,
+            "UPDATE hd_message SET author_contact_id = :s WHERE author_contact_id = :d",
+            p,
+        ),
         "merge_history": await _changed(
             session, "UPDATE hd_contact_merge SET contact_id = :s WHERE contact_id = :d", p
         ),
@@ -461,21 +451,22 @@ async def merge_profile(
     survivor_id: UUID,
     *,
     phone: str | None,
-    organization: str | None,
+    company_id: UUID | None,
     vip: bool,
     customer_since: datetime,
     attributes: Mapping[str, Any],
 ) -> None:
     await session.execute(
         text(
-            "UPDATE hd_contact SET phone = :phone, organization = :org, vip = :vip, "
+            "UPDATE hd_contact SET phone = :phone, company_id = :company, "
+            "vip = :vip, "
             "customer_since = :since, attributes = CAST(:a AS jsonb), updated_at = now() "
             "WHERE id = :id"
         ),
         {
             "id": survivor_id,
             "phone": phone,
-            "org": organization,
+            "company": company_id,
             "vip": vip,
             "since": customer_since,
             "a": json.dumps(dict(attributes)),
@@ -518,7 +509,8 @@ async def by_emails(session: AsyncSession, emails: Sequence[str]) -> dict[str, R
     into them (keyed by the address asked for)."""
     result = await session.execute(
         text(
-            "SELECT e.email AS asked, c.id, c.name, c.phone, c.organization, c.vip, "
+            "SELECT e.email AS asked, c.id, c.name, c.phone, c.company_id, c.vip, "
+            "(SELECT name FROM hd_company WHERE id = c.company_id) AS company_name, "
             "c.attributes, c.erased_at "
             "FROM unnest(CAST(:emails AS text[])) e(email) "
             "JOIN hd_contact c ON c.email = e.email OR c.id = "
@@ -536,14 +528,14 @@ async def insert_contact(
     email: str,
     name: str,
     phone: str | None,
-    organization: str | None,
+    company_id: UUID | None,
     vip: bool,
     attributes: Mapping[str, Any],
 ) -> UUID:
     result = await session.execute(
         text(
-            "INSERT INTO hd_contact (workspace_id, email, name, phone, organization, vip, "
-            "attributes) VALUES (:ws, :email, :name, :phone, :org, :vip, CAST(:a AS jsonb)) "
+            "INSERT INTO hd_contact (workspace_id, email, name, phone, company_id, vip, "
+            "attributes) VALUES (:ws, :email, :name, :phone, :company, :vip, CAST(:a AS jsonb)) "
             "RETURNING id"
         ),
         {
@@ -551,12 +543,46 @@ async def insert_contact(
             "email": email,
             "name": name,
             "phone": phone,
-            "org": organization,
+            "company": company_id,
             "vip": vip,
             "a": json.dumps(dict(attributes)),
         },
     )
     return UUID(str(result.scalar_one()))
+
+
+async def create_contact(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    email: str,
+    name: str,
+    phone: str | None,
+    company_id: UUID | None,
+    vip: bool,
+    attributes: Mapping[str, Any],
+) -> UUID | None:
+    """A new contact added by hand; None when the address got a contact meanwhile (an
+    email or ticket for it arrived a moment ago)."""
+    result = await session.execute(
+        text(
+            "INSERT INTO hd_contact (workspace_id, email, name, phone, "
+            "company_id, vip, attributes) VALUES (:ws, :email, :name, :phone, :company, "
+            ":vip, CAST(:a AS jsonb)) "
+            "ON CONFLICT (workspace_id, email) DO NOTHING RETURNING id"
+        ),
+        {
+            "ws": workspace_id,
+            "email": email,
+            "name": name,
+            "phone": phone,
+            "company": company_id,
+            "vip": vip,
+            "a": json.dumps(dict(attributes)),
+        },
+    )
+    found = result.scalar_one_or_none()
+    return UUID(str(found)) if found is not None else None
 
 
 async def update_imported(
@@ -565,20 +591,20 @@ async def update_imported(
     *,
     name: str,
     phone: str | None,
-    organization: str | None,
+    company_id: UUID | None,
     vip: bool,
     attributes: Mapping[str, Any],
 ) -> None:
     await session.execute(
         text(
-            "UPDATE hd_contact SET name = :name, phone = :phone, organization = :org, "
+            "UPDATE hd_contact SET name = :name, phone = :phone, company_id = :company, "
             "vip = :vip, attributes = CAST(:a AS jsonb), updated_at = now() WHERE id = :id"
         ),
         {
             "id": contact_id,
             "name": name,
             "phone": phone,
-            "org": organization,
+            "company": company_id,
             "vip": vip,
             "a": json.dumps(dict(attributes)),
         },

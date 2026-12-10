@@ -1,6 +1,7 @@
 """Agent status (Available, On a break, Transfers only, Offline) and routing settings."""
 
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -19,6 +20,15 @@ Skill = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Cap = Annotated[int, Field(ge=0, le=CAP_MAX)]
 _RESET = "null: follow the workspace default again."
 CAPS = ("cap_email", "cap_chat", "cap_messaging")
+
+
+class LeaveBadge(BaseModel):
+    id: UUID
+    starts_at: datetime
+    ends_at: datetime
+    status: str = Field(description="scheduled, activating or active.")
+    cover_mode: str
+    cover_name: str | None
 
 
 class AgentOut(BaseModel):
@@ -46,6 +56,9 @@ class AgentOut(BaseModel):
     works_on_team_id: UUID | None = Field(
         description="A custom role limited to one team: only that team's tickets can be "
         "given to them (a ticket of another team, or of no team, is a 422). null: any team."
+    )
+    leave: LeaveBadge | None = Field(
+        default=None, description="Their next or current planned leave, if any."
     )
 
 

@@ -23,11 +23,12 @@ from cedesk.helpdesk.domain.routing import (
 )
 from cedesk.helpdesk.domain.triage import SKILL_FOR_LANGUAGE
 from cedesk.helpdesk.repo import catalog
+from cedesk.helpdesk.repo import leave as leave_repo
 from cedesk.helpdesk.repo import routing as repo
 from cedesk.helpdesk.repo.routing import Row
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotFound
+from cedesk.helpdesk.service.errors import Conflict, Forbidden, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 
 ROUTING_FIELDS = ("status", "channels", "cap_email", "cap_chat", "cap_messaging", "skills")
@@ -113,11 +114,16 @@ async def list_agents(sm: Sessionmaker, caller: Caller) -> Sequence[Row]:
         return await repo.agents(s)
 
 
+ON_LEAVE = "You are on leave. End the leave to change your status."
+
+
 async def set_my_status(sm: Sessionmaker, caller: Caller, status: AgentStatus) -> Row:
     """Available / On a break / Transfers only / Offline. Light agents have no status."""
     if not caller.access.takes_tickets:
         raise Forbidden("Your role takes no tickets, so it has no status.")
     async with workspace_session(sm, caller.workspace_id) as s:
+        if await leave_repo.running_for_member(s, caller.member_id) is not None:
+            raise Conflict(ON_LEAVE)
         await repo.save_state(s, caller.workspace_id, caller.member_id, {"status": status.value})
         row = await repo.agent(s, caller.member_id)
     assert row is not None
@@ -144,6 +150,8 @@ async def set_routing(
             raise NotFound("Member not found.")
         if not target["takes_tickets"] and "status" in changes:
             raise Invalid("This member's role takes no tickets, so it has no status.")
+        if "status" in changes and await leave_repo.running_for_member(s, member_id) is not None:
+            raise Conflict(f"{target['name']} is on leave. End the leave to change their status.")
         await repo.save_state(s, caller.workspace_id, member_id, changes)
         row = await repo.agent(s, member_id)
         assert row is not None

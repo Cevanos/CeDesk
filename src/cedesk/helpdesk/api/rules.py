@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field
 
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep, require_settings
-from cedesk.helpdesk.api.replays import ReplayBody, ReplayOut, replay_out
+from cedesk.helpdesk.api.replays import ReplayOut, TicketReplayBody, replay_out
 from cedesk.helpdesk.api.schemas import Body
 from cedesk.helpdesk.api.workflow_schemas import (
     Actions,
@@ -132,7 +132,7 @@ async def test_saved(
     return _test_out(await rules.test_rule(sm, caller, body.ticket_id, rule_id=rule_id))
 
 
-class RuleReplayBody(ReplayBody):
+class RuleReplayBody(TicketReplayBody):
     rule: RuleDraft | None = Field(
         default=None,
         description="An unsaved rule (POST /rules/replay only): what the editor holds now.",
@@ -152,7 +152,11 @@ async def replay_draft(body: RuleReplayBody, caller: CallerDep, sm: Sessionmaker
         raise Invalid("Send the rule to replay (or use POST /rules/{id}/replay).")
     return replay_out(
         await replay.start_rule(
-            sm, caller, ticket_limit=body.ticket_limit, draft=body.rule.model_dump()
+            sm,
+            caller,
+            ticket_limit=body.ticket_limit,
+            draft=body.rule.model_dump(),
+            include_resolved=body.include_resolved,
         )
     )
 
@@ -166,10 +170,16 @@ async def replay_draft(body: RuleReplayBody, caller: CallerDep, sm: Sessionmaker
     "another replay is queued or running.",
 )
 async def replay_saved(
-    rule_id: UUID, body: ReplayBody, caller: CallerDep, sm: SessionmakerDep
+    rule_id: UUID, body: TicketReplayBody, caller: CallerDep, sm: SessionmakerDep
 ) -> ReplayOut:
     return replay_out(
-        await replay.start_rule(sm, caller, ticket_limit=body.ticket_limit, rule_id=rule_id)
+        await replay.start_rule(
+            sm,
+            caller,
+            ticket_limit=body.ticket_limit,
+            rule_id=rule_id,
+            include_resolved=body.include_resolved,
+        )
     )
 
 

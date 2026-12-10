@@ -21,7 +21,8 @@ _ACCESS = (
     "customer messages in (/inbound/tickets). admin: also teams, ticket types, saved "
     "replies, macros, rules and the help center. A key acts as the Admin who made it, "
     "within that level; it never reaches sign-in, members, roles, security, SSO, Cevanos, "
-    "imports, privacy or API keys, and never approves."
+    "imports, privacy or API keys, and never approves. ai_agent: any AI agent, through "
+    "/agent routes only (reads its teams' tickets, proposes; a person approves)."
 )
 
 
@@ -30,6 +31,11 @@ class KeyBody(Body):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX)
     ]
     access: KeyAccess = Field(description=_ACCESS)
+    team_ids: list[UUID] = Field(
+        default=[],
+        max_length=50,
+        description="ai_agent only: the teams whose tickets the agent may read. Empty: every team.",
+    )
 
 
 class KeyOut(BaseModel):
@@ -43,6 +49,7 @@ class KeyOut(BaseModel):
     last_used_at: datetime | None = Field(description="To the minute.")
     revoked_at: datetime | None
     revoked_by_name: str | None
+    team_ids: list[UUID] = Field(description="ai_agent keys: its teams (empty: every team).")
 
 
 class NewKeyOut(KeyOut):
@@ -73,7 +80,9 @@ async def list_keys(caller: CallerDep, sm: SessionmakerDep) -> list[KeyOut]:
     responses={403: {"description": "Admins only, signed in (not with a key)"}},
 )
 async def create_key(body: KeyBody, caller: CallerDep, sm: SessionmakerDep) -> NewKeyOut:
-    made = await api_keys.create_key(sm, caller, name=body.name, access=body.access)
+    made = await api_keys.create_key(
+        sm, caller, name=body.name, access=body.access, team_ids=body.team_ids
+    )
     return NewKeyOut(**made.view.__dict__, key=made.key)
 
 

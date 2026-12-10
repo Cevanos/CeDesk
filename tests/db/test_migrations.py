@@ -344,8 +344,12 @@ async def test_0059_adds_contact_details_and_recipients_and_goes_back_down(
     await asyncio.to_thread(command.upgrade, cfg, "head")
     async with owner_engine.connect() as conn:
         assert [r[0] for r in (await conn.execute(text(cols))).all()] == [
-            "hd_contact.organization", "hd_contact.phone", "hd_message.recipients"
+            "hd_contact.phone", "hd_message.recipients"
         ]  # fmt: skip
+    await asyncio.to_thread(command.downgrade, cfg, "0123")
+    async with owner_engine.connect() as conn:
+        assert "hd_contact.organization" in [r[0] for r in (await conn.execute(text(cols))).all()]
+    await asyncio.to_thread(command.upgrade, cfg, "head")
 
 
 async def test_0061_to_0064_add_the_inbox_tools_and_go_back_down(owner_engine: Any) -> None:
@@ -822,3 +826,136 @@ async def test_0086_ignores_accents_in_search_and_wont_go_down_with_a_three_part
         for table in ("hd_article", "hd_article_translation", "hd_help_center_settings"):
             forced = "SELECT relforcerowsecurity FROM pg_class WHERE relname = :t"
             assert await conn.scalar(text(forced), {"t": table}) is True
+
+
+async def test_0088_goes_down_with_webhooks_that_listen_to_incident_events(
+    owner_engine: Any,
+) -> None:
+    """Going down from 0088: a webhook that listens to incident events only is removed, one
+    that also listens to ticket events keeps those."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    cfg = alembic_config()
+    insert = (
+        "INSERT INTO hd_webhook (workspace_id, url, events, secret_sealed, secret_hint) "
+        "VALUES (:ws, 'https://hooks.example.com/x', CAST(:events AS text[]), '\\x00', 'h') "
+        "RETURNING id"
+    )
+    async with owner_engine.begin() as conn:
+        for table in ("workspace", "hd_webhook"):
+            await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+        ws = await conn.scalar(text("INSERT INTO workspace (name) VALUES ('0088') RETURNING id"))
+        only = await conn.scalar(text(insert), {"ws": ws, "events": ["incident.created"]})
+        mixed = await conn.scalar(
+            text(insert), {"ws": ws, "events": ["ticket.created", "incident.resolved"]}
+        )
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, "0087")
+        async with owner_engine.begin() as conn:  # going down turned RLS back on
+            await conn.execute(text("ALTER TABLE hd_webhook NO FORCE ROW LEVEL SECURITY"))
+            rows = dict(
+                (await conn.execute(
+                    text("SELECT id, events FROM hd_webhook WHERE workspace_id = :ws"),
+                    {"ws": ws},
+                )).all()
+            )  # fmt: skip
+        assert only not in rows
+        assert rows[mixed] == ["ticket.created"]
+    finally:
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+        async with owner_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM hd_webhook WHERE workspace_id = :ws"), {"ws": ws})
+            await conn.execute(text("DELETE FROM workspace WHERE id = :id"), {"id": ws})
+            for table in ("workspace", "hd_webhook"):
+                await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+
+
+async def test_0124_moves_organisation_text_into_companies_before_dropping_it(
+    owner_engine: Any,
+) -> None:
+    """No organisation text is lost: an unlinked contact joins the company of that name
+    (spaces and case ignored, also against a name saved with odd spaces), made when missing;
+    erased contacts are left alone; going down fills the text back from the company."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    tables = ("workspace", "hd_contact", "hd_company")
+    cfg = alembic_config()
+    await empty_archive_async()
+    try:
+        await asyncio.to_thread(command.downgrade, cfg, "0123")
+        async with owner_engine.begin() as conn:
+            for table in tables:
+                await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+            ws = await conn.scalar(
+                text("INSERT INTO workspace (name) VALUES ('Before 0124') RETURNING id")
+            )
+            await conn.execute(
+                text("INSERT INTO hd_company (workspace_id, name) VALUES (:ws, 'Acme  Corp')"),
+                {"ws": ws},
+            )
+            for email, org, erased in (
+                ("ana@x.test", " acme\u00a0corp ", False),
+                ("bo@x.test", "Globex", False),
+                ("cy@x.test", "GLOBEX", False),
+                ("dee@x.test", "   ", False),
+                ("gone@x.test", "Ghost", True),
+            ):
+                await conn.execute(
+                    text(
+                        "INSERT INTO hd_contact (workspace_id, email, name, organization, "
+                        "erased_at) VALUES (:ws, :email, :email, :org, "
+                        "CASE WHEN :erased THEN now() END)"
+                    ),
+                    {"ws": ws, "email": email, "org": org, "erased": erased},
+                )
+            await conn.execute(  # the oldest contact's spelling names a new company
+                text(
+                    "UPDATE hd_contact SET created_at = now() - interval '1 day' "
+                    "WHERE email = 'bo@x.test'"
+                )
+            )
+            for table in tables:
+                await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+        await asyncio.to_thread(command.upgrade, cfg, "head")
+
+        async def companies_of(conn: Any) -> dict[str, str | None]:
+            rows = await conn.execute(
+                text(
+                    "SELECT c.email, co.name FROM hd_contact c LEFT JOIN hd_company co "
+                    "ON co.id = c.company_id WHERE c.workspace_id = :ws"
+                ),
+                {"ws": ws},
+            )
+            return dict(rows.all())
+
+        async with owner_engine.begin() as conn:
+            for table in tables:
+                await conn.execute(text(f"ALTER TABLE {table} NO FORCE ROW LEVEL SECURITY"))
+            assert await companies_of(conn) == {
+                "ana@x.test": "Acme  Corp",
+                "bo@x.test": "Globex",
+                "cy@x.test": "Globex",
+                "dee@x.test": None,
+                "gone@x.test": None,
+            }
+            names = await conn.scalars(
+                text("SELECT name FROM hd_company WHERE workspace_id = :ws ORDER BY name"),
+                {"ws": ws},
+            )
+            assert list(names) == ["Acme  Corp", "Globex"]
+            await conn.rollback()
+        await asyncio.to_thread(command.downgrade, cfg, "0123")
+        async with owner_engine.begin() as conn:
+            await conn.execute(text("ALTER TABLE hd_contact NO FORCE ROW LEVEL SECURITY"))
+            orgs = await conn.execute(
+                text("SELECT email, organization FROM hd_contact WHERE workspace_id = :ws"),
+                {"ws": ws},
+            )
+            assert dict(orgs.all())["ana@x.test"] == "Acme  Corp"
+            await conn.rollback()
+    finally:
+        await asyncio.to_thread(command.upgrade, cfg, "head")

@@ -5,7 +5,7 @@ topic: automation
 order: 8
 summary: Give tickets a topic from keywords, and hide card numbers customers send.
 status: draft
-updated: 2026-11-24
+updated: 2026-11-25
 who: Admins
 plan: All workspaces
 routes:
@@ -24,6 +24,10 @@ Triage gives each new ticket a topic. Agents see it as a chip and can filter by 
 Go to **Settings › Service › Topics & redaction**. There are four topics, each with a list of keywords: Refund / return, Billing, Delivery and App problem. A ticket gets a topic when its subject or first message contains one of the words. With none of the words, it is a "General question".
 
 Edit the words to match how your customers write, including other languages. **Reset to built-in lists** goes back to the defaults. New words apply from the next customer message, and a ticket's topic is worked out again when its customer writes again.
+
+## Look back for duplicates
+
+Topics also help spot a customer's possible duplicate tickets. **Look back for duplicates** (1 to 30 days, default 7) is how far back CeDesk reads the customer's other open tickets. See [See one customer's issue across tickets](../working-with-tickets/one-customer-one-issue.md).
 
 ## Card redaction
 

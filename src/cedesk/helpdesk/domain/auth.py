@@ -15,6 +15,10 @@ LOCKOUT = timedelta(minutes=15)
 PASSWORD_MIN, PASSWORD_MAX = 10, 128
 
 
+AI_MEMBER = UUID(int=0)  # the AI's member id in a Caller: no member row has it
+AI_NAME = "Cevanos AI (automatic)"
+
+
 @dataclass(frozen=True)
 class Caller:
     """The signed-in member behind a request. The workspace comes only from here."""
@@ -38,6 +42,9 @@ class Caller:
     api_key_id: UUID | None = None
     api_key_name: str | None = None
     api_key_access: str | None = None
+    # The AI acting by itself (autonomy Automatic, plan R7): the action it carries out.
+    # Its rights are only that action's; `member_id` is AI_MEMBER, never a person.
+    ai_action_id: UUID | None = None
 
     def __post_init__(self) -> None:
         if self.access is None:
@@ -48,7 +55,9 @@ class Caller:
 
     def acting(self, name: str) -> str:
         """The name for system lines and the audit log: "Neha", or, through a key,
-        'Neha (API key "Shopify sync")'."""
+        'Neha (API key "Shopify sync")', or "Cevanos AI (automatic)"."""
+        if self.ai_action_id is not None:
+            return AI_NAME
         if self.api_key_name is None:
             return name
         return f'{name} (API key "{self.api_key_name}")'

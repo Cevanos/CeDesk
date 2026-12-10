@@ -114,10 +114,14 @@ def subject(workspace: str, schedule: str) -> str:
 
 def email_body(
     *, schedule: str, report: str, period: str, total: str, rows: list[tuple[str, str]],
-    more: int, notes: list[str], link: str,
+    more: int, notes: list[str], link: str, summary: str | None = None,
 ) -> str:  # fmt: skip
-    """The plain-text email: the numbers, a link to the full report, how to stop."""
-    lines = [f"{schedule}", "", f"Report: {report}", f"Period: {period}", f"Total: {total}"]
+    """The plain-text email: the numbers, a link to the full report, how to stop; the
+    weekly AI summary first when the schedule opted in (`summary`)."""
+    lines = [f"{schedule}", ""]
+    if summary:
+        lines += [summary, ""]
+    lines += [f"Report: {report}", f"Period: {period}", f"Total: {total}"]
     if rows:
         lines += ["", *[f"  {label}: {value}" for label, value in rows]]
         if more:

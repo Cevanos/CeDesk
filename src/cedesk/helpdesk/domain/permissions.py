@@ -62,6 +62,14 @@ class Action(StrEnum):
     # a custom role or an API key: one send reaches thousands of customers and a bad one
     # hurts the sender reputation of the workspace's support email too.
     manage_campaigns = "manage_campaigns"
+    # Incidents (differentiator plan #6): open, change, dismiss and resolve incidents, and
+    # send one update to all their customers. Admins and Supervisors; not a custom-role
+    # right yet.
+    manage_incidents = "manage_incidents"
+    # Cevanos AI (AI-native plan G3): daily caps, autonomy, guardrails, switching AI back
+    # on. Admins, and custom roles with the `ai` right; never an API key. Reading usage is
+    # `reports`; switching AI off is also allowed to Supervisors (`approve`).
+    manage_ai = "manage_ai"
 
 
 class Scope(StrEnum):
@@ -92,6 +100,7 @@ _SUPERVISOR = _AGENT | {
     Action.share_views,
     Action.merge_contacts,
     Action.manage_segments,
+    Action.manage_incidents,
 }
 
 ROLE_ACTIONS: dict[Role, frozenset[Action]] = {
@@ -105,6 +114,7 @@ ROLE_ACTIONS: dict[Role, frozenset[Action]] = {
         Action.manage_contacts,
         Action.export_contacts,
         Action.manage_campaigns,
+        Action.manage_ai,
     },
 }
 
@@ -136,6 +146,7 @@ RIGHTS: dict[str, frozenset[Action]] = {
         }
     ),
     "approve": frozenset({Action.approve}),
+    "ai": frozenset({Action.manage_ai}),
 }
 
 
@@ -176,11 +187,11 @@ def built_in(role: Role) -> Access:
 
 
 def custom(row: Mapping[Any, Any]) -> Access:
-    """From an `hd_role` row (columns reply, assign_any, reports, settings, approve,
+    """From an `hd_role` row (columns reply, assign_any, reports, settings, approve, ai,
     scope, team_id, and the joined team_name and role_name)."""
     actions = set(_CUSTOM_BASE)
     for right, allows in RIGHTS.items():
-        if row[right]:
+        if row.get(right):
             actions |= allows
     return Access(
         role=Role.custom,

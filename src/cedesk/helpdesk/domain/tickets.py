@@ -51,13 +51,16 @@ SOURCE = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")  # "cevanos", "intercom", "email
 class Sort(StrEnum):
     """Ticket list orders. `priority`: Open and Pending most urgent first, then oldest;
     Resolved after them, newest resolved first. `sla`: Open and Pending by SLA time left,
-    soonest due (or most overdue) first; Resolved after them, newest resolved first (T9)."""
+    soonest due (or most overdue) first; Resolved after them, newest resolved first (T9).
+    `waiting`: tickets the customer is waiting on (`waiting_since`, not resolved) first,
+    the one waiting longest on top; then every other ticket, most recently updated first."""
 
     priority = "priority"
     sla = "sla"
     newest = "newest"
     oldest = "oldest"
     updated = "updated"  # most recently changed first
+    waiting = "waiting"
 
 
 class FieldKind(StrEnum):
@@ -242,6 +245,7 @@ CURSOR_SHAPE: dict[Sort, tuple[str, ...]] = {
     Sort.newest: ("decimal", "int"),
     Sort.oldest: ("decimal", "int"),
     Sort.updated: ("decimal", "int"),
+    Sort.waiting: ("int", "decimal", "int"),
 }
 
 
@@ -302,7 +306,10 @@ def parse_if_match(header: str) -> datetime | None:
 
 SCOPES = ("everyone", "mine", "unassigned")
 Q_MAX = 200
-FILTER_KEYS = ("status", "scope", "priority", "team", "q", "sort", "imported", "snoozed")
+FILTER_KEYS = (
+    "status", "scope", "priority", "team", "company_id", "q", "sort", "imported", "snoozed",
+    "waiting",
+)  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -311,10 +318,14 @@ class ListFilters:
     scope: str = "everyone"
     priority: Priority | None = None
     team: UUID | None = None
+    company_id: UUID | None = None
     q: str | None = None
     sort: Sort = Sort.priority
     imported: str | None = None  # `any` or one source
     snoozed: bool | None = None  # True: only snoozed tickets; False: none of them
+    # True: only unresolved tickets whose customer wrote last (differentiator plan #2);
+    # False: none of them.
+    waiting: bool | None = None
 
     @property
     def sources(self) -> list[str] | None:
@@ -341,10 +352,12 @@ def list_filters(
     scope: str = "everyone",
     priority: Priority | None = None,
     team: UUID | None = None,
+    company_id: UUID | None = None,
     q: str | None = None,
     sort: Sort = Sort.priority,
     imported: str | None = None,
     snoozed: bool | None = None,
+    waiting: bool | None = None,
 ) -> ListFilters:
     """Checks what the list route was given (raises FieldError)."""
     if scope not in SCOPES:
@@ -354,7 +367,9 @@ def list_filters(
         raise FieldError(f"q is at most {Q_MAX} characters.")
     if imported is not None and imported != "any" and imported not in IMPORT_SOURCES:
         raise FieldError("imported is any, or one of: " + ", ".join(IMPORT_SOURCES) + ".")
-    return ListFilters(status, scope, priority, team, q, sort, imported, snoozed)
+    return ListFilters(
+        status, scope, priority, team, company_id, q, sort, imported, snoozed, waiting
+    )
 
 
 def _enum[E: StrEnum](kind: type[E], key: str, value: object) -> E:
@@ -383,16 +398,16 @@ def filters_from_json(raw: Mapping[str, object]) -> ListFilters:
             args[key] = _enum(Priority, key, value)
         elif key == "sort":
             args[key] = _enum(Sort, key, value)
-        elif key == "team":
+        elif key in ("team", "company_id"):
             try:
                 args[key] = UUID(str(value)) if isinstance(value, str) else None
             except ValueError:
                 args[key] = None
             if args[key] is None:
-                raise FieldError("team is a team id.")
-        elif key == "snoozed":
+                raise FieldError(f"{key} is an id.")
+        elif key in ("snoozed", "waiting"):
             if not isinstance(value, bool):
-                raise FieldError("snoozed is true or false.")
+                raise FieldError(f"{key} is true or false.")
             args[key] = value
         else:  # scope, q, imported: text
             if not isinstance(value, str):

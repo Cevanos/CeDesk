@@ -26,6 +26,14 @@ ACTIVE = ("queued", "running")
 
 FIELDS = ("status", "priority", "type", "team")  # what two rules can disagree on
 
+# Sandbox replay: every enabled live rule against every enabled sandbox rule, both taken
+# when the replay starts (the snapshot), for the `created` event, on the same tickets.
+KIND_SANDBOX = "sandbox"
+SANDBOX_NAME = "Sandbox vs live"
+SANDBOX_EVENT = "created"
+NO_TEAM = "No team"
+DELETED_TEAM = "Deleted team"
+
 
 @dataclass(frozen=True)
 class Change:
@@ -66,6 +74,37 @@ def changes(before: State, after: State, names: Mapping[str, Mapping[UUID, str]]
     if added:
         out.append(Change("tags", None, ", ".join(added)))
     return out
+
+
+def set_changes(
+    live: State, draft: State, before: State, names: Mapping[str, Mapping[UUID, str]]
+) -> list[Change]:
+    """Where the live rules and the sandbox rules leave one ticket differently, as
+    `before` = live, `after` = draft. Tags: `before` the tags only the live rules add,
+    `after` the tags only the sandbox rules add (each None when there are none)."""
+    out = [
+        Change(f, _value(live, f, names), _value(draft, f, names))
+        for f in FIELDS
+        if _raw(live, f) != _raw(draft, f)
+    ]
+    live_added = [t for t in live.tags if t not in before.tags and t not in draft.tags]
+    draft_added = [t for t in draft.tags if t not in before.tags and t not in live.tags]
+    if live_added or draft_added:
+        out.append(Change("tags", ", ".join(live_added) or None, ", ".join(draft_added) or None))
+    return out
+
+
+def team_name(state: State, teams: Mapping[UUID, str]) -> str:
+    """The team a ticket ends in, for the live/draft team counts."""
+    if state.team_id is None:
+        return NO_TEAM
+    return teams.get(state.team_id, DELETED_TEAM)
+
+
+def count_team(counts: dict[str, dict[str, int]], side: str, name: str) -> None:
+    """One ticket more for `name` on `side` ("live" or "draft")."""
+    tally = counts.setdefault(side, {})
+    tally[name] = tally.get(name, 0) + 1
 
 
 @dataclass(frozen=True)
@@ -130,7 +169,9 @@ def check_limit(limit: int) -> int:
     return limit
 
 
-def summary(state: str, checked: int, limit: int, would_change: int, conflicts: int) -> str:
+def summary(
+    state: str, checked: int, limit: int, would_change: int, conflicts: int, kind: str = "rule"
+) -> str:
     """One line for the screen."""
     if state in ACTIVE:
         return f"Checked {checked} of up to {limit} tickets so far."
@@ -138,5 +179,7 @@ def summary(state: str, checked: int, limit: int, would_change: int, conflicts: 
         return f"Cancelled after {checked} tickets."
     if state == "failed":
         return f"Stopped after {checked} tickets."
+    if kind == KIND_SANDBOX:
+        return f"Would end differently on {would_change} of {checked} tickets."
     tail = f", {conflicts} conflicts with other rules" if conflicts else ""
     return f"Would change {would_change} of {checked} tickets{tail}."

@@ -68,6 +68,10 @@ def _create_workspace(args: argparse.Namespace) -> int:
 
 SWEEP_EVERY_SECONDS = 600  # expired idempotency keys
 SLA_ALERT_EVERY_SECONDS = 60  # SLA breach alerts (md W14)
+# New tickets join active incidents, then spikes become suggested incidents (plan #6).
+INCIDENTS_EVERY_SECONDS = 120
+AI_PROBE_EVERY_SECONDS = 60  # a paused Cevanos is checked once a minute
+AI_JOBS_EVERY_SECONDS = 10  # background AI work: each pass looks at every workspace
 RETENTION_EVERY_SECONDS = 24 * 3600  # deleting old resolved tickets (md O2): at start, then daily
 
 
@@ -327,25 +331,51 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.domain import signup as signup_rules
     from cedesk.helpdesk.domain.limits import parse_plans
     from cedesk.helpdesk.service import limits as plan_limits
+    from cedesk.helpdesk.service.agent import expire_everywhere as expire_proposals
+    from cedesk.helpdesk.service.ai_autonomy import expire_everywhere as expire_ai_suggestions
+    from cedesk.helpdesk.service.ai_cross_language import HANDLERS as cross_language_handlers
+    from cedesk.helpdesk.service.ai_drafts import HANDLERS as ai_draft_handlers
+    from cedesk.helpdesk.service.ai_jobs import Handler as AiHandler
+    from cedesk.helpdesk.service.ai_jobs import prune_everywhere as prune_ai_jobs
+    from cedesk.helpdesk.service.ai_jobs import run_due as run_ai_jobs
+    from cedesk.helpdesk.service.ai_learning import prune_everywhere as prune_edit_examples
+    from cedesk.helpdesk.service.ai_simulation import prune_everywhere as prune_simulations
+    from cedesk.helpdesk.service.ai_simulation import run_due as run_simulations
+    from cedesk.helpdesk.service.ai_state import probe_due as probe_cevanos
+    from cedesk.helpdesk.service.ai_summary import HANDLERS as summary_handlers
+    from cedesk.helpdesk.service.ai_summary import run_due as run_summaries
     from cedesk.helpdesk.service.apps import slack_bound
     from cedesk.helpdesk.service.archive import run_archive
+    from cedesk.helpdesk.service.ask import prune_everywhere as prune_asks
     from cedesk.helpdesk.service.auto_close import run_auto_close
     from cedesk.helpdesk.service.automation import prune_everywhere as prune_runs
     from cedesk.helpdesk.service.automation import resume_due
     from cedesk.helpdesk.service.backlog import prune_everywhere as prune_backlog
     from cedesk.helpdesk.service.backlog import run_snapshots
+    from cedesk.helpdesk.service.briefing import HANDLERS as briefing_handlers
+    from cedesk.helpdesk.service.bulk import prune_everywhere as prune_bulk
     from cedesk.helpdesk.service.campaigns import run_due as send_campaigns
     from cedesk.helpdesk.service.cevanos import CevanosHandler, ChatPoller
     from cedesk.helpdesk.service.csat import CsatHandler
     from cedesk.helpdesk.service.delivery import Handler, deliver_due
     from cedesk.helpdesk.service.email import send_due
     from cedesk.helpdesk.service.email_in import poll
+    from cedesk.helpdesk.service.handover_insights import HANDLERS as handover_handlers
+    from cedesk.helpdesk.service.handover_insights import run_due as run_handover_insights
     from cedesk.helpdesk.service.help_domain import recheck_everywhere
+    from cedesk.helpdesk.service.help_gaps import HANDLERS as gap_handlers
+    from cedesk.helpdesk.service.help_gaps import prune_everywhere as prune_search_misses
+    from cedesk.helpdesk.service.help_gaps import run_due as run_help_gaps
     from cedesk.helpdesk.service.idempotency import sweep_everywhere
     from cedesk.helpdesk.service.imports.framework import make_importers, retry_policy
     from cedesk.helpdesk.service.imports.framework import run_due as run_imports
+    from cedesk.helpdesk.service.incidents import detect_everywhere as detect_incidents
     from cedesk.helpdesk.service.jira import make_post
+    from cedesk.helpdesk.service.leave import prune_everywhere as prune_leaves
+    from cedesk.helpdesk.service.leave import run_everywhere as run_leave
     from cedesk.helpdesk.service.limits import remove_expired_retention_exports, run_retention
+    from cedesk.helpdesk.service.microsoft_mail import MicrosoftMailer, poll_microsoft
+    from cedesk.helpdesk.service.ops import beat as worker_beat
     from cedesk.helpdesk.service.password_reset import Sender
     from cedesk.helpdesk.service.portal_notice import PortalNoticeHandler
     from cedesk.helpdesk.service.privacy import remove_expired_exports
@@ -354,10 +384,15 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.replay import run_due as run_replays
     from cedesk.helpdesk.service.report_schedules import run_scheduled_reports
     from cedesk.helpdesk.service.scanning import scan_due
+    from cedesk.helpdesk.service.scheduled_replies import (
+        prune_everywhere as prune_scheduled_replies,
+    )
+    from cedesk.helpdesk.service.scheduled_replies import run_everywhere as run_scheduled_replies
     from cedesk.helpdesk.service.security_alerts import SecurityAlertHandler
     from cedesk.helpdesk.service.signup_mail import run_lane
     from cedesk.helpdesk.service.sla import refresh_everywhere
     from cedesk.helpdesk.service.sla_alerts import alert_everywhere
+    from cedesk.helpdesk.service.sla_outcomes import record_everywhere as record_sla
     from cedesk.helpdesk.service.slack_alerts import SlackAlertHandler
     from cedesk.helpdesk.service.snooze import wake_everywhere
     from cedesk.helpdesk.service.stream import prune_everywhere as prune_stream
@@ -366,6 +401,7 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.webhooks import prune_everywhere as prune_webhooks
     from cedesk.helpdesk.service.webhooks import send_due as send_webhooks
     from cedesk.mail import MailboxError, make_mailbox, make_mailer
+    from cedesk.microsoft_client import make_microsoft
     from cedesk.push_client import FcmClient, PushConfigError
     from cedesk.scanning import make_scanner
     from cedesk.settings import Env, ScanBackend, get_settings
@@ -405,6 +441,15 @@ def _worker(once: bool) -> int:
         sm = make_sessionmaker(engine)
         mailer = make_mailer(settings)
         mailbox = make_mailbox(settings)
+        microsoft = make_microsoft(settings)
+        microsoft_mailer = MicrosoftMailer(sm, microsoft) if microsoft is not None else None
+        microsoft_poll: asyncio.Task[int] | None = None
+        poll_from = 0  # where the next Microsoft pass starts in the workspace list
+        send_from = 0  # the same for the email sending pass
+        poll_started = float("-inf")
+        # A mailbox is only due every `microsoft_poll_seconds`, so a pass on every worker tick
+        # would just ask the database about every workspace for nothing.
+        poll_gap = max(2.0, settings.microsoft_poll_seconds / 6)
         store = make_store(settings)  # files on replies out, files in customer emails
         scanner = make_scanner(settings)
         # Outbox handlers. The Cevanos one does nothing for a
@@ -425,6 +470,19 @@ def _worker(once: bool) -> int:
             WebhookFanout(sm),  # queues one delivery per webhook; send_webhooks sends them
         ]
         sealer = Sealer(settings.secret_key.get_secret_value())
+        # A workspace's own email providers (email provider plan): off, emails queued for a
+        # provider wait and then fail; they never go another way.
+        from cedesk.helpdesk.service import email_providers as providers_service
+
+        provider_options = providers_service.Options(
+            allow_private=settings.email_provider_allow_private_hosts
+        )
+        providers = (
+            providers_service.ProviderSenders(sm, sealer, provider_options)
+            if settings.email_providers_enabled
+            else None
+        )
+        mailboxes_at = 0.0
         # Slack alerts for Urgent and High tickets, when the workspace installed the app.
         handlers.append(
             SlackAlertHandler(sm, sealer, make_post, slack_bound, app_url=settings.app_url)
@@ -436,6 +494,17 @@ def _worker(once: bool) -> int:
         )
         swept_at = 0.0
         alerted_at = 0.0
+        detected_at = 0.0
+        probed_at = 0.0
+        ai_jobs_at = 0.0
+        ai_handlers: dict[str, AiHandler] = {
+            **ai_draft_handlers,
+            **briefing_handlers,
+            **summary_handlers,
+            **cross_language_handlers,
+            **gap_handlers,
+            **handover_handlers,
+        }  # one per AI work kind
         retained_at = -float(RETENTION_EVERY_SECONDS)  # due at the first pass
         logger.info("worker started", extra={"event": settings.mail_backend.value})
         # Self-service sign-up codes go out on their own lane, beside this loop, so no job
@@ -473,6 +542,23 @@ def _worker(once: bool) -> int:
             logger.exception("SLA refresh at start failed")
         try:
             while True:
+                if (
+                    microsoft is not None
+                    and (microsoft_poll is None or microsoft_poll.done())
+                    and time.monotonic() - poll_started >= poll_gap
+                ):
+                    if microsoft_poll is not None:
+                        poll_from = await microsoft_poll
+                    poll_started = time.monotonic()
+                    if once:
+                        poll_from = await poll_microsoft(
+                            sm, microsoft, store, settings, start=poll_from
+                        )
+                    else:
+                        microsoft_poll = asyncio.create_task(
+                            poll_microsoft(sm, microsoft, store, settings, start=poll_from),
+                            name="microsoft-mail",
+                        )
                 if mailbox is not None:
                     try:
                         received = await poll(sm, mailbox, store, settings.attachment_max_bytes)
@@ -482,6 +568,24 @@ def _worker(once: bool) -> int:
                     if received:
                         outcomes = ", ".join(sorted(r.outcome.value for r in received))
                         logger.info(f"emails in: {outcomes}", extra={"event": "email_in"})
+                if providers is not None and time.monotonic() - mailboxes_at >= 10:
+                    mailboxes_at = time.monotonic()
+                    try:
+                        read = await providers_service.poll_mailboxes(
+                            sm, sealer, provider_options,
+                            every_seconds=settings.email_provider_imap_seconds,
+                            max_bytes=settings.inbound_email_max_bytes, store=store,
+                            file_max_bytes=settings.attachment_max_bytes,
+                        )  # fmt: skip
+                    except Exception:
+                        logger.exception("provider mailbox pass failed")
+                    else:
+                        if read.received or read.failed or read.skipped:
+                            logger.info(
+                                f"provider mailboxes: {read.received} emails in, "
+                                f"{read.skipped} too large, {read.failed} not read",
+                                extra={"event": "email_in"},
+                            )
                 if scanner is not None:  # before sending: emailed files must be clean
                     scanned = await scan_due(sm, store, scanner)
                     if scanned.infected or scanned.failed:
@@ -514,13 +618,27 @@ def _worker(once: bool) -> int:
                         f"{outbox.failed} failed",
                         extra={"event": "outbox"},
                     )
-                result = await send_due(sm, mailer, store=store, scanning=scanner is not None)
+                result = await send_due(
+                    sm,
+                    mailer,
+                    store=store,
+                    scanning=scanner is not None,
+                    microsoft_send=microsoft_mailer.send if microsoft_mailer else None,
+                    start=send_from,
+                    providers=providers,
+                )
+                send_from = result.next_start
                 if result.sent or result.retrying or result.failed:
                     logger.info(
                         f"emails: {result.sent} sent, {result.retrying} retrying, "
-                        f"{result.failed} failed",
+                        f"{result.failed} failed, {result.deferred} deferred",
                         extra={"event": "email"},
                     )
+                if result.by_provider:  # through email providers: sent, and failures by code
+                    counts = ", ".join(f"{n} {k}" for k, n in sorted(result.by_provider.items()))
+                    logger.info(f"email providers: {counts}",
+                                extra={"event": "email_provider",
+                                       "outcomes": result.by_provider})  # fmt: skip
                 # Campaign emails (plan phase 6) after the ticket emails, so a reply never
                 # waits behind a campaign; each workspace within its per-minute limit.
                 try:
@@ -572,6 +690,13 @@ def _worker(once: bool) -> int:
                     logger.exception("Replays failed")
                 if replayed:
                     logger.info(f"Replay pages: {replayed}", extra={"event": "automation"})
+                try:  # autonomy tests on stored AI actions (AI-native plan W2)
+                    simulated = await run_simulations(sm)
+                except Exception:
+                    simulated = 0
+                    logger.exception("Autonomy tests failed")
+                if simulated:
+                    logger.info(f"Autonomy test pages: {simulated}", extra={"event": "ai"})
                 if time.monotonic() - alerted_at > SLA_ALERT_EVERY_SECONDS:
                     try:
                         breached = await alert_everywhere(sm)
@@ -580,6 +705,13 @@ def _worker(once: bool) -> int:
                         logger.exception("SLA breach alerts failed")
                     if breached:
                         logger.info(f"SLA breaches alerted: {breached}", extra={"event": "sla"})
+                    try:  # SLA results as they happen, for "Why this SLA?" (whitespace task 5)
+                        recorded = await record_sla(sm)
+                    except Exception:
+                        recorded = 0
+                        logger.exception("Recording SLA outcomes failed")
+                    if recorded:
+                        logger.info(f"SLA outcomes recorded: {recorded}", extra={"event": "sla"})
                     try:
                         overdue = await alert_tasks(sm)
                     except Exception:
@@ -594,6 +726,23 @@ def _worker(once: bool) -> int:
                         logger.exception("Waking snoozed tickets failed")
                     if woke:
                         logger.info(f"Snoozed tickets woke: {woke}", extra={"event": "snooze"})
+                    try:
+                        scheduled_sent = await run_scheduled_replies(sm)
+                    except Exception:
+                        scheduled_sent = 0
+                        logger.exception("Sending scheduled replies failed")
+                    if scheduled_sent:
+                        logger.info(
+                            f"Scheduled replies handled: {scheduled_sent}",
+                            extra={"event": "scheduled_reply"},
+                        )
+                    try:  # planned leave: start, hand tickets over, end (item 23)
+                        leave_done = await run_leave(sm)
+                    except Exception:
+                        leave_done = 0
+                        logger.exception("Running planned leave failed")
+                    if leave_done:
+                        logger.info(f"Leave steps done: {leave_done}", extra={"event": "leave"})
                     try:  # scheduled report emails that are due (feature-gap plan 3.5)
                         reports_sent = await run_scheduled_reports(
                             sm,
@@ -610,6 +759,24 @@ def _worker(once: bool) -> int:
                             f"Report emails queued: {reports_sent}", extra={"event": "reports"}
                         )
                     alerted_at = time.monotonic()
+                if time.monotonic() - detected_at > INCIDENTS_EVERY_SECONDS:
+                    try:  # spikes of tickets about one problem (differentiator #6)
+                        suggested = await detect_incidents(sm)
+                    except Exception:
+                        suggested = 0
+                        logger.exception("Incident detection failed")
+                    if suggested:
+                        logger.info(f"Incidents suggested: {suggested}",
+                                    extra={"event": "incidents"})  # fmt: skip
+                    try:  # AI agents' proposals nobody decided in 24 hours (plan #8)
+                        expired = await expire_proposals(sm)
+                    except Exception:
+                        expired = 0
+                        logger.exception("Expiring AI proposals failed")
+                    if expired:
+                        logger.info(f"AI proposals expired: {expired}",
+                                    extra={"event": "ai_agent"})  # fmt: skip
+                    detected_at = time.monotonic()
                 if time.monotonic() - swept_at > SWEEP_EVERY_SECONDS:
                     await sweep_everywhere(sm)
                     try:  # customer exports past their 7 days (S11)
@@ -643,8 +810,48 @@ def _worker(once: bool) -> int:
                         await prune_replays(sm)
                     except Exception:
                         logger.exception("Pruning old replays failed")
+                    try:  # "ask or tell" sentences past their 30 days (AI-native plan 6)
+                        await prune_asks(sm)
+                    except Exception:
+                        logger.exception("Pruning old asks failed")
+                    try:  # autonomy tests past their 30 days (AI-native plan W2)
+                        await prune_simulations(sm)
+                    except Exception:
+                        logger.exception("Pruning old autonomy tests failed")
+                    try:  # AI learning examples past their 180 days (AI-native plan 12)
+                        await prune_edit_examples(sm)
+                    except Exception:
+                        logger.exception("Pruning old AI learning examples failed")
+                    try:  # help-center searches past their 90 days (AI-native plan 9)
+                        await prune_search_misses(sm)
+                    except Exception:
+                        logger.exception("Pruning old help-center searches failed")
+                    try:  # ended AI jobs past their 30 days (AI-native plan 3.2)
+                        await prune_ai_jobs(sm)
+                    except Exception:
+                        logger.exception("Pruning old AI jobs failed")
+                    try:  # AI suggestions nobody acted on within 24 hours (plan G6)
+                        await expire_ai_suggestions(sm)
+                    except Exception:
+                        logger.exception("Expiring AI suggestions failed")
+                    try:  # bulk edits past their 7 days (whitespace task 4)
+                        await prune_bulk(sm)
+                    except Exception:
+                        logger.exception("Pruning old bulk edits failed")
+                    try:  # email provider delivery events past their 90 days
+                        await providers_service.prune_events_everywhere(sm)
+                    except Exception:
+                        logger.exception("Pruning old email provider events failed")
                     swept_at = time.monotonic()
                 if time.monotonic() - retained_at > RETENTION_EVERY_SECONDS:
+                    try:
+                        await prune_scheduled_replies(sm)
+                    except Exception:
+                        logger.exception("Pruning scheduled replies failed")
+                    try:
+                        await prune_leaves(sm)
+                    except Exception:
+                        logger.exception("Pruning old leaves failed")
                     try:  # resolved tickets past the archive age to the archive (md O3)
                         moved = await run_archive(sm)
                         if moved:
@@ -672,6 +879,36 @@ def _worker(once: bool) -> int:
                     except Exception:
                         logger.exception("Checking help center domains failed")
                     retained_at = time.monotonic()
+                if time.monotonic() - probed_at > AI_PROBE_EVERY_SECONDS:
+                    try:  # is a paused Cevanos back? (AI-native plan 3.7)
+                        await probe_cevanos(sm, cevanos)
+                    except Exception:
+                        logger.exception("Probing Cevanos failed")
+                    probed_at = time.monotonic()
+                if time.monotonic() - ai_jobs_at > AI_JOBS_EVERY_SECONDS:
+                    try:  # last week's summary, when its day and hour came (AI-native plan 7)
+                        await run_summaries(sm, cevanos)
+                    except Exception:
+                        logger.exception("Weekly summaries failed")
+                    try:  # last week's handovers grouped, once a week (AI-native plan W1)
+                        await run_handover_insights(sm, cevanos)
+                    except Exception:
+                        logger.exception("Handover insights failed")
+                    try:  # help-center gaps, once a day per connected workspace (plan 9)
+                        await run_help_gaps(sm, cevanos)
+                    except Exception:
+                        logger.exception("Help-center gaps failed")
+                    try:  # background AI work (AI-native plan 3.2); waits while AI is paused
+                        ran = await run_ai_jobs(sm, cevanos, ai_handlers)
+                        if ran:
+                            logger.info(f"AI jobs: {ran}", extra={"event": "ai_job"})
+                    except Exception:
+                        logger.exception("Running AI jobs failed")
+                    ai_jobs_at = time.monotonic()
+                try:  # the control center tells a stopped worker by this (plan #10)
+                    await worker_beat(sm)
+                except Exception:
+                    logger.exception("Worker heartbeat failed")
                 if once:
                     return
                 await asyncio.sleep(settings.worker_interval_seconds)
@@ -680,6 +917,10 @@ def _worker(once: bool) -> int:
                 lane.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await lane
+            if microsoft_poll is not None:
+                microsoft_poll.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await microsoft_poll
             await listening.aclose()
             await engine.dispose()
 

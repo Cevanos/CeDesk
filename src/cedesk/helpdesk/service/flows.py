@@ -27,7 +27,7 @@ from cedesk.helpdesk.domain import rules as engine
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
-from cedesk.helpdesk.domain.sla import SlaState
+from cedesk.helpdesk.domain.sla import RULE_SLA_STATES, SlaState
 from cedesk.helpdesk.domain.tickets import Channel, Priority, Sentiment, Status
 from cedesk.helpdesk.repo import automation as repo
 from cedesk.helpdesk.repo import rules as rule_repo
@@ -55,7 +55,7 @@ def catalog(caller: Caller) -> dict[str, Any]:
         channels=[c.value for c in Channel],
         statuses=[s.value for s in Status],
         sentiments=[s.value for s in Sentiment],
-        sla_states=[s.value for s in SlaState],
+        sla_states=[s.value for s in SlaState if s in RULE_SLA_STATES],
         priorities=[p.value for p in Priority],
     )
 

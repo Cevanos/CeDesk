@@ -65,6 +65,14 @@ from cedesk.mail import Mailer, OutgoingEmail, SendError
 logger = logging.getLogger("cedesk.campaigns")
 
 NOT_FOUND = "Campaign not found."
+# Bounces and spam reports of a campaign must come back to the support address; sent from
+# the server's own sender they would be lost, and Microsoft limits bulk sending.
+MICROSOFT_ADDRESS = "Campaigns can't be sent from a Microsoft 365 address yet. Pick another."
+# Campaigns go out in bulk through the server's own sender; an address that sends through
+# the workspace's email provider would then be sent another way (email provider plan).
+PROVIDER_ADDRESS = (
+    "Campaigns can't be sent from an address that uses an email provider yet. Pick another."
+)
 SAMPLE_NAME = "Alex Sample"
 PREVIEW_TOKEN = "preview"  # noqa: S105 (not a secret: a link that goes nowhere)
 
@@ -284,11 +292,15 @@ async def _fields(s: AsyncSession, raw: Mapping[str, Any]) -> dict[str, Any]:
             raise Invalid("That segment doesn't exist.")
         out["segment_id"] = raw["segment_id"]
     if "from_address_id" in raw:
-        if (
-            raw["from_address_id"] is not None
-            and await email_repo.get_address(s, raw["from_address_id"]) is None
-        ):
+        chosen = (
+            await email_repo.get_address(s, raw["from_address_id"])
+            if raw["from_address_id"] is not None
+            else None
+        )
+        if raw["from_address_id"] is not None and chosen is None:
             raise Invalid("Pick one of this workspace's support addresses.")
+        if chosen is not None and chosen["microsoft_status"] is not None:
+            raise Invalid(MICROSOFT_ADDRESS)
         out["from_address_id"] = raw["from_address_id"]
     return out
 
@@ -298,6 +310,10 @@ async def _problems(s: AsyncSession, c: Row, config: Config) -> list[str]:
     address = (
         await email_repo.get_address(s, c["from_address_id"]) if c["from_address_id"] else None
     )
+    if address is not None and address["microsoft_status"] is not None:
+        return [MICROSOFT_ADDRESS]
+    if address is not None and address["effective_provider_id"] is not None:
+        return [PROVIDER_ADDRESS]
     found = rules.ready_problems(
         subject=str(c["subject"]),
         body=str(c["body"]),
@@ -551,6 +567,10 @@ async def send_test(sm: Sessionmaker, caller: Caller, campaign_id: UUID, config:
         if not str(c["subject"]) or not str(c["body"]):
             raise Invalid("Add a subject and write the email first.")
         address = await email_repo.get_address(s, c["from_address_id"])
+        if address is not None and address["microsoft_status"] is not None:
+            raise Invalid(MICROSOFT_ADDRESS)
+        if address is not None and address["effective_provider_id"] is not None:
+            raise Invalid(PROVIDER_ADDRESS)
         me = await auth_repo.member_email(s, caller.member_id)
         name = await audit_name(s, caller.member_id)
         if address is None or me is None:
@@ -684,6 +704,10 @@ async def resume(sm: Sessionmaker, caller: Caller, campaign_id: UUID) -> Campaig
         c = await _campaign(s, campaign_id, lock=True)
         if c["state"] != State.paused:
             raise Conflict("Only a paused campaign can be resumed.")
+        if c["from_address_id"] is not None:
+            address = await email_repo.get_address(s, c["from_address_id"])
+            if address is not None and address["effective_provider_id"] is not None:
+                raise Conflict(PROVIDER_ADDRESS)
         await repo.set_state(s, campaign_id, State.sending.value)
         await audit.record(s, caller, Area.campaigns, "resumed", f"Campaign {c['name']}",
                            target_id=campaign_id, detail={})  # fmt: skip
@@ -982,8 +1006,19 @@ async def _send_campaign(
 ) -> int:
     """One batch of one campaign. Returns how many were handed to the mail server."""
     async with workspace_session(sm, workspace_id) as s:
-        c = await repo.get_campaign(s, campaign_id)
+        c = await repo.get_campaign(s, campaign_id, lock=True)
         if c is None or c["state"] != State.sending:
+            return 0
+        address = (
+            await email_repo.get_address(s, c["from_address_id"]) if c["from_address_id"] else None
+        )
+        if address is not None and address["effective_provider_id"] is not None:
+            # Its address now sends through an email provider: the rest would go another
+            # way. Paused (visible, with a line in the audit log), never sent on silently.
+            await repo.set_state(s, campaign_id, State.paused.value)
+            await audit.record_server(s, workspace_id, Area.campaigns, "paused",
+                                      f"Campaign {c['name']}",
+                                      detail={"reason": "address_uses_email_provider"})  # fmt: skip
             return 0
         prepared = await _prepare(s, workspace_id, c, quota, config, now, result)
     # Sent outside any transaction: a slow mail server never holds a lock.

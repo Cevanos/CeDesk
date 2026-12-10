@@ -11,9 +11,13 @@ from httpx import AsyncClient
 from sqlalchemy import text
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.service.email import send_due
 from cedesk.helpdesk.service.email_in import Outcome, receive
+from cedesk.mail import OutgoingEmail
 from tests.db.helpers import Sm, add, bearer, ok, sign_in
 from tests.db.test_email_in import TOKEN, desk, email, hook  # noqa: F401 (hook: a fixture)
+from tests.db.test_email_out import FakeMailer
+from tests.db.test_email_route import connect
 
 pytestmark = pytest.mark.db
 
@@ -39,11 +43,16 @@ async def customer_ticket(client: AsyncClient, sm: Sm, w: dict[str, Any]) -> str
     return ticket_id
 
 
+@pytest.mark.parametrize("microsoft", [False, True])
 async def test_a_side_conversation_goes_out_and_its_reply_comes_back(
-    client: AsyncClient, app_sessionmaker: Sm
+    client: AsyncClient, app_sessionmaker: Sm, microsoft: bool
 ) -> None:
     sm = app_sessionmaker
     w = await desk(client, sm)
+    if microsoft:
+        addresses = ok(await client.get("/api/v1/email-addresses", headers=w["h"]))
+        billing = next(a for a in addresses if a["address"] == w["billing"])
+        await connect(sm, w["ws"], billing["id"], w["billing"])
     tid = await customer_ticket(client, sm, w)
     url = f"{T}/{tid}/side-conversations"
     body = {"to": ["Warehouse@Acme.com"], "body": "Was order 1234 shipped?"}
@@ -58,6 +67,19 @@ async def test_a_side_conversation_goes_out_and_its_reply_comes_back(
     assert (queued["to_addresses"], queued["from_address"], queued["message_id"]) == (
         ["warehouse@acme.com"], w["billing"], None)  # fmt: skip
     assert queued["subject"] == side["subject"]
+    if microsoft:
+
+        async def send(workspace: UUID, outgoing: OutgoingEmail) -> str | None:
+            if workspace != w["ws"]:
+                return None
+            assert outgoing.from_address == w["billing"]
+            return "<side-sent-by-graph@acme.in>"
+
+        smtp = FakeMailer(w["billing"].split("@")[1])
+        await send_due(sm, smtp, microsoft_send=send)
+        assert smtp.sent == []
+        queued = (await outbox(sm, w["ws"]))[-1]
+        assert queued["header_message_id"] == "<side-sent-by-graph@acme.in>"
 
     reply = email(
         to=w["billing"],

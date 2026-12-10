@@ -33,6 +33,7 @@ from cedesk.helpdesk.repo import portal as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email_route import system_route
 from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotSignedIn
 from cedesk.helpdesk.service.members import require
 from cedesk.helpdesk.service.password_reset import Sender
@@ -102,12 +103,8 @@ async def request_code(
         if await repo.codes_since(s, address, now - timedelta(hours=1)) >= rules.CODES_PER_HOUR:
             logger.info("portal code not sent: too many", extra={"workspace_id": workspace_id})
             return
-        default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-        if default is not None:
-            sender = Sender(str(default["address"]), str(default["name"]))
-        elif fallback is not None:
-            sender = fallback
-        else:
+        sender = await system_route(s, fallback)
+        if sender is None:
             logger.warning(
                 "portal code not sent: no support address and no CEDESK_MAIL_FROM_ADDRESS",
                 extra={"workspace_id": workspace_id},
@@ -131,6 +128,9 @@ async def request_code(
             message_id=None,
             from_address=sender.address,
             from_name=sender.name,
+            reply_to=sender.reply_to,
+            via=sender.via,
+            provider_id=sender.provider_id,
             to=[address],
             cc=[],
             subject=rules.code_subject(name),

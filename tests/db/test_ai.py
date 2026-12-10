@@ -40,11 +40,37 @@ class FakeAi:
         self.key = f"cvn_sk_{uuid4().hex}"
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self.fail: dict[str, CevanosError] = {}
+        self.keys: list[str | None] = []  # the Idempotency-Key of each AI call
+        self.credits: Any = None  # GET /v1/me data.credits_remaining, when set
         self.answers: dict[str, Any] = {
             "summarize": {"data": {"summary": "Priya's parcel is late; a refund was offered."}},
             "rewrite": {"data": {"text": "Thank you for waiting, Priya."}},
             "translate": {"data": {"text": "Where is my order?", "from": "hi"}},
             "draft": {"data": {"text": "Hi Priya, your parcel ships today."}},
+            "draft_ahead": {
+                "data": {
+                    "text": "Hi Priya, your parcel ships on Tuesday.",
+                    "confidence": 0.9,
+                    "sources": [],
+                },
+                "meta": {"credits_used": 1},
+            },
+            "briefing": {"data": {"text": "Overnight the AI handled 3 chats."}},
+            "compose_rule": {
+                "data": {
+                    "rule": {
+                        "name": "VIP to high",
+                        "event": "created",
+                        "conditions": [{"kind": "contact_vip", "value": True}],
+                        "actions": [{"kind": "set_priority", "priority": "high"}],
+                    },
+                    "explanation": "VIP tickets become high priority.",
+                    "unsure": [],
+                    "confidence": 0.9,
+                }
+            },
+            "ask_classify": {"data": {"type": "search", "filter": {"status": "open"}}},
+            "ask_phrase": {"data": {"text": "You created 1 ticket in the last 7 days."}},
             "analytics": {
                 "data": {
                     "conversations": 200,
@@ -80,20 +106,72 @@ class FakeAiApi:
         return self.world.answers.get(action)
 
     async def me(self) -> Any:
-        return {"data": {"scopes": ["conversations:read", "conversations:write", "ai:assist",
-                                    "contacts:read", "analytics:read"]}}  # fmt: skip
+        if "me" in self.world.fail:
+            raise self.world.fail["me"]
+        data: dict[str, Any] = {
+            "scopes": [
+                "conversations:read",
+                "conversations:write",
+                "ai:assist",
+                "contacts:read",
+                "analytics:read",
+            ]
+        }
+        if self.world.credits is not None:
+            data["credits_remaining"] = self.world.credits
+        return {"data": data}  # fmt: skip
 
-    async def summarize(self, *, text: str) -> Any:
-        return self._do("summarize", {"text": text})
+    def _ai(self, action: str, sent: dict[str, Any], key: str | None) -> Any:
+        self.world.keys.append(key)
+        return self._do(action, sent)
 
-    async def rewrite(self, *, text: str, tone: str) -> Any:
-        return self._do("rewrite", {"text": text, "tone": tone})
+    async def summarize(self, *, text: str, key: str | None = None) -> Any:
+        return self._ai("summarize", {"text": text}, key)
 
-    async def translate(self, *, text: str, to: str) -> Any:
-        return self._do("translate", {"text": text, "to": to})
+    async def rewrite(self, *, text: str, tone: str, key: str | None = None) -> Any:
+        return self._ai("rewrite", {"text": text, "tone": tone}, key)
 
-    async def draft(self, *, text: str, agent_id: str | None) -> Any:
-        return self._do("draft", {"text": text, "agent_id": agent_id})
+    async def translate(self, *, text: str, to: str, key: str | None = None) -> Any:
+        return self._ai("translate", {"text": text, "to": to}, key)
+
+    async def draft(self, *, text: str, agent_id: str | None, key: str | None = None) -> Any:
+        return self._ai("draft", {"text": text, "agent_id": agent_id}, key)
+
+    async def draft_ahead(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("draft_ahead", dict(body), key)
+
+    async def briefing(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("briefing", dict(body), key)
+
+    async def compose_rule(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("compose_rule", dict(body), key)
+
+    async def ask_classify(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("ask_classify", dict(body), key)
+
+    async def ask_phrase(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("ask_phrase", dict(body), key)
+
+    async def report_summary(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("report_summary", dict(body), key)
+
+    async def knowledge_gaps(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("knowledge_gaps", dict(body), key)
+
+    async def article_draft(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("article_draft", dict(body), key)
+
+    async def handover_insights(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("handover_insights", dict(body), key)
+
+    async def send_suggestion(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("send_suggestion", dict(body), key)
+
+    async def compare_duplicates(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("compare_duplicates", dict(body), key)
+
+    async def import_map(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("import_map", dict(body), key)
 
     async def analytics(self, *, start: str, end: str) -> Any:
         return self._do("analytics", {"from": start, "to": end})
@@ -154,6 +232,29 @@ async def desk(c: AsyncClient, sm: Sm, world: FakeAi, *, connect: bool = True) -
     return w
 
 
+EXISTING = {
+    "summary",
+    "improve",
+    "translate",
+    "draft",
+    "orders",
+    "contact",
+    "ai_report",
+    "autonomy",
+    "drafts_ahead",
+    "briefing",
+    "nl_rules",
+    "simulation",
+    "ask",
+    "import_mapping",
+    "weekly_summary",
+    "cross_language",
+    "help_gaps",
+    "learning",
+    "handover_insights",
+}  # AI-native features are added as they are built
+
+
 def calls(w: dict[str, Any]) -> list[tuple[str, str, dict[str, Any] | None, str]]:
     """Every AI route: (method, path, body, the fake's action)."""
     t = w["ticket"]
@@ -180,7 +281,18 @@ def error(r: Any, status: int) -> dict[str, Any]:
 async def test_without_a_connection_every_ai_route_is_a_409(cv: AsyncClient, app_sessionmaker: Sm,
                                                             world: FakeAi) -> None:  # fmt: skip
     w = await desk(cv, app_sessionmaker, world, connect=False)
-    assert ok(await cv.get("/api/v1/me", headers=w["admin"]))["ai"] is False
+    me = ok(await cv.get("/api/v1/me", headers=w["admin"]))
+    assert me["ai"] is False
+    assert me["ai_state"] == "not_connected"
+    # Every AI feature is still listed: the built ones locked, the planned ones not built.
+    features = me["ai_features"]
+    assert {"summary", "draft", "drafts_ahead", "autonomy", "cross_language"} <= set(features)
+    for key in EXISTING:
+        assert features[key]["state"] == "locked"
+        assert features[key]["reason"].startswith("Available with Cevanos")
+    assert {features[k]["state"] for k in set(features) - EXISTING} <= {
+        "not_built"
+    }  # empty once all are built
     for method, path, body, _ in calls(w):
         found = error(await call(cv, method, path, body, w["admin"]), 409)
         assert found == {"code": "cevanos_not_connected",
@@ -192,7 +304,10 @@ async def test_connected_each_route_gives_cevanos_answer(cv: AsyncClient, app_se
                                                          world: FakeAi) -> None:  # fmt: skip
     w = await desk(cv, app_sessionmaker, world)
     h, t = w["admin"], w["ticket"]
-    assert ok(await cv.get("/api/v1/me", headers=h))["ai"] is True
+    me = ok(await cv.get("/api/v1/me", headers=h))
+    assert me["ai"] is True and me["ai_state"] == "ok"
+    available = {k for k, f in me["ai_features"].items() if f["state"] == "available"}
+    assert available == EXISTING  # the planned features stay `not_built` when connected
     assert ok(await cv.post(f"{T}/{t}/summary", headers=h)) == {
         "summary": "Priya's parcel is late; a refund was offered."}  # fmt: skip
     assert ok(await cv.post(f"{T}/{t}/draft", headers=h)) == {
@@ -256,10 +371,18 @@ async def test_text_sent_back_as_it_was_is_said_so(
 
 async def test_cevanos_down_is_a_503(cv: AsyncClient, app_sessionmaker: Sm, world: FakeAi) -> None:
     w = await desk(cv, app_sessionmaker, world)
+    asked = 0
     for method, path, body, action in calls(w):
         world.fail[action] = DOWN
-        found = error(await call(cv, method, path, body, w["admin"]), 503)
-        assert found["code"] == "Unavailable" and "Try again" in found["message"]
+        answer = await call(cv, method, path, body, w["admin"])
+        found = error(answer, 503)
+        asked += 1
+        if asked <= 3:  # Cevanos's own failure, as before
+            assert found["code"] == "Unavailable" and "Try again" in found["message"]
+        else:  # 3 failures in 5 minutes: AI paused, Cevanos not even asked (plan 3.7)
+            assert found["code"] == "ai_unavailable"
+            assert int(answer.headers["Retry-After"]) > 0
+    assert asked > 3
 
 
 async def test_a_key_without_the_scope_says_which(cv: AsyncClient, app_sessionmaker: Sm,
@@ -440,3 +563,56 @@ async def test_a_cevanos_problem_shows_on_the_card(cv: AsyncClient, app_sessionm
     card = ok(await cv.get(url, headers=w["admin"]))
     assert card["available"] is False and "lacks the contacts:read scope" in card["message"]
     ok(await cv.get(f"{T}/{w['ticket']}", headers=w["admin"]))  # the ticket itself is fine
+
+
+async def test_an_unreadable_key_locks_every_ai_route(cv: AsyncClient, app_sessionmaker: Sm,
+                                                      world: FakeAi) -> None:  # fmt: skip
+    """The server's secret key changed since the Cevanos key was saved: before PR 1 `ai`
+    stayed true; now `/me` says why, and every AI route still refuses with 409."""
+    w = await desk(cv, app_sessionmaker, world)
+    other = make_cevanos(Settings(secret_key="another-secret-key-of-32-characters!!"),
+                         connect=world.connect)  # fmt: skip
+    cv._transport.app.state.cevanos = other  # type: ignore[attr-defined]
+    me = ok(await cv.get("/api/v1/me", headers=w["admin"]))
+    assert (me["ai"], me["ai_state"]) == (False, "key_unreadable")
+    assert me["ai_features"]["summary"] == {
+        "state": "locked",
+        "reason": "The saved Cevanos key can't be read on this server. An Admin enters it "
+        "again in Settings, Cevanos."}  # fmt: skip
+    for method, path, body, _ in calls(w):
+        assert error(await call(cv, method, path, body, w["admin"]), 409)["code"] == (
+            "cevanos_refused")  # fmt: skip
+    card = ok(await cv.get(f"{T}/{w['ticket']}/orders", headers=w["admin"]))
+    assert card["available"] is False and "can't be read" in card["message"]
+    assert world.sent == []
+
+
+async def test_me_shows_what_each_role_may_use(cv: AsyncClient, app_sessionmaker: Sm,
+                                               world: FakeAi) -> None:  # fmt: skip
+    w = await desk(cv, app_sessionmaker, world)
+    lee = ok(await cv.get("/api/v1/me", headers=w["lee"]))["ai_features"]  # light agent
+    assert lee["summary"]["state"] == "available"
+    assert lee["draft"] == {"state": "no_access", "reason": "Your role can't use this."}
+    asha = ok(await cv.get("/api/v1/me", headers=w["asha"]))["ai_features"]  # agent
+    assert asha["draft"]["state"] == "available"
+    assert asha["ai_report"]["state"] == "no_access"
+    # What /me says matches what the routes do.
+    assert (await cv.post(f"{T}/{w['ticket']}/draft", headers=w["lee"])).status_code == 403
+    assert (await cv.get("/api/v1/reports/ai", headers=w["asha"])).status_code == 403
+
+
+async def test_an_api_key_keeps_the_cevanos_reads(cv: AsyncClient, app_sessionmaker: Sm,
+                                                  world: FakeAi) -> None:  # fmt: skip
+    """Through the gate, an API key still gets the AI report and the orders card (Cevanos's
+    numbers and stores), and still not the features that spend AI credits."""
+    w = await desk(cv, app_sessionmaker, world)
+    made = await cv.post("/api/v1/api-keys", headers=w["admin"],
+                         json={"name": "CRM", "access": "read_write"})  # fmt: skip
+    key = bearer(ok(made, 201)["key"])
+    assert ok(await cv.get("/api/v1/reports/ai", headers=key))["ai"]["conversations"] == 200
+    world.by_email["priya@example.org"] = [{"id": "c-7", "email": "priya@example.org"}]
+    world.stores["c-7"] = {"orders": [ORDER]}
+    card = ok(await cv.get(f"{T}/{w['ticket']}/orders", headers=key))
+    assert (card["source"], card["available"]) == ("cevanos", True)
+    found = error(await cv.post(f"{T}/{w['ticket']}/summary", headers=key), 403)
+    assert found["message"] == "AI help is for people signed in, not API keys."

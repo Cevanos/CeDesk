@@ -21,6 +21,7 @@ from cedesk.helpdesk.repo import portal as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.delivery import Event
+from cedesk.helpdesk.service.email_route import system_route
 from cedesk.helpdesk.service.password_reset import Sender
 
 logger = logging.getLogger("cedesk.portal")
@@ -44,12 +45,7 @@ class PortalNoticeHandler:
             ticket = await ticket_repo.ticket_detail(s, ticket_id)
             if ticket is None or ticket["channel"] != "portal":
                 return
-            default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-            sender = (
-                Sender(str(default["address"]), str(default["name"]))
-                if default is not None
-                else self._fallback
-            )
+            sender = await system_route(s, self._fallback)
             if sender is None:
                 logger.warning(
                     "portal reply email not sent: no support address and no "
@@ -76,6 +72,9 @@ class PortalNoticeHandler:
                 message_id=None,
                 from_address=sender.address,
                 from_name=sender.name,
+                reply_to=sender.reply_to,
+                via=sender.via,
+                provider_id=sender.provider_id,
                 to=[str(ticket["contact_email"])],
                 cc=[],
                 subject=rules.notice_subject(ticket_label, str(ticket["subject"])),

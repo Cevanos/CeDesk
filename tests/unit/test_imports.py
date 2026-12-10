@@ -153,3 +153,22 @@ def test_syncing_is_offered_for_every_source_but_a_csv_file() -> None:
     assert set(rules.SYNC_SOURCES) == set(rules.AVAILABLE_SOURCES)
     assert "csv" not in rules.SYNC_SOURCES
     assert rules.SYNC_EVERY_SECONDS == 300 and rules.FILE_MAX == 25 * 1024 * 1024
+
+
+def test_tag_and_field_maps_rename_or_drop() -> None:
+    chosen = rules.options({
+        "tag_map": {"VIP Customer": "vip", "spam": None},
+        "field_map": {"Order Number": "order_id", "Old Field": None},
+    })  # fmt: skip
+    assert chosen.tag_map == {"vip-customer": "vip", "spam": None}  # keys as tags become
+    assert chosen.field_map == {"order_number": "order_id", "old_field": None}
+    assert rules.options(chosen.as_json()) == chosen
+    tags = rules.clean_tags(["VIP Customer", "spam", "late"], "zendesk", chosen.tag_map)
+    assert tags == ["imported-zendesk", "vip", "late"]
+    fields = rules.map_fields({"order_number": "42", "old_field": "x", "size": "M"},
+                              chosen.field_map)  # fmt: skip
+    assert fields == {"order_id": "42", "size": "M"}
+    for bad in ({"tag_map": {"a": "Not A Tag!"}}, {"field_map": {"a": "more_tags"}},
+                {"field_map": {"a": "9lives"}}, {"tag_map": ["a"]}):  # fmt: skip
+        with pytest.raises(rules.BadOptions):
+            rules.options(bad)

@@ -9,7 +9,7 @@ deleted meanwhile) counts as added.
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from cedesk.helpdesk.domain import rules as engine
@@ -20,6 +20,28 @@ class Section(StrEnum):
     rules = "rules"
     macros = "macros"
     saved_replies = "saved_replies"
+
+
+@dataclass(frozen=True)
+class Candidate:
+    index: int
+    title: str
+    event: str
+    conditions: list[dict[str, Any]]
+    actions: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class PlacedItem:
+    index: int
+    outcome: Literal["placed", "already_exists", "no_room", "cannot_convert"]
+    name: str | None = None
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Placement:
+    items: list[PlacedItem]
 
 
 FIELDS: Mapping[Section, tuple[str, ...]] = {
@@ -98,6 +120,24 @@ def check_unique(section: Section, items: Sequence[Mapping[str, Any]]) -> str | 
             return f"Two items are called {label(section, x)}."
         seen.add(k)
     return None
+
+
+def enabled_rules(items: Sequence[Mapping[str, Any]]) -> list[engine.Rule]:
+    """The enabled rules of a list of stored rule items, in order. A rule that no longer
+    reads is left out: it doesn't run live either. Used by "try on samples" and by the
+    sandbox replay, so both run exactly the same set."""
+    found = []
+    for x in items:
+        if not x.get("enabled"):
+            continue
+        try:
+            found.append(
+                engine.parse_rule(UUID(int=0), x["name"], x["event"], x["conditions"],
+                                  x["actions"])
+            )  # fmt: skip
+        except (engine.RuleError, KeyError, TypeError):
+            continue
+    return found
 
 
 # Trying the rules on sample tickets

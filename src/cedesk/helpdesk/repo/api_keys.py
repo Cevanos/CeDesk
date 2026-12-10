@@ -10,7 +10,8 @@ from cedesk.helpdesk.repo.auth import ROLE_COLUMNS, ROLE_JOIN
 
 _COLUMNS = (
     "k.id, k.name, k.access, k.last4, k.created_at, k.last_used_at, k.revoked_at, "
-    "k.created_by, cm.name AS created_by_name, k.revoked_by, rm.name AS revoked_by_name"
+    "k.created_by, cm.name AS created_by_name, k.revoked_by, rm.name AS revoked_by_name, "
+    "k.team_ids"
 )
 _FROM = (
     "FROM hd_api_key k JOIN member cm ON cm.id = k.created_by "
@@ -27,11 +28,13 @@ async def insert(
     key_hash: bytes,
     last4: str,
     created_by: UUID,
+    team_ids: Sequence[UUID] = (),
 ) -> UUID:
     result = await session.execute(
         text(
-            "INSERT INTO hd_api_key (workspace_id, name, access, key_hash, last4, created_by) "
-            "VALUES (:ws, :name, :access, :hash, :last4, :by) RETURNING id"
+            "INSERT INTO hd_api_key (workspace_id, name, access, key_hash, last4, created_by, "
+            "team_ids) VALUES (:ws, :name, :access, :hash, :last4, :by, "
+            "CAST(:teams AS uuid[])) RETURNING id"
         ),
         {
             "ws": workspace_id,
@@ -40,9 +43,17 @@ async def insert(
             "hash": key_hash,
             "last4": last4,
             "by": created_by,
+            "teams": list(team_ids),
         },
     )
     return UUID(str(result.scalar_one()))
+
+
+async def known_teams(session: AsyncSession, team_ids: Sequence[UUID]) -> int:
+    result = await session.execute(
+        text("SELECT count(*) FROM hd_team WHERE id = ANY(:ids)"), {"ids": list(team_ids)}
+    )
+    return int(result.scalar_one())
 
 
 async def get(session: AsyncSession, key_id: UUID) -> RowMapping | None:

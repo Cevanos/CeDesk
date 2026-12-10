@@ -10,16 +10,22 @@ Routes (all but `/v1/me` are what Cevanos still has to add, md 14.19 and section
 - `POST /v1/summaries`                    `{"text"}` -> `{"summary"}` (AI1, `ai:assist`)
 - `POST /v1/rewrite`                      `{"text", "tone"}` -> `{"text"}` (AI2)
 - `POST /v1/translate`                    `{"text", "to"}` -> `{"text", "from"}` (AI3)
-- `POST /v1/drafts`                       `{"text", "agent_id"}` -> `{"text"}` (AI4)
+- `POST /v1/drafts`                       `{"text", "agent_id"}` -> `{"text"}` (AI4); with
+  `{"customer_text", "conversation", "language", "candidates", "examples"}` -> `{"text",
+  "confidence", "sources"}` (AI-native Feature 2)
+- `POST /v1/briefings`                    `{"date", "items"}` -> `{"sentences"}` (Feature 1)
+- `POST /v1/rules/compose`                `{"text", "vocabulary"}` -> `{"rule", ...}` (Feature 5)
 - `GET  /v1/contacts?email=`              contacts with that email (AI5, `contacts:read`)
 - `GET  /v1/contacts/{id}/orders`         and `.../payments`: from its stores (AI5)
 - `GET  /v1/analytics/summary?from&to`    the AI numbers (AI7, `analytics:read`)
 - `POST /v1/governance/holds/{id}/decision` `{"decision", "note", "decided_by"}` (X7)
 
-Every success is `{"data": ...}`; every refusal `{"error": {"code", "message"}}`. Writes
-carry `Idempotency-Key` (the outbox effect's key), so a retry after a lost answer is not a
-second reply in the customer's chat. The AI calls (summaries, rewrite, translate, drafts)
-change nothing in Cevanos but its credits, so they carry no key.
+Every success is `{"data": ...}`, maybe with `"meta": {"credits_used", "credits_remaining",
+"request_id"}` (AI-native plan C2); every refusal `{"error": {"code", "message"}}`; a 402 is
+`credits_exhausted` (C5). Writes carry `Idempotency-Key` (the outbox effect's key), so a
+retry after a lost answer is not a second reply in the customer's chat. The AI calls
+(summaries, rewrite, translate, drafts) carry one too when given (`ai:{action id}`, C3), so
+a retried AI call is not charged twice.
 """
 
 from collections.abc import Callable, Mapping
@@ -70,13 +76,37 @@ class CevanosApi(Protocol):
 
     async def conversation(self, conversation_id: str) -> Any: ...
 
-    async def summarize(self, *, text: str) -> Any: ...
+    async def summarize(self, *, text: str, key: str | None = None) -> Any: ...
 
-    async def rewrite(self, *, text: str, tone: str) -> Any: ...
+    async def rewrite(self, *, text: str, tone: str, key: str | None = None) -> Any: ...
 
-    async def translate(self, *, text: str, to: str) -> Any: ...
+    async def translate(self, *, text: str, to: str, key: str | None = None) -> Any: ...
 
-    async def draft(self, *, text: str, agent_id: str | None) -> Any: ...
+    async def draft(self, *, text: str, agent_id: str | None, key: str | None = None) -> Any: ...
+
+    async def draft_ahead(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def briefing(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def compose_rule(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def ask_classify(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def ask_phrase(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def import_map(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def report_summary(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def compare_duplicates(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def knowledge_gaps(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def article_draft(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def handover_insights(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def send_suggestion(self, body: Mapping[str, Any], *, key: str) -> Any: ...
 
     async def contacts(self, *, email: str) -> Any: ...
 
@@ -192,21 +222,81 @@ class HttpCevanos:
         url = f"{self._base}/v1/conversations/{quote(conversation_id, safe='')}"
         return await self._call("GET", url, key=None)
 
-    async def _ai(self, path: str, body: Mapping[str, Any]) -> Any:
+    async def _ai(self, path: str, body: Mapping[str, Any], key: str | None) -> Any:
         url = f"{self._base}/v1/{path}"
-        return await self._call("POST", url, json=body, key=None, wait_seconds=AI_TIMEOUT_SECONDS)
+        return await self._call("POST", url, json=body, key=key, wait_seconds=AI_TIMEOUT_SECONDS)
 
-    async def summarize(self, *, text: str) -> Any:
-        return await self._ai("summaries", {"text": text})
+    async def summarize(self, *, text: str, key: str | None = None) -> Any:
+        return await self._ai("summaries", {"text": text}, key)
 
-    async def rewrite(self, *, text: str, tone: str) -> Any:
-        return await self._ai("rewrite", {"text": text, "tone": tone})
+    async def rewrite(self, *, text: str, tone: str, key: str | None = None) -> Any:
+        return await self._ai("rewrite", {"text": text, "tone": tone}, key)
 
-    async def translate(self, *, text: str, to: str) -> Any:
-        return await self._ai("translate", {"text": text, "to": to})
+    async def translate(self, *, text: str, to: str, key: str | None = None) -> Any:
+        return await self._ai("translate", {"text": text, "to": to}, key)
 
-    async def draft(self, *, text: str, agent_id: str | None) -> Any:
-        return await self._ai("drafts", {"text": text, "agent_id": agent_id})
+    async def draft(self, *, text: str, agent_id: str | None, key: str | None = None) -> Any:
+        return await self._ai("drafts", {"text": text, "agent_id": agent_id}, key)
+
+    async def draft_ahead(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 2: `{customer_text, conversation, language, candidates, examples}` ->
+        `{text, confidence, sources}` (the same route as AI4, with more to go on)."""
+        return await self._ai("drafts", body, key)
+
+    async def briefing(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 1: `{date, items}` -> `{sentences: [{item, text}]}`."""
+        return await self._ai("briefings", body, key)
+
+    async def compose_rule(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 5: `{text, vocabulary}` -> `{rule, explanation, unsure, confidence}`."""
+        return await self._ai("rules/compose", body, key)
+
+    async def ask_classify(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 6: `{text, schema, names, today}` -> `{type, filter, report, change,
+        reason}` (an intent; Cevanos never gets ticket or customer data)."""
+        return await self._ai("ask/classify", body, key)
+
+    async def ask_phrase(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 6: `{question, numbers}` -> `{text}` (one sentence from CeDesk's numbers)."""
+        return await self._ai("ask/phrase", body, key)
+
+    async def import_map(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 8: `{source, groups, tags, fields, cedesk}` (names and types only) ->
+        `{groups: [{source_id, team_id, confidence, reason}], tags: [{source, cedesk,
+        confidence, reason}], fields: [...]}`."""
+        return await self._ai("imports/map", body, key)
+
+    async def report_summary(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 7: `{numbers}` (numbers, team names and topics only) -> `{text,
+        suggestion}`."""
+        return await self._ai("summaries/report", body, key)
+
+    async def compare_duplicates(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 13: `{a: {subject, text, language}, b: {...}}` (redacted, customer text
+        as data) -> `{same_problem, confidence, reason, languages: [a, b]}`."""
+        return await self._ai("duplicates/compare", body, key)
+
+    async def knowledge_gaps(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 9: `{tickets: [{id, subject}], searches: [{query, count}], articles: [{id,
+        title}]}` (subjects redacted) -> `{gaps: [{title, ticket_ids, searches, confidence,
+        draft: {title, body}}]}`."""
+        return await self._ai("knowledge/gaps", body, key)
+
+    async def article_draft(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature 9: `{article: {title, body}, helpful, not_helpful, reasons}` -> `{title,
+        body, reason}` (a suggested edit, never applied)."""
+        return await self._ai("articles/draft", body, key)
+
+    async def handover_insights(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature W1: `{week, groups: [{group, reason, topic, count, examples}]}` (examples
+        redacted) -> `{insights: [{group, suggestion, kind, article_title}]}`."""
+        return await self._ai("handovers/insights", body, key)
+
+    async def send_suggestion(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """Feature W1: a suggestion for a Cevanos Admin (`{source, week, reason, topic, count,
+        text, kind, article_title}`) -> `{id}`. The same key gives back the same one; CeDesk
+        never changes Cevanos itself."""
+        return await self._ai("suggestions", body, key)
 
     async def contacts(self, *, email: str) -> Any:
         return await self._call("GET", f"{self._base}/v1/contacts", key=None,

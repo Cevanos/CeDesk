@@ -9,8 +9,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.engine import RowMapping
 
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep
+from cedesk.helpdesk.api.replays import ReplayOut, TicketReplayBody, replay_out
 from cedesk.helpdesk.domain.sandbox import Diff, Outcome, Section
-from cedesk.helpdesk.service import sandbox
+from cedesk.helpdesk.service import replay, sandbox
 
 router = APIRouter(tags=["sandbox"])
 
@@ -173,6 +174,29 @@ async def try_rules(caller: CallerDep, sm: SessionmakerDep) -> list[TriedOut]:
             )
         )
     return out
+
+
+@router.post(
+    "/sandbox/replay",
+    response_model=ReplayOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Replay the sandbox rules against the live rules on past tickets (Admin)",
+    description="Runs every enabled live rule and every enabled sandbox rule for new tickets "
+    "on the newest tickets, both from the ticket as it is now, and reports where they would "
+    "end differently: team counts per side and up to 200 tickets with the fields that "
+    "differ. Both rule sets are copied at start, so later edits don't change the result. "
+    "Read-only: nothing on a ticket changes, nothing is sent. Workflows are not included. "
+    "Follow it with GET /replays/{id}. 404 without a sandbox; 409 while another replay "
+    "is queued or running.",
+)
+async def replay_sandbox(
+    caller: CallerDep, sm: SessionmakerDep, body: TicketReplayBody
+) -> ReplayOut:
+    return replay_out(
+        await replay.start_sandbox(
+            sm, caller, ticket_limit=body.ticket_limit, include_resolved=body.include_resolved
+        )
+    )
 
 
 @router.post(

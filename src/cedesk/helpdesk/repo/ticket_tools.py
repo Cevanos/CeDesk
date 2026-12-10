@@ -2,6 +2,7 @@
 Always run inside a `workspace_session`."""
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -15,7 +16,7 @@ _BRIEF = (
     "SELECT t.id, t.number, t.subject, t.status, t.channel, t.assignee_id, "
     "a.name AS assignee_name, t.team_id, t.type_id, t.fields, t.contact_id, "
     "c.name AS contact_name, c.email AS contact_email, t.parent_id, t.merged_into_id, t.source, "
-    "t.accepted, t.created_at "
+    "t.accepted, t.created_at, t.resolved_at, c.erased_at AS contact_erased_at "
     "FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id "
     "LEFT JOIN member a ON a.id = t.assignee_id "
 )
@@ -53,10 +54,20 @@ async def open_children(session: AsyncSession, parent_id: UUID) -> list[int]:
 # --- Merge (X1) ---
 
 
-async def copy_messages(session: AsyncSession, source_id: UUID, target_id: UUID) -> int:
+@dataclass(frozen=True)
+class Copied:
+    """What a merge copied: `copies[i]` is the copy of `originals[i]`; `files` are the
+    loose files (never sent on a message) that moved."""
+
+    originals: list[UUID]
+    copies: list[UUID]
+    files: list[UUID]
+
+
+async def copy_messages(session: AsyncSession, source_id: UUID, target_id: UUID) -> Copied:
     """Copies the source's customer, agent, AI and note messages into the target with
     their original times, so they sort in among the target's. Their files move with
-    them. System lines stay on the source. Returns how many were copied."""
+    them. System lines stay on the source."""
     result = await session.execute(
         text(
             "SELECT id FROM hd_message WHERE ticket_id = :src AND kind <> 'system' "
@@ -64,7 +75,8 @@ async def copy_messages(session: AsyncSession, source_id: UUID, target_id: UUID)
         ),
         {"src": source_id},
     )
-    copied = 0
+    originals: list[UUID] = []
+    copies: list[UUID] = []
     for old_id in result.scalars().all():
         new_id = (
             await session.execute(
@@ -92,16 +104,17 @@ async def copy_messages(session: AsyncSession, source_id: UUID, target_id: UUID)
             ),
             {"new": new_id, "old": old_id},
         )
-        copied += 1
+        originals.append(old_id)
+        copies.append(new_id)
     # Files uploaded to the ticket but never sent on a message move too.
-    await session.execute(
+    files = await session.execute(
         text(
             "UPDATE hd_attachment SET ticket_id = :dst, updated_at = now() "
-            "WHERE ticket_id = :src AND message_id IS NULL"
+            "WHERE ticket_id = :src AND message_id IS NULL RETURNING id"
         ),
         {"src": source_id, "dst": target_id},
     )
-    return copied
+    return Copied(originals, copies, [r[0] for r in files.all()])
 
 
 async def mark_merged(session: AsyncSession, source_id: UUID, target_id: UUID) -> None:
@@ -112,6 +125,119 @@ async def mark_merged(session: AsyncSession, source_id: UUID, target_id: UUID) -
         ),
         {"src": source_id, "dst": target_id},
     )
+
+
+# --- Undoing a merge (differentiator plan #1) ---
+
+
+async def record_merge(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    source: Row,
+    target_id: UUID,
+    copied: Copied,
+    task_ids: Sequence[UUID],
+    approval_ids: Sequence[UUID],
+    by: UUID | None,
+) -> UUID:
+    """What the merge did, ids only, so it can be undone. `source` is the source as it
+    was before the merge (its status comes back on an undo). Its id."""
+    result = await session.execute(
+        text(
+            "INSERT INTO hd_merge (workspace_id, source_id, target_id, source_message_ids, "
+            "copied_message_ids, moved_file_ids, moved_task_ids, moved_approval_ids, "
+            "source_status, source_resolved_at, merged_by) VALUES (:ws, :src, :dst, "
+            "CAST(:originals AS uuid[]), CAST(:copies AS uuid[]), CAST(:files AS uuid[]), "
+            "CAST(:tasks AS uuid[]), CAST(:approvals AS uuid[]), :status, :resolved_at, :by) "
+            "RETURNING id"
+        ),
+        {
+            "ws": workspace_id,
+            "src": source["id"],
+            "dst": target_id,
+            "originals": copied.originals,
+            "copies": copied.copies,
+            "files": copied.files,
+            "tasks": list(task_ids),
+            "approvals": list(approval_ids),
+            "status": source["status"],
+            "resolved_at": source["resolved_at"],
+            "by": by,
+        },
+    )
+    return UUID(str(result.scalar_one()))
+
+
+async def active_merge(session: AsyncSession, source_id: UUID) -> Row | None:
+    """The merge of this ticket still in force, locked."""
+    result = await session.execute(
+        text(
+            "SELECT id, target_id, source_message_ids, copied_message_ids, moved_file_ids, "
+            "moved_task_ids, moved_approval_ids, source_status, source_resolved_at, "
+            "merged_at FROM hd_merge WHERE source_id = :src AND undone_at IS NULL FOR UPDATE"
+        ),
+        {"src": source_id},
+    )
+    return result.mappings().first()
+
+
+async def undo_merge(session: AsyncSession, merge: Row, source_id: UUID, by: UUID) -> int:
+    """Takes the merge back: the copies' files go back to the original messages, the
+    copies are deleted from the target (the originals never left the source), the loose
+    files, tasks and approvals that moved go back (those still on the target), and the
+    source gets its status back. Returns how many copies were removed."""
+    target_id = merge["target_id"]
+    await session.execute(
+        text(
+            "UPDATE hd_attachment a SET ticket_id = :src, message_id = p.original, "
+            "updated_at = now() "
+            "FROM unnest(CAST(:originals AS uuid[]), CAST(:copies AS uuid[])) "
+            "AS p(original, copy) "
+            "WHERE a.message_id = p.copy "
+            "AND EXISTS (SELECT 1 FROM hd_message m WHERE m.id = p.original)"
+        ),
+        {
+            "src": source_id,
+            "originals": list(merge["source_message_ids"]),
+            "copies": list(merge["copied_message_ids"]),
+        },
+    )
+    removed = await session.execute(
+        text("DELETE FROM hd_message WHERE id = ANY(:copies) AND ticket_id = :dst RETURNING id"),
+        {"copies": list(merge["copied_message_ids"]), "dst": target_id},
+    )
+    await session.execute(
+        text(
+            "UPDATE hd_attachment SET ticket_id = :src, updated_at = now() "
+            "WHERE id = ANY(:ids) AND ticket_id = :dst AND message_id IS NULL"
+        ),
+        {"ids": list(merge["moved_file_ids"]), "src": source_id, "dst": target_id},
+    )
+    await session.execute(
+        text("UPDATE hd_task SET ticket_id = :src WHERE id = ANY(:ids) AND ticket_id = :dst"),
+        {"ids": list(merge["moved_task_ids"]), "src": source_id, "dst": target_id},
+    )
+    await session.execute(
+        text("UPDATE hd_approval SET ticket_id = :src WHERE id = ANY(:ids) AND ticket_id = :dst"),
+        {"ids": list(merge["moved_approval_ids"]), "src": source_id, "dst": target_id},
+    )
+    await session.execute(
+        text(
+            "UPDATE hd_ticket SET merged_into_id = NULL, status = :status, "
+            "resolved_at = :resolved_at, updated_at = now() WHERE id = :src"
+        ),
+        {
+            "src": source_id,
+            "status": merge["source_status"],
+            "resolved_at": merge["source_resolved_at"],
+        },
+    )
+    await session.execute(
+        text("UPDATE hd_merge SET undone_at = now(), undone_by = :by WHERE id = :id"),
+        {"id": merge["id"], "by": by},
+    )
+    return len(removed.all())
 
 
 async def touch(session: AsyncSession, ticket_id: UUID) -> None:
@@ -205,7 +331,7 @@ _APPROVAL = (
     "SELECT p.id, p.ticket_id, t.number AS ticket_number, p.what, p.amount, p.currency, "
     "p.state, p.decision_note, p.requester_id, r.name AS requester_name, p.approver_id, "
     "a.name AS approver_name, p.decided_by, d.name AS decided_by_name, p.decided_at, "
-    "p.created_at, p.cevanos_hold_id "
+    "p.created_at, p.cevanos_hold_id, p.ai_key_id "
     "FROM hd_approval p JOIN hd_ticket t ON t.id = p.ticket_id "
     # A Governance hold (X7) has no requester or approver: anyone who approves decides.
     "LEFT JOIN member r ON r.id = p.requester_id LEFT JOIN member a ON a.id = p.approver_id "
@@ -304,7 +430,8 @@ async def waiting_for(
     result = await session.execute(
         text(
             _APPROVAL + "WHERE p.state = 'pending' AND (p.approver_id = :m "
-            "OR (CAST(:holds AS boolean) AND p.cevanos_hold_id IS NOT NULL "
+            "OR (CAST(:holds AS boolean) "
+            "    AND (p.cevanos_hold_id IS NOT NULL OR p.ai_key_id IS NOT NULL) "
             "    AND (CAST(:team AS uuid) IS NULL OR t.team_id = CAST(:team AS uuid)))) "
             "ORDER BY p.created_at, p.id LIMIT :limit"
         ),
@@ -440,9 +567,10 @@ async def mark_tasks_alerted(session: AsyncSession, task_ids: Sequence[UUID]) ->
 
 async def move_open_work(
     session: AsyncSession, source_id: UUID, target_id: UUID
-) -> tuple[int, int]:
+) -> tuple[list[UUID], list[UUID]]:
     """On a merge: the source's open tasks and waiting approvals go to the target.
-    Done tasks and decided approvals stay as history. Returns (tasks, approvals)."""
+    Done tasks and decided approvals stay as history. Returns their ids (tasks,
+    approvals)."""
     tasks = await session.execute(
         text(
             "UPDATE hd_task SET ticket_id = :dst WHERE ticket_id = :src AND done_at IS NULL "
@@ -457,7 +585,7 @@ async def move_open_work(
         ),
         {"src": source_id, "dst": target_id},
     )
-    return len(tasks.all()), len(approvals.all())
+    return [r[0] for r in tasks.all()], [r[0] for r in approvals.all()]
 
 
 # --- Time log (X9) ---
@@ -523,3 +651,57 @@ async def time_totals(session: AsyncSession, ticket_id: UUID) -> tuple[int, int]
 
 async def delete_time(session: AsyncSession, entry_id: UUID) -> None:
     await session.execute(text("DELETE FROM hd_time_log WHERE id = :id"), {"id": entry_id})
+
+
+async def update_time(
+    session: AsyncSession, entry_id: UUID, *, minutes: int, note: str | None, billable: bool
+) -> None:
+    await session.execute(
+        text(
+            "UPDATE hd_time_log SET minutes = :min, note = :note, billable = :billable "
+            "WHERE id = :id"
+        ),
+        {"id": entry_id, "min": minutes, "note": note, "billable": billable},
+    )
+
+
+# --- The running timer (item 24) ---
+
+_TIMER = (
+    "SELECT k.ticket_id, t.number AS ticket_number, t.subject AS ticket_subject, k.started_at, "
+    "CAST(extract(epoch FROM clock_timestamp() - k.started_at) AS integer) AS elapsed_seconds "
+    "FROM hd_time_timer k JOIN hd_ticket t ON t.id = k.ticket_id "
+)
+
+
+async def lock_timer(session: AsyncSession, member_id: UUID) -> None:
+    """One start or stop per member at a time (two tabs can't both think they came first)."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('cedesk.timer'), hashtext(CAST(:m AS text)))"),
+        {"m": str(member_id)},
+    )
+
+
+async def get_timer(session: AsyncSession, member_id: UUID) -> Row | None:
+    result = await session.execute(text(_TIMER + "WHERE k.member_id = :m"), {"m": member_id})
+    return result.mappings().first()
+
+
+async def put_timer(
+    session: AsyncSession, workspace_id: UUID, *, member_id: UUID, ticket_id: UUID
+) -> Row:
+    await session.execute(
+        text(
+            "INSERT INTO hd_time_timer (workspace_id, member_id, ticket_id) "
+            "VALUES (:ws, :m, :t) ON CONFLICT (workspace_id, member_id) "
+            "DO UPDATE SET ticket_id = EXCLUDED.ticket_id, started_at = clock_timestamp()"
+        ),
+        {"ws": workspace_id, "m": member_id, "t": ticket_id},
+    )
+    row = await get_timer(session, member_id)
+    assert row is not None
+    return row
+
+
+async def delete_timer(session: AsyncSession, member_id: UUID) -> None:
+    await session.execute(text("DELETE FROM hd_time_timer WHERE member_id = :m"), {"m": member_id})

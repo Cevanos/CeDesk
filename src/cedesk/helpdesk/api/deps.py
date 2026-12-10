@@ -26,6 +26,7 @@ from cedesk.helpdesk.service.errors import (
 )
 from cedesk.helpdesk.service.idempotency import Idempotency
 from cedesk.helpdesk.service.password_reset import Sender
+from cedesk.microsoft_client import MicrosoftApi
 from cedesk.ratelimit import SlidingWindowLimiter
 from cedesk.settings import Settings
 from cedesk.storage import ObjectStore
@@ -58,6 +59,15 @@ def get_dns(request: Request) -> TxtLookup:
 
 
 DnsDep = Annotated[TxtLookup, Depends(get_dns)]
+
+
+def get_microsoft(request: Request) -> MicrosoftApi | None:
+    """The Microsoft 365 connector; None when no client ID is set."""
+    client: MicrosoftApi | None = getattr(request.app.state, "microsoft", None)
+    return client
+
+
+MicrosoftDep = Annotated[MicrosoftApi | None, Depends(get_microsoft)]
 
 
 def get_settings(request: Request) -> Settings:

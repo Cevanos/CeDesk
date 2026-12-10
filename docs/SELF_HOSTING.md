@@ -133,6 +133,26 @@ Settings > Email can tell Admins. "Check forwarding" there proves an address arr
 Auto-replies, bounces and mailing lists are ignored, so CeDesk never answers an
 out-of-office forever.
 
+**Workspaces' own email providers (optional).** With `CEDESK_EMAIL_PROVIDERS_ENABLED=true`
+(API and worker), Admins can send through their own Amazon SES, Zoho Mail, SendGrid,
+Mailgun, Postmark or SMTP server. Their passwords and keys are encrypted with
+`CEDESK_SECRET_KEY`. When something goes wrong:
+
+- **One provider misbehaves:** its Admin turns it off. Its queued emails wait, then fail
+  visibly; they are never sent another way. Incoming email and events still arrive.
+- **After fixing it:** `POST /api/v1/email/failed/retry` with its `provider_id` sends its
+  failed emails again; `reroute: true` sends them through the provider each address uses
+  now.
+- **A webhook password or signing key leaked:** set a new one on the provider (and in the
+  provider's dashboard). The old one stops working at once.
+- **`CEDESK_SECRET_KEY` was changed:** every provider shows `cannot_open_secret` until an
+  Admin enters its password or key again. Nothing is sent meanwhile.
+- **Switch it all off:** set `CEDESK_EMAIL_PROVIDERS_ENABLED=false` and restart. Emails
+  queued for a provider fail at once (`providers_off`) and can be sent again after it is
+  back on. No data migration is needed either way.
+
+The worker's log has one `email_provider` line per pass with sends and failures by code.
+
 ## Self-service sign-up (optional)
 
 New workspaces are made with `cedesk create-workspace`. To let anyone create one from the
@@ -245,6 +265,37 @@ roles first). The migrations then find it up to date.
 Metabase, Power BI or Looker can read CeDesk's `reporting` views (no personal data) with
 their own read-only login: `cedesk reporting-user create report_bi --all`. How to make
 the login and connect safely: [REPORTING_DATABASE.md](REPORTING_DATABASE.md).
+
+## The control center
+
+One page that says whether this server is healthy, backed up and up to date:
+`GET /api/v1/ops/status` (the web app shows it under Settings, Server). It is off until you
+name the workspace whose Admins may see it, in `deploy/.env`:
+
+```sh
+CEDESK_OPS_ADMIN_WORKSPACE=<your workspace id>   # GET /api/v1/me shows it
+CEDESK_OPS_MONTHLY_COST=45 USD                   # what the server costs you, optional
+```
+
+Then `docker compose up -d`. Everyone else, and every workspace on a hosted CeDesk, gets
+404. Each check is `ok`, `problem` or `skipped`, with one line that says why:
+
+| Check | Problem when |
+|---|---|
+| Database | it doesn't answer, or its migration isn't the code's (run the migrations) |
+| Worker | it hasn't finished a pass for 2 minutes (is the `worker` container running?) |
+| Virus scanner | clamd doesn't answer within 5 seconds |
+| Disk (uploaded files) | under 10 % or 2 GB free. The database's disk is checked when `CEDESK_OPS_DB_DATA_PATH` names a path on it that the api container can see. |
+| Memory, CPU | under 5 % memory available; a 5-minute load over twice the CPUs |
+| Backup | `deploy/backup.sh` failed, wasn't run for 26 hours, or wrote an unencrypted backup |
+| Version | `CEDESK_OPS_UPDATE_URL` (off by default) says a newer version is out |
+| Outbox | events have waited over 15 minutes |
+| Cost | `CEDESK_OPS_MONTHLY_COST` isn't an amount and a currency |
+
+`deploy/backup.sh` writes `deploy/ops/last-backup.json` after every run, good or bad; the api
+container reads it (mounted read-only). Run the nightly cron with the same `BACKUP_CONFIG`
+as by hand, or the page reports what that run saw (for example, no encryption key). Nothing
+here calls home: the update check only runs when you set its URL.
 
 ## When something is wrong
 
