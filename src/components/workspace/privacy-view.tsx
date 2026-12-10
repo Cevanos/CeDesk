@@ -149,7 +149,7 @@ function EraseCard() {
             This permanently erases the customer&rsquo;s personal details and anonymizes their
             tickets. It can&rsquo;t be undone.
           </p>
-          <p className="mt-1">A chat kept in CeDesk must be erased in CeDesk too.</p>
+          <p className="mt-1">A chat kept in Cevanos must be erased in Cevanos too.</p>
         </div>
       </div>
 

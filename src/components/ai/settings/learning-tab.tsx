@@ -52,7 +52,7 @@ function LearningBody() {
         ) : (
           <ToggleRow
             title="Learn from edits"
-            hint="Off by default. Turning it on needs CeDesk. Examples stay in your workspace."
+            hint="Off by default. Turning it on needs Cevanos. Examples stay in your workspace."
           >
             <Switch
               label="Learn from edits"

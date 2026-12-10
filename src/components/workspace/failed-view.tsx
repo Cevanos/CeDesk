@@ -211,8 +211,8 @@ function FailedEvents() {
         Failed events
       </h2>
       <p className="mt-1 mb-3 text-sm text-muted-foreground">
-        Messages to other systems that did not go through, for example a reply to a CeDesk chat
-        while CeDesk could not be reached.
+        Messages to other systems that did not go through, for example a reply to a Cevanos chat
+        while Cevanos could not be reached.
       </p>
       {q.isPending ? (
         <Skeleton className="h-20" />
