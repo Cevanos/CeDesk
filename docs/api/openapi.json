@@ -7298,6 +7298,77 @@
         ]
       }
     },
+    "/api/v1/resolved-chats": {
+      "get": {
+        "tags": [
+          "resolved-chats"
+        ],
+        "summary": "The resolved chats setting (Settings)",
+        "operationId": "get_setting_api_v1_resolved_chats_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedChatsOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "resolved-chats"
+        ],
+        "summary": "Set when resolved chats end, and the resolve message (Settings; audited)",
+        "description": "Widget chats handed over to the built-in help desk. After a ticket is resolved the chat stays open for `end_after_days`: a customer message that needs something reopens the ticket, a thank-you does not. Then the chat ends and the next message starts a new conversation. With `message_on`, resolving one ticket by hand also sends a message into its chat.",
+        "operationId": "set_setting_api_v1_resolved_chats_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolvedChatsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolvedChatsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/tickets/{ticket_id}/merge": {
       "post": {
         "tags": [
@@ -46844,6 +46915,116 @@
         "additionalProperties": false,
         "type": "object",
         "title": "ResolveIn"
+      },
+      "ResolvedChatsIn": {
+        "properties": {
+          "end_after_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 28.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End After Days",
+            "description": "0: the chat ends within minutes of resolving. null: never."
+          },
+          "message_on": {
+            "type": "boolean",
+            "title": "Message On"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "end_after_days",
+          "message_on"
+        ],
+        "title": "ResolvedChatsIn"
+      },
+      "ResolvedChatsOut": {
+        "properties": {
+          "end_after_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End After Days",
+            "description": "Days after resolving; null: never."
+          },
+          "message_on": {
+            "type": "boolean",
+            "title": "Message On"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message",
+            "description": "The Admin's own text; null: `default_message`."
+          },
+          "default_message": {
+            "type": "string",
+            "title": "Default Message"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "updated_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "end_after_days",
+          "message_on",
+          "message",
+          "default_message",
+          "updated_at",
+          "updated_by_name"
+        ],
+        "title": "ResolvedChatsOut"
       },
       "RetentionExportOut": {
         "properties": {
