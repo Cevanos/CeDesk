@@ -120,6 +120,32 @@ async def test_bad_answers_little_data_and_no_connection(
     assert "number" in stored[0]["error"]
 
 
+async def test_a_regenerate_of_an_older_week_is_asked_again_before_giving_up(
+    cv: AsyncClient,  # noqa: F811
+    app_sessionmaker: Sm,
+    world: FakeAi,  # noqa: F811
+) -> None:
+    sm = app_sessionmaker
+    w = await desk(cv, sm, world)
+    await week_of(cv, sm, w, 6)
+    world.answers["report_summary"] = ANSWER
+    await run(sm, world)
+    # The week's summary was made two days ago; today's regenerate gets a bad answer.
+    await sql(sm, w["ws"], "UPDATE hd_ai_summary SET created_at = now() - interval '2 days', "
+                           "regenerated_at = NULL")  # fmt: skip
+    world.answers["report_summary"] = {"data": {"text": "Tickets up 400%!"}}
+    ok(await cv.post(f"{R}/regenerate", headers=w["admin"]), 202)
+    await run(sm, world)
+    # Not given up at the next pass: still waiting, the earlier text still shown.
+    await sql(sm, w["ws"], "UPDATE hd_ai_summary SET tried_at = now() - interval '2 hours'")
+    world.answers["report_summary"] = ANSWER
+    await run(sm, world)
+    found = ok(await cv.get(R, headers=w["admin"]))
+    assert found["state"] == "ready" and found["text"] == ANSWER["data"]["text"]
+    asked = [a for a, _ in world.sent if a == "report_summary"]
+    assert len(asked) == 3  # the first, the bad regenerate, the retry
+
+
 async def test_a_schedule_that_opted_in_gets_the_summary(
     cv: AsyncClient,  # noqa: F811
     app_sessionmaker: Sm,

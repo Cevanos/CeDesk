@@ -133,9 +133,13 @@ async def _workspace(
         row = await repo.get(s, start)
         if row is not None and row["state"] in ("ready", "not_enough_data", "failed"):
             return False
-        if row is not None and row["created_at"] < now - timedelta(hours=rules.GIVE_UP_HOURS):
-            await repo.give_up(s, start, GAVE_UP)
-            return False
+        # The 24 hours of asking again start at the latest ask: a regenerate of an older
+        # week gets its own retries instead of being given up on at the next pass.
+        if row is not None:
+            asked_at = max(row["created_at"], row["regenerated_at"] or row["created_at"])
+            if asked_at < now - timedelta(hours=rules.GIVE_UP_HOURS):
+                await repo.give_up(s, start, GAVE_UP)
+                return False
         tried = row["tried_at"] if row is not None else None
         if tried is not None and now - tried < timedelta(seconds=rules.RETRY_SECONDS):
             return False
