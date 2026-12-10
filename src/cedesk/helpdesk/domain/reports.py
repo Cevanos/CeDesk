@@ -24,7 +24,7 @@ More metrics (R3, R4):
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 IMPORT_SOURCES: tuple[str, ...] = (
@@ -80,6 +80,14 @@ def period(
     if end - start > timedelta(days=MAX_DAYS):
         raise BadPeriod(f"A report covers at most {MAX_DAYS} days.")
     return start, end
+
+
+def in_utc(at: datetime | None) -> datetime | None:
+    """A `from`/`to` without a time zone (a bare date, as the console sends it) is read as
+    UTC, so it can be compared with now instead of failing."""
+    if at is None or at.tzinfo is not None:
+        return at
+    return at.replace(tzinfo=UTC)
 
 
 def minutes(seconds: float | Decimal | None) -> float | None:

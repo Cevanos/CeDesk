@@ -94,13 +94,15 @@ async def call(
     *,
     member_id: UUID | None,
     ticket_id: UUID | None = None,
-    kind: str = "ask",
+    kind: str | None = None,
 ) -> Any:
-    """`send(idempotency_key)` once, recorded; Cevanos's answer, or its CevanosError."""
+    """`send(idempotency_key)` once, recorded; Cevanos's answer, or its CevanosError.
+    A plain AI call is logged with its feature as the kind (summary, draft, ...)."""
     async with workspace_session(sm, workspace_id) as s:
         action_id = await start(
-            s, workspace_id, feature, kind=kind, member_id=member_id, ticket_id=ticket_id
-        )
+            s, workspace_id, feature, kind=kind or feature.value, member_id=member_id,
+            ticket_id=ticket_id,
+        )  # fmt: skip
     try:
         raw = await send(idempotency_key(action_id))
     except CevanosError as exc:

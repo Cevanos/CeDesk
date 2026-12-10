@@ -3,6 +3,16 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-20: AI fixes
+
+- `GET /ai/outcomes` and `GET /help-center/search-misses` take a bare date in `from`/`to`
+  (`2026-11-10`, read as UTC midnight) instead of failing with a 500.
+- `GET /ai/actions`: a plain AI call (summary, improve, translate, draft, ask, ...) now has
+  its feature as its `kind`, as documented, instead of `ask`. Rows logged before keep `ask`;
+  `feature` names them either way.
+- The weekly AI summary: a regenerate is asked again every hour for 24 hours from the
+  regenerate, as a first summary is, instead of being given up on at the next pass.
+
 ## 2026-12-18: HubSpot: a customer's additional email addresses are imported
 
 No migration, no API change. A HubSpot contact's additional emails (`hs_additional_emails`)
