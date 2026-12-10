@@ -2,7 +2,10 @@
 
 Routes (all but `/v1/me` are what Cevanos still has to add, md 14.19 and section 16):
 - `GET  /v1/me`                            check a key
-- `GET  /v1/conversations/{id}/messages`  the chat, any channel, oldest first
+- `GET  /v1/conversations/{id}/messages`  the chat, any channel, oldest first; a message's
+  `files` (`[{id, name, mime, size}]`, optional) are the customer's files on it
+- `GET  /v1/conversations/{id}/messages/{message_id}/files/{file_id}` one of those files,
+  its bytes, with its type in `Content-Type`
 - `POST /v1/conversations/{id}/take-over` body `{"operator_name"}`: a person has it now
 - `POST /v1/conversations/{id}/reply`     body `{"body", "operator_name"}`
 - `POST /v1/conversations/{id}/close`
@@ -37,6 +40,7 @@ import httpx
 
 from cedesk.crypto import Sealer
 from cedesk.settings import Settings
+from cedesk.storage.base import ObjectStore
 
 TIMEOUT_SECONDS = 20
 AI_TIMEOUT_SECONDS = 45  # a summary or a draft is written by a model while the agent waits
@@ -65,6 +69,12 @@ class CevanosApi(Protocol):
     async def me(self) -> Any: ...
 
     async def messages(self, conversation_id: str) -> Any: ...
+
+    async def file(
+        self, conversation_id: str, message_id: str, file_id: str, *, max_bytes: int
+    ) -> tuple[bytes, str | None]:
+        """One file a customer sent in the chat: its bytes and its type."""
+        ...
 
     async def take_over(self, conversation_id: str, *, operator_name: str, key: str) -> None: ...
 
@@ -199,6 +209,37 @@ class HttpCevanos:
     async def messages(self, conversation_id: str) -> Any:
         return await self._call("GET", self._url(conversation_id, "messages"), key=None)
 
+    async def file(
+        self, conversation_id: str, message_id: str, file_id: str, *, max_bytes: int
+    ) -> tuple[bytes, str | None]:
+        """A customer's file from the chat. Larger than `max_bytes`: refused, not read whole."""
+        url = self._url(
+            conversation_id,
+            f"messages/{quote(message_id, safe='')}/files/{quote(file_id, safe='')}",
+        )
+        headers = {**self._headers, "Accept": "*/*"}
+        try:
+            async with (
+                httpx.AsyncClient(
+                    timeout=TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport
+                ) as client,
+                client.stream("GET", url, headers=headers) as response,
+            ):
+                if response.status_code >= 300:
+                    await response.aread()
+                    raise _error(response)
+                data = bytearray()
+                async for chunk in response.aiter_bytes():
+                    data += chunk
+                    if len(data) > max_bytes:
+                        raise CevanosError("The file is larger than the limit.", permanent=True)
+                mime = response.headers.get("content-type", "").split(";")[0].strip() or None
+        except httpx.HTTPError as exc:
+            raise CevanosError(
+                f"Cevanos can't be reached: {type(exc).__name__}", permanent=False
+            ) from None
+        return bytes(data), mime
+
     async def take_over(self, conversation_id: str, *, operator_name: str, key: str) -> None:
         await self._call(
             "POST",
@@ -327,6 +368,14 @@ Connect = Callable[[Connection], CevanosApi]
 
 
 @dataclass(frozen=True)
+class ChatFiles:
+    """Where the files customers send in a chat are kept, and the largest one kept."""
+
+    store: ObjectStore
+    max_bytes: int
+
+
+@dataclass(frozen=True)
 class Cevanos:
     """The connector for this deployment: Cevanos's address, the sealer for the keys kept
     in the database, and how a key becomes a client (a fake one in tests)."""
@@ -334,14 +383,18 @@ class Cevanos:
     base_url: str
     sealer: Sealer
     connect: Connect
+    files: ChatFiles | None = None  # None: a chat's files are not copied to the ticket
 
     def api(self, api_key: str) -> CevanosApi:
         return self.connect(Connection(self.base_url, api_key))
 
 
-def make_cevanos(settings: Settings, connect: Connect | None = None) -> Cevanos:
+def make_cevanos(
+    settings: Settings, connect: Connect | None = None, *, store: ObjectStore | None = None
+) -> Cevanos:
     return Cevanos(
         base_url=settings.cevanos_url.strip().rstrip("/"),
         sealer=Sealer(settings.secret_key.get_secret_value()),
         connect=connect or HttpCevanos,
+        files=ChatFiles(store, settings.attachment_max_bytes) if store is not None else None,
     )

@@ -225,3 +225,80 @@ async def test_ai_calls_send_their_idempotency_key_and_a_402_is_permanent() -> N
     assert "credits_exhausted" in str(exc.value)
     keys = [r.headers.get("idempotency-key") for r in seen]
     assert keys == ["ai:1", None, "ai:2"]
+
+
+# Files a customer sends in the chat
+
+
+def test_a_customers_files_are_read_and_a_file_alone_is_a_message() -> None:
+    raw = {"data": [
+        {"id": "1", "role": "customer", "text": "", "files": [
+            {"id": "0", "name": " invoice.pdf ", "mime": "application/pdf", "size": 120},
+            {"id": "1", "name": "photo.png", "mime": None, "size": True},
+            {"id": 2, "name": "no-id.txt"}, "junk", {"id": "3"},
+        ]},
+        {"id": "2", "role": "operator", "text": "Thanks", "files": [{"id": "0", "name": "x"}]},
+        {"id": "3", "role": "customer", "text": "Here", "files": "not a list"},
+        {"id": "4", "role": "customer", "text": "  "},
+    ]}  # fmt: skip
+    one, two, three, four = rules.parse_messages(raw)
+    assert one.files == (
+        rules.ChatFile(id="0", name="invoice.pdf", mime="application/pdf", size=120),
+        rules.ChatFile(id="1", name="photo.png", mime=None, size=None),
+    )
+    assert two.files == ()  # only the customer's files are copied
+    assert three.files == ()
+    assert [m.id for m in rules.kept([one, two, three, four])] == ["1", "2", "3"]
+    assert rules.body_of(one) == "Sent 2 files: invoice.pdf, photo.png"
+    assert rules.body_of(three) == "Here"
+    many = rules.ChatMessage(
+        "5", "customer", "", None,
+        tuple(rules.ChatFile(str(i), f"f{i}", None, None) for i in range(7)),
+    )  # fmt: skip
+    assert rules.body_of(many) == "Sent 7 files: f0, f1, f2, f3, f4 and 2 more"
+    single = rules.ChatMessage("6", "customer", "", None, (one.files[0],))
+    assert rules.body_of(single) == "Sent a file: invoice.pdf"
+    huge = {"data": [{"id": "7", "role": "customer", "text": "",
+                      "files": [{"id": str(i), "name": "f"} for i in range(30)]}]}  # fmt: skip
+    assert len(rules.parse_messages(huge)[0].files) == rules.FILES_PER_MESSAGE
+
+
+async def test_client_downloads_a_file_within_the_limit() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200, content=b"%PDF-1.7", headers={"Content-Type": "application/pdf; x=1"}
+        )
+
+    got = await _client(handler).file("c/1", "m1", "0", max_bytes=100)
+    assert got == (b"%PDF-1.7", "application/pdf")
+    assert seen[0].url.raw_path.decode() == "/v1/conversations/c%2F1/messages/m1/files/0"
+    assert seen[0].headers["authorization"] == "Bearer cvn_sk_test1234"
+
+    with pytest.raises(CevanosError, match="larger than the limit") as caught:
+        await _client(handler).file("c1", "m1", "0", max_bytes=4)
+    assert caught.value.permanent
+
+    def gone(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"error": {"code": "file_not_found", "message": "x"}})
+
+    with pytest.raises(CevanosError) as caught:
+        await _client(gone).file("c1", "m1", "0", max_bytes=100)
+    assert caught.value.permanent and caught.value.status == 404
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    with pytest.raises(CevanosError) as caught:
+        await _client(down).file("c1", "m1", "0", max_bytes=100)
+    assert not caught.value.permanent and "cvn_sk" not in str(caught.value)
+
+
+def test_chat_files_are_kept_only_with_a_store() -> None:
+    settings = Settings(attachment_max_bytes=1234)
+    assert make_cevanos(settings).files is None
+    store: Any = object()
+    files = make_cevanos(settings, store=store).files
+    assert files is not None and (files.store, files.max_bytes) == (store, 1234)

@@ -33,13 +33,14 @@ from uuid import UUID
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cedesk.cevanos_client import Cevanos, CevanosApi, CevanosError
+from cedesk.cevanos_client import Cevanos, CevanosApi, CevanosError, ChatFiles
 from cedesk.crypto import CannotOpen
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import ai as ai_rules
 from cedesk.helpdesk.domain import audit as audit_rules
 from cedesk.helpdesk.domain import cevanos as rules
 from cedesk.helpdesk.domain import events
+from cedesk.helpdesk.domain.attachments import ReceivedFile
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
@@ -50,6 +51,7 @@ from cedesk.helpdesk.repo import outbox
 from cedesk.helpdesk.repo import ticket_tools as tools_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import audit, customer_replies, push, tickets
+from cedesk.helpdesk.service.attachments import IncomingFiles, save_incoming
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.delivery import Event, HandlerError
 from cedesk.helpdesk.service.errors import (
@@ -245,6 +247,7 @@ class Link:
     webhook_secret: str
     close_on_resolve: bool
     team_id: UUID | None
+    files: ChatFiles | None = None  # where a chat's files are kept; None: not copied
 
 
 async def _open(s: AsyncSession, cevanos: Cevanos, workspace_id: UUID) -> Link:
@@ -265,6 +268,7 @@ async def _open(s: AsyncSession, cevanos: Cevanos, workspace_id: UUID) -> Link:
         webhook_secret=secret,
         close_on_resolve=bool(row["close_on_resolve"]),
         team_id=row["team_id"],
+        files=cevanos.files,
     )
 
 
@@ -402,12 +406,73 @@ def _history(messages: Sequence[rules.ChatMessage]) -> list[ChatLine]:
     return [
         ChatLine(
             kind=rules.ROLE_KIND[m.role],
-            body=m.text.strip()[: customer_replies.BODY_MAX],
+            body=rules.body_of(m)[: customer_replies.BODY_MAX],
             author_name=names[m.role],
             channel_message_id=m.id,
         )
         for m in rules.kept(messages)
     ]
+
+
+NOT_FETCHED = "Not copied from the chat (Cevanos didn't send it): {names}"
+
+
+async def _fetch_files(
+    link: Link, conversation_id: str, m: rules.ChatMessage
+) -> tuple[IncomingFiles | None, list[str]]:
+    """Downloads a chat message's files, outside any transaction. Returns what to keep
+    and the names of the ones Cevanos didn't send (too large, gone, or Cevanos down)."""
+    if not m.files or link.files is None:
+        return None, []
+    got: list[ReceivedFile] = []
+    failed: list[str] = []
+    for f in m.files:
+        try:
+            data, sent_mime = await link.api.file(
+                conversation_id, m.id, f.id, max_bytes=link.files.max_bytes
+            )
+        except CevanosError as exc:
+            logger.warning(
+                "cevanos chat file not fetched: %s", exc, extra={"workspace_id": link.workspace_id}
+            )
+            failed.append(f.name)
+            continue
+        mime = sent_mime or f.mime or "application/octet-stream"
+        got.append(ReceivedFile(f.name, mime, data))
+    return IncomingFiles(link.files.store, got, link.files.max_bytes), failed
+
+
+def _names(names: Sequence[str]) -> str:
+    shown = ", ".join(names[:5])
+    return shown + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+
+async def _history_files(
+    sm: Sessionmaker,
+    link: Link,
+    ticket_id: UUID,
+    conversation_id: str,
+    messages: Sequence[rules.ChatMessage],
+) -> None:
+    """The chat's files copied into the new ticket, each onto its own message. Best
+    effort: the ticket is already made."""
+    ws = link.workspace_id
+    for m in rules.kept(messages):
+        if not m.files:
+            continue
+        incoming, failed = await _fetch_files(link, conversation_id, m)
+        try:
+            async with workspace_session(sm, ws) as s:
+                message_id = await ticket_repo.message_by_channel_id(s, ticket_id, m.id)
+                if message_id is None:
+                    continue
+                await save_incoming(
+                    s, incoming, workspace_id=ws, ticket_id=ticket_id, message_id=message_id
+                )
+                if failed:
+                    await _line(s, ws, ticket_id, NOT_FETCHED.format(names=_names(failed)))
+        except Exception:
+            logger.exception("chat files not copied", extra={"workspace_id": ws})
 
 
 async def _read_chat(link: Link, conversation_id: str) -> list[rules.ChatMessage]:
@@ -492,6 +557,7 @@ async def _handover(
             await _line(s, ws, ticket_id, f"The chat couldn't be read from Cevanos: {unread}")
         # Its assignee, else the team's Available agents, hear of it (bell and phone).
         await push.tell_handover(s, ws, ticket_id, int(view.ticket["number"]))
+    await _history_files(sm, link, ticket_id, conversation_id, messages)
     await _real_customer(sm, link, ticket_id, conversation_id)
     return Received(Outcome.created, ticket_id)
 
@@ -782,19 +848,7 @@ class ChatPoller:
                         s, ticket_id, next_poll_at=at, poll_failures=failures + 1
                     )
             raise
-        added = 0
-        for m in rules.after(messages, chat["last_message_id"]):
-            if m.role != "customer" or not m.text.strip():
-                continue  # the AI is silent after a handover; our own replies come back too
-            try:
-                done = await customer_replies.customer_reply(
-                    self.sm, ws, ticket_id, m.text.strip()[: customer_replies.BODY_MAX],
-                    channel_message_id=m.id,
-                )  # fmt: skip
-            except (Invalid, NotFound):
-                continue
-            if done.outcome is not customer_replies.Outcome.duplicate:
-                added += 1
+        added = await self._add(link, chat, messages, chat["last_message_id"])
         async with workspace_session(self.sm, ws) as s:
             values: dict[str, Any] = {
                 "next_poll_at": datetime.now(UTC) + timedelta(seconds=rules.POLL_SECONDS),
@@ -803,6 +857,30 @@ class ChatPoller:
             if messages:
                 values["last_message_id"] = messages[-1].id
             await repo.update_chat(s, ticket_id, **values)
+        return added
+
+    async def _add(
+        self, link: Link, chat: Any, messages: list[rules.ChatMessage], after: str | None
+    ) -> int:
+        """The customer's new messages, with their files, onto the ticket."""
+        ws, ticket_id = link.workspace_id, chat["ticket_id"]
+        added = 0
+        for m in rules.after(messages, after):
+            if m.role != "customer" or not (m.text.strip() or m.files):
+                continue  # the AI is silent after a handover; our own replies come back too
+            incoming, failed = await _fetch_files(link, str(chat["conversation_id"]), m)
+            try:
+                done = await customer_replies.customer_reply(
+                    self.sm, ws, ticket_id, rules.body_of(m)[: customer_replies.BODY_MAX],
+                    channel_message_id=m.id, files=incoming,
+                )  # fmt: skip
+            except (Invalid, NotFound):
+                continue
+            if done.outcome is not customer_replies.Outcome.duplicate:
+                added += 1
+                if failed:
+                    async with workspace_session(self.sm, ws) as s:
+                        await _line(s, ws, ticket_id, NOT_FETCHED.format(names=_names(failed)))
         return added
 
 
