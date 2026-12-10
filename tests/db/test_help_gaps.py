@@ -59,6 +59,11 @@ async def test_searches_that_find_nothing_are_kept_without_an_ip(
     found = ok(await cv.get("/api/v1/help-center/search-misses", headers=w["admin"]))
     assert found["items"][0]["query"] == "change delivery address"
     assert found["items"][0]["count"] == 3
+    # A bare date in `from`, as the console sends it, is read as UTC midnight.
+    since = (datetime.now(UTC) - timedelta(days=30)).date().isoformat()
+    dated = ok(await cv.get("/api/v1/help-center/search-misses", headers=w["admin"],
+                            params={"from": since}))  # fmt: skip
+    assert dated["items"] == found["items"]
     assert (await cv.get("/api/v1/help-center/search-misses",
                          headers=w["asha"])).status_code == 403  # fmt: skip
     # Pruned after 90 days.
