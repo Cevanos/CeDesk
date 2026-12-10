@@ -20,10 +20,12 @@ from cedesk.helpdesk.domain import events, paging
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.placeholders import render
+from cedesk.helpdesk.domain.resolved_chats import ENDED
 from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import catalog, outbox, tickets
+from cedesk.helpdesk.repo import cevanos as cevanos_repo
 from cedesk.helpdesk.repo import messages as repo
 from cedesk.helpdesk.repo.messages import Row
 from cedesk.helpdesk.service import attachments, email, followers, idempotency, scope, sla
@@ -91,6 +93,10 @@ async def add_message(
         raise Conflict(NOT_ACCEPTED)  # md 7.1 point 3: a handover waits for Accept
     if kind is MessageKind.reply and attachment_ids and detail["source"] == "cevanos":
         raise Invalid(NO_FILES_ON_CHAT)  # Cevanos's reply takes text only
+    if kind is MessageKind.reply and detail["source"] == "cevanos":
+        chat = await cevanos_repo.chat_by_ticket(s, ticket_id)
+        if chat is not None and chat["auto_end"] and chat["closed_at"] is not None:
+            raise Invalid(ENDED)
     if kind is MessageKind.reply:
         body = render(
             body,
@@ -168,6 +174,38 @@ async def add_message(
         ),
     )
     return message_id
+
+
+async def add_chat_notice(
+    s: AsyncSession, caller: Caller, detail: Mapping[Any, Any], *, body: str, who: str
+) -> None:
+    """A message into the ticket's chat that is not an agent's answer: it does not start
+    the first-reply clock, tell followers or count as a reply."""
+    ticket_id = detail["id"]
+    text = render(
+        body, customer_name=str(detail["contact_name"]), agent_name=who, fields=detail["fields"]
+    )[:BODY_MAX]
+    message_id = await tickets.insert_message(
+        s,
+        workspace_id=caller.workspace_id,
+        ticket_id=ticket_id,
+        kind=_STORED_KIND[MessageKind.reply],
+        body=text,
+        author_member_id=caller.member_id,
+        author_name=who,
+    )
+    await repo.ticket_touched(s, ticket_id)
+    await outbox.add(
+        s,
+        caller.workspace_id,
+        events.Event.message_created.value,
+        ticket_id,
+        events.payload(
+            events.Event.message_created,
+            detail,
+            events.message(message_id, _STORED_KIND[MessageKind.reply], caller.member_id),
+        ),
+    )
 
 
 def _after(cursor: str | None, kind: str) -> tuple[datetime, UUID] | None:

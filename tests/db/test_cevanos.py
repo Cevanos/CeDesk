@@ -92,7 +92,7 @@ class FakeApi:
             raise CevanosError("Cevanos answered 404 conversation_not_found", permanent=True,
                                status=404)  # fmt: skip
         contact = self.world.contacts.get(conversation_id)
-        return {"data": {"id": conversation_id, "contact": contact}}
+        return {"data": {"id": conversation_id, "contact": contact, "state": "handed_over"}}
 
     async def hold_decision(
         self, hold_id: str, *, decision: str, note: str | None, decided_by: str, key: str

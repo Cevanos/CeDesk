@@ -278,7 +278,9 @@ async def change_ticket(
     response: Response,
     if_match: IfMatch = None,
 ) -> TicketOut:
-    view = await tickets.change_ticket(sm, caller, ticket_id, body.changes(), if_match=if_match)
+    view = await tickets.change_ticket(
+        sm, caller, ticket_id, body.changes(), if_match=if_match, tell_customer=True
+    )
     return detail_response(view, response, caller)
 
 
@@ -306,7 +308,7 @@ async def resolve_ticket(
 ) -> TicketOut:
     receipt = body.resolution.model_dump() if body and body.resolution else None
     view = await tickets.resolve_ticket(
-        sm, caller, ticket_id, if_match=if_match, resolution=receipt
+        sm, caller, ticket_id, if_match=if_match, resolution=receipt, tell_customer=True
     )
     return detail_response(view, response, caller)
 
