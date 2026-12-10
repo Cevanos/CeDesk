@@ -467,7 +467,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
 
           <div className="relative mx-auto mt-8 max-w-6xl px-5 pb-9 sm:px-8 sm:pb-12">
             <Glow className="inset-x-16 top-16 -bottom-6 bg-primary/30" />
-            <Glow className="-top-4 right-0 size-72 bg-[#2f7bff]/20" />
+            <Glow className="-top-4 right-0 size-72 bg-[#7863f9]/20" />
             <div className="relative [perspective:2000px]">
               <div className="animate-rise [animation-delay:300ms] lg:[transform:rotateX(4deg)]">
                 <InboxMockup />
@@ -703,7 +703,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
 
         {/* Reports + self-service */}
         <section className="relative overflow-hidden bg-surface-2 px-5 py-9 sm:px-8 sm:py-12">
-          <Glow className="top-1/3 -right-24 size-96 bg-[#2f7bff]/15" />
+          <Glow className="top-1/3 -right-24 size-96 bg-[#7863f9]/15" />
           <div className="relative mx-auto max-w-7xl space-y-12">
             <div className="grid items-center gap-10 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:gap-14">
               <div className="relative">
