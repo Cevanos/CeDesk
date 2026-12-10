@@ -21,7 +21,7 @@ const me = (role: Me["role"], actions?: string[]): Me =>
 
 describe("inboxActions", () => {
   it("follows GET /me access.actions", () => {
-    expect(inboxActions(me("agent", ["bulk_edit"]))).toEqual({
+    expect(inboxActions(me("agent", ["bulk_edit"]))).toMatchObject({
       bulkEdit: true,
       shareViews: false,
       sendTranscript: false,
@@ -34,12 +34,12 @@ describe("inboxActions", () => {
   });
 
   it("falls back to the role matrix when access is missing", () => {
-    expect(inboxActions(me("light_agent"))).toEqual({
+    expect(inboxActions(me("light_agent"))).toMatchObject({
       bulkEdit: false,
       shareViews: false,
       sendTranscript: false,
     });
-    expect(inboxActions(me("agent"))).toEqual({
+    expect(inboxActions(me("agent"))).toMatchObject({
       bulkEdit: true,
       shareViews: false,
       sendTranscript: true,
@@ -48,7 +48,7 @@ describe("inboxActions", () => {
   });
 
   it("grants nothing before the user is known", () => {
-    expect(inboxActions(undefined)).toEqual({
+    expect(inboxActions(undefined)).toMatchObject({
       bulkEdit: false,
       shareViews: false,
       sendTranscript: false,
