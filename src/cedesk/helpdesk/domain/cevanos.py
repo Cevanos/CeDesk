@@ -174,19 +174,57 @@ def hint(key: str) -> str:
 
 
 @dataclass(frozen=True)
+class ChatFile:
+    """A file a customer sent in the chat; its bytes are fetched by `id` when copied."""
+
+    id: str
+    name: str
+    mime: str | None
+    size: int | None
+
+
+@dataclass(frozen=True)
 class ChatMessage:
     id: str
     role: str  # customer, agent (the AI), operator (a person in Cevanos), system
     text: str
     created_at: datetime | None
+    files: tuple[ChatFile, ...] = ()  # the customer's files; others' are not copied
+
+
+FILES_PER_MESSAGE = 20  # as many as a customer's email keeps (attachments.RECEIVED_MAX)
 
 
 ROLE_KIND = {"customer": "customer", "agent": "ai", "operator": "agent"}
 """How a chat message is kept on the ticket. Cevanos system lines are left out."""
 
 
+def _files(raw: object) -> tuple[ChatFile, ...]:
+    """A message's `files`, `[{id, name, mime, size}]`; anything else in it is left out."""
+    if not isinstance(raw, list):
+        return ()
+    found = []
+    for item in raw[:FILES_PER_MESSAGE]:
+        if not isinstance(item, dict):
+            continue
+        fid, name = item.get("id"), item.get("name")
+        if not (isinstance(fid, str) and 1 <= len(fid) <= 200 and isinstance(name, str)):
+            continue
+        mime, size = item.get("mime"), item.get("size")
+        found.append(
+            ChatFile(
+                id=fid,
+                name=name.strip()[:255] or "file",
+                mime=mime if isinstance(mime, str) else None,
+                size=size if isinstance(size, int) and not isinstance(size, bool) else None,
+            )
+        )
+    return tuple(found)
+
+
 def parse_messages(raw: object) -> list[ChatMessage]:
-    """Cevanos's `{"data": [{id, role, text, created_at}]}`, oldest first."""
+    """Cevanos's `{"data": [{id, role, text, created_at, files?}]}`, oldest first. Only a
+    customer's message keeps its `files`."""
     rows = raw.get("data") if isinstance(raw, dict) else None
     if not isinstance(rows, list):
         raise BadEvent("Unexpected answer from Cevanos.")
@@ -204,12 +242,25 @@ def parse_messages(raw: object) -> list[ChatMessage]:
                 created = datetime.fromisoformat(at)
             except ValueError:
                 created = None
-        found.append(ChatMessage(id=mid[:100], role=role, text=text, created_at=created))
+        files = _files(row.get("files")) if role == "customer" else ()
+        found.append(
+            ChatMessage(id=mid[:100], role=role, text=text, created_at=created, files=files)
+        )
     return found
 
 
 def kept(messages: Sequence[ChatMessage]) -> list[ChatMessage]:
-    return [m for m in messages if m.role in ROLE_KIND and m.text.strip()]
+    return [m for m in messages if m.role in ROLE_KIND and (m.text.strip() or m.files)]
+
+
+def body_of(m: ChatMessage) -> str:
+    """What a chat message says on the ticket: its text, or for files alone, what was sent."""
+    text = m.text.strip()
+    if text or not m.files:
+        return text
+    names = ", ".join(f.name for f in m.files[:5])
+    more = f" and {len(m.files) - 5} more" if len(m.files) > 5 else ""
+    return f"Sent {'a file' if len(m.files) == 1 else f'{len(m.files)} files'}: {names}{more}"
 
 
 def after(messages: Sequence[ChatMessage], last_id: str | None) -> list[ChatMessage]:

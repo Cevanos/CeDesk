@@ -205,7 +205,7 @@ async def save_incoming(
             workspace_id=workspace_id,
             ticket_id=ticket_id,
             kind="system",
-            body=f"Not saved from the customer's email (empty, too large, or too many): {shown}"[
+            body=f"Not saved from the customer's message (empty, too large, or too many): {shown}"[
                 :500
             ],
             author_member_id=None,
