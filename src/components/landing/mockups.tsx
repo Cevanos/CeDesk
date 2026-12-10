@@ -317,7 +317,7 @@ export function HandoffMockup({ className }: { className?: string }) {
               <Sparkles className="size-[1.1em]" />
             </span>
             <div className="rounded-[.9em] rounded-tl-[.2em] bg-primary-soft px-[1em] py-[.8em] text-primary-ink">
-              <p className="text-[.8em] font-semibold">Cevanos AI</p>
+              <p className="text-[.8em] font-semibold">CeDesk AI</p>
               <p className="mt-[.2em]">
                 I’m sorry about that. A refund needs approval, so I’m bringing in a teammate.
               </p>

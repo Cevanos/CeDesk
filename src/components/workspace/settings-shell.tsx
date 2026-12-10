@@ -208,7 +208,7 @@ const BASE_GROUPS: Group[] = [
       },
       {
         href: "/settings/cevanos",
-        label: "Cevanos",
+        label: "CeDesk",
         icon: Bot,
         description: "Configure your AI assistant and how it responds.",
       },

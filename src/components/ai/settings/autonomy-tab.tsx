@@ -36,7 +36,7 @@ function AutonomyBody() {
       <SectionHeader
         icon={Bot}
         title="Autonomy"
-        description="What the AI may do by itself. Lowering a level always works; raising needs Manage AI and Cevanos."
+        description="What the AI may do by itself. Lowering a level always works; raising needs Manage AI and CeDesk."
         aside={q.data && q.data.length > 0 ? <SimulationButton rows={q.data} /> : undefined}
       />
       <ManageNote />

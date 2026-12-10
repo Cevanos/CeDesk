@@ -55,7 +55,7 @@ export function AiSummaryCard({ ticketId }: { ticketId: string }) {
       <div className="relative flex flex-wrap items-center gap-2">
         <AiMark />
         <h2 className="text-sm font-semibold">AI summary</h2>
-        <AiBadge className="hidden sm:inline-flex">Cevanos</AiBadge>
+        <AiBadge className="hidden sm:inline-flex">CeDesk</AiBadge>
         <div className="ml-auto flex items-center gap-1">
           {text !== null && (
             <button
