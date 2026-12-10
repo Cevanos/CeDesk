@@ -388,7 +388,8 @@ class MessageOut(BaseModel):
         "(to, cc, bcc). Never used for replies.",
     )
     attachments: list[MessageFileOut] = Field(
-        default=[], description="Files sent with it (by the agent, or in the customer's email)."
+        default=[],
+        description="Files sent with it (by the agent, or in the customer's email or chat).",
     )
     delivery: Literal["pending", "sent", "failed", "bounced"] | None = Field(
         default=None,
