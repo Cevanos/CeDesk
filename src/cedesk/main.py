@@ -84,6 +84,7 @@ from cedesk.helpdesk.api import report_engine as report_engine_api
 from cedesk.helpdesk.api import report_schedules as report_schedules_api
 from cedesk.helpdesk.api import reports as reports_api
 from cedesk.helpdesk.api import resolution as resolution_api
+from cedesk.helpdesk.api import resolved_chats as resolved_chats_api
 from cedesk.helpdesk.api import roles as roles_api
 from cedesk.helpdesk.api import routing as routing_api
 from cedesk.helpdesk.api import rules as rules_api
@@ -440,6 +441,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(campaigns_api.router, prefix="/api/v1")
     app.include_router(campaigns_api.public, prefix="/api/v1")  # before /public/{workspace}
     app.include_router(auto_close_api.router, prefix="/api/v1")
+    app.include_router(resolved_chats_api.router, prefix="/api/v1")
     app.include_router(ticket_tools_api.router, prefix="/api/v1")
     app.include_router(scheduled_replies_api.router, prefix="/api/v1")
     app.include_router(leave_api.router, prefix="/api/v1")

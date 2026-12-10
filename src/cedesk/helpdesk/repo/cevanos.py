@@ -104,13 +104,14 @@ async def add_chat(
     channel_kind: str | None,
     last_message_id: str | None,
     handover_event_id: str | None,
+    auto_end: bool = False,
 ) -> None:
     """Idempotent: a repeated handover keeps the row it has."""
     await session.execute(
         text(
             "INSERT INTO hd_cevanos_chat (workspace_id, ticket_id, conversation_id, agent_id, "
-            "channel_kind, last_message_id, handover_event_id) "
-            "VALUES (:ws, :t, :c, :agent, :kind, :last, :event) "
+            "channel_kind, last_message_id, handover_event_id, auto_end) "
+            "VALUES (:ws, :t, :c, :agent, :kind, :last, :event, :auto_end) "
             "ON CONFLICT DO NOTHING"
         ),
         {
@@ -121,6 +122,7 @@ async def add_chat(
             "kind": channel_kind,
             "last": last_message_id,
             "event": handover_event_id,
+            "auto_end": auto_end,
         },
     )
 
@@ -135,7 +137,7 @@ async def lock_chat(session: AsyncSession, ticket_id: UUID) -> Row | None:
 async def update_chat(session: AsyncSession, ticket_id: UUID, **values: Any) -> None:
     allowed = {
         "last_message_id", "next_poll_at", "poll_failures", "taken_over_at", "closed_at",
-        "handover_event_id",
+        "handover_event_id", "reply_checks", "reply_checks_for",
     }  # fmt: skip
     if not values or not set(values) <= allowed:
         raise ValueError(f"Not chat columns: {sorted(set(values) - allowed)}")
@@ -166,11 +168,39 @@ async def claim_due(session: AsyncSession, limit: int, lease_seconds: int) -> Se
             "      WHERE closed_at IS NULL AND next_poll_at <= now() "
             "      ORDER BY next_poll_at LIMIT :limit FOR UPDATE SKIP LOCKED) due "
             "WHERE c.ticket_id = due.ticket_id "
-            "RETURNING c.ticket_id, c.conversation_id, c.last_message_id, c.poll_failures"
+            "RETURNING c.ticket_id, c.conversation_id, c.last_message_id, c.poll_failures, "
+            "c.auto_end, c.taken_over_at"
         ),
         {"limit": limit, "lease": lease_seconds},
     )
     return result.mappings().all()
+
+
+async def ticket_state(session: AsyncSession, ticket_id: UUID) -> Row | None:
+    result = await session.execute(
+        text("SELECT status, resolved_at, merged_into_id FROM hd_ticket WHERE id = :t"),
+        {"t": ticket_id},
+    )
+    return result.mappings().first()
+
+
+async def chat_closer(session: AsyncSession, ticket_id: UUID) -> str | None:
+    """Whose Cevanos user ends the chat: the assignee, else who last replied, else the
+    workspace's longest-standing active Admin."""
+    result = await session.execute(
+        text(
+            "SELECT m.email FROM hd_ticket t JOIN member m ON m.id = coalesce(t.assignee_id, "
+            "  (SELECT author_member_id FROM hd_message WHERE ticket_id = t.id "
+            "   AND kind = 'agent' AND author_member_id IS NOT NULL "
+            "   ORDER BY created_at DESC LIMIT 1), "
+            "  (SELECT id FROM member WHERE role = 'admin' AND is_active "
+            "   ORDER BY created_at LIMIT 1)) "
+            "WHERE t.id = :t"
+        ),
+        {"t": ticket_id},
+    )
+    found = result.scalar_one_or_none()
+    return str(found) if found else None
 
 
 async def reopen_for_handover(session: AsyncSession, ticket_id: UUID, event_id: str) -> None:
