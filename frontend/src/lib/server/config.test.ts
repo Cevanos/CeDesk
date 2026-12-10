@@ -61,8 +61,14 @@ describe("proxy path classes", () => {
   });
 
   it("allows the Phase 2 contacts areas", () => {
-    for (const a of ["contacts", "contact-fields", "segments"])
+    for (const a of ["contacts", "contact-fields", "segments", "companies"])
       expect(ALLOWED_AREAS.has(a)).toBe(true);
+  });
+
+  it("allows the AI-native areas", () => {
+    for (const a of ["ai", "briefing", "ask", "messages", "assist"]) {
+      expect(ALLOWED_AREAS.has(a)).toBe(true);
+    }
   });
 
   it("allows the inbox-tool areas (saved views and auto-close)", () => {
@@ -92,6 +98,22 @@ describe("proxy path classes", () => {
   it("allows the Phase 6 campaign areas", () => {
     for (const a of ["campaigns", "suppressions", "public"])
       expect(ALLOWED_AREAS.has(a)).toBe(true);
+  });
+
+  it("allows the differentiator areas (receipts, replays, proposals, incidents, ops)", () => {
+    for (const a of [
+      "resolution-receipts",
+      "replays",
+      "proposals",
+      "incidents",
+      "incident-settings",
+      "ops",
+    ])
+      expect(ALLOWED_AREAS.has(a)).toBe(true);
+  });
+
+  it("keeps the outside-agent API out of the browser proxy", () => {
+    expect(ALLOWED_AREAS.has("agent")).toBe(false);
   });
 
   it("still refuses an area the app does not use", () => {

@@ -23,7 +23,7 @@ import {
 import type { ResolutionInput } from "@/lib/api/differentiator-types";
 import { queryKeys } from "@/lib/api/query-keys";
 import { ticketSummarySchema, validateList } from "@/lib/api/schemas";
-import type { TicketFilters } from "@/lib/api/ticket-filters";
+import { listQuery, type TicketFilters } from "@/lib/api/ticket-filters";
 import type {
   Attachment,
   ContactTickets,
@@ -46,7 +46,7 @@ export function useTickets(filters: TicketFilters) {
     queryFn: async ({ pageParam, signal }): Promise<TicketList> => {
       const raw = await api.get<Record<string, unknown>>(
         "tickets",
-        { ...filters, limit: 30, cursor: pageParam } satisfies Query,
+        { ...listQuery(filters), limit: 30, cursor: pageParam } satisfies Query,
         signal,
       );
       return {
@@ -87,9 +87,22 @@ export function useOlderMessages(id: string) {
   });
 }
 
+export function useResendReply(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, to }: { messageId: string; to?: string }) =>
+      api.post<{ to: string[] }>(
+        `tickets/${id}/messages/${messageId}/resend`,
+        to ? { to } : undefined,
+      ),
+    meta: { silent: true },
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.tickets.detail(id) }),
+  });
+}
+
 export interface NewTicketInput {
   subject: string;
-  contact: { name: string; email: string };
+  contact: { name: string; email: string; company_id?: string };
   description?: string;
   priority?: Priority;
   channel?: string;
@@ -229,6 +242,8 @@ export function useSendMessage(id: string) {
       mention_ids?: string[];
       /** Upload each file first (useUploadAttachment), then list the ids here (max 10). */
       attachment_ids?: string[];
+      /** The AI draft this reply came from. Sent unchanged, it is labelled "Sent by AI". */
+      ai_draft_id?: string;
     }) => api.post(`tickets/${id}/messages`, v, idem.header(JSON.stringify(v))),
     meta: { loud422: true },
     onSuccess: () => {

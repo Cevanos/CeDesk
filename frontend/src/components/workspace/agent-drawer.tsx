@@ -1,13 +1,15 @@
 "use client";
 
-import { Gauge, Layers, Plus, ShieldCheck, Sparkles, Users, X } from "lucide-react";
+import { CalendarOff, Gauge, Layers, Plus, ShieldCheck, Sparkles, Users, X } from "lucide-react";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { toast } from "sonner";
 
 import { STATUS_META } from "@/components/layout/user-menu";
 import { Badge, Button, Input } from "@/components/ui/primitives";
+import { useCurrentUser } from "@/hooks/use-auth";
 import { useFocusTrap } from "@/hooks/use-focus-trap";
+import { useEndLeave } from "@/hooks/use-leave";
 import { useRoutingDefaults, useTeams, useUpdateAgentRouting } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
 import type { AgentRow, AgentStatus, ChannelGroup } from "@/lib/api/types";
@@ -16,6 +18,7 @@ import { ROLE_LABEL } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 
 import { Avatar, CHANNELS, LoadBar, totalCapacity } from "./agent-shared";
+import { LeaveSection, leaveText, onLeave } from "./leave-section";
 
 export function AgentDrawer({
   agent,
@@ -94,6 +97,13 @@ function DrawerBody({
   onClose: () => void;
 }) {
   const update = useUpdateAgentRouting();
+  const { user, perms } = useCurrentUser();
+  const endLeave = useEndLeave(a.member_id);
+  const leaveNow = onLeave(a.leave);
+  // Your own leave needs a role that takes tickets; someone else's needs assign-others or settings.
+  const canPlanLeave =
+    a.status !== null &&
+    (a.member_id === user?.id ? perms.reply : perms.assignOthers || perms.manageSettings);
   const defaultsQ = useRoutingDefaults();
   const teams = useTeams();
   const skillForm = useFormik({
@@ -171,6 +181,11 @@ function DrawerBody({
               <span className={cn("size-2 rounded-full", s.dot)} /> {s.label}
             </span>
           )}
+          {a.leave && (
+            <Badge tone={leaveNow ? "warning" : "info"}>
+              <CalendarOff className="size-3" /> {leaveText(a.leave)}
+            </Badge>
+          )}
         </div>
       </div>
 
@@ -212,12 +227,28 @@ function DrawerBody({
         {canEdit && a.status !== null && (
           <section>
             <SectionTitle icon={Sparkles}>Availability</SectionTitle>
+            {leaveNow && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning">
+                <span>{a.name} is on leave. End the leave to change their status.</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  loading={endLeave.isPending}
+                  onClick={() =>
+                    a.leave &&
+                    endLeave.mutate(a.leave.id, { onSuccess: () => toast.success("Leave ended") })
+                  }
+                >
+                  End leave now
+                </Button>
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2">
               {(Object.keys(STATUS_META) as AgentStatus[]).map((k) => (
                 <button
                   key={k}
                   type="button"
-                  disabled={update.isPending}
+                  disabled={update.isPending || leaveNow}
                   onClick={() =>
                     k !== a.status && patch({ status: k }, `Status: ${STATUS_META[k].label}`)
                   }
@@ -234,6 +265,13 @@ function DrawerBody({
                 </button>
               ))}
             </div>
+          </section>
+        )}
+
+        {a.status !== null && (
+          <section>
+            <SectionTitle icon={CalendarOff}>Leave</SectionTitle>
+            <LeaveSection memberId={a.member_id} memberName={a.name} canPlan={canPlanLeave} />
           </section>
         )}
 

@@ -17,7 +17,7 @@ export default function OpengraphImage() {
         padding: 72,
         color: "white",
         background:
-          "radial-gradient(900px 500px at 90% -10%, rgba(119,98,251,0.7), transparent 60%), radial-gradient(700px 480px at 0% 110%, rgba(47,123,255,0.45), transparent 62%), #1a1240",
+          "radial-gradient(900px 500px at 90% -10%, rgba(119,98,251,0.7), transparent 60%), radial-gradient(700px 480px at 0% 110%, rgba(111,87,243,0.45), transparent 62%), #1a1240",
       }}
     >
       <div style={{ display: "flex", alignItems: "center", fontSize: 44, fontWeight: 700 }}>

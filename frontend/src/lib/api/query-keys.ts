@@ -42,9 +42,16 @@ export const queryKeys = {
     catalog: ["automation", "catalog"] as const,
     runs: (filters: object) => ["automation", "runs", filters] as const,
     run: (id: string) => ["automation", "run", id] as const,
+    ruleChecks: (ticketId: string) => ["automation", "rule-checks", ticketId] as const,
   },
   macros: { all: ["macros"] as const },
   emailAddresses: { all: ["email-addresses"] as const },
+  microsoft: { availability: ["email-microsoft", "availability"] as const },
+  emailProviders: {
+    all: ["email-providers"] as const,
+    catalog: ["email-providers", "catalog"] as const,
+    list: ["email-providers", "list"] as const,
+  },
   failed: {
     emails: ["failed", "emails"] as const,
     events: ["failed", "events"] as const,
@@ -62,16 +69,34 @@ export const queryKeys = {
     card: (p: object) => ["reports", "card", p] as const,
     schedules: ["reports", "schedules"] as const,
   },
+  companies: {
+    all: ["companies"] as const,
+    list: (q: string) => ["companies", "list", q] as const,
+    detail: (id: string) => ["companies", id, "detail"] as const,
+    members: (id: string) => ["companies", id, "members"] as const,
+    tickets: (id: string) => ["companies", id, "tickets"] as const,
+  },
   imports: {
     history: ["imports", "history"] as const,
     run: (id: string) => ["imports", "run", id] as const,
     discover: (id: string) => ["imports", "discover", id] as const,
     failures: (id: string) => ["imports", "failures", id] as const,
+    checks: (id: string, state?: string) =>
+      state ? (["imports", "checks", id, state] as const) : (["imports", "checks", id] as const),
   },
   migration: {
     report: (id: string) => ["migration", "report", id] as const,
     cutover: (id: string) => ["migration", "cutover", id] as const,
   },
+  context: (ticketId: string) => ["ticket-context", ticketId] as const,
+  incidents: {
+    all: ["incidents"] as const,
+    list: (state: string) => ["incidents", "list", state] as const,
+    detail: (id: string) => ["incidents", "detail", id] as const,
+    settings: ["incidents", "settings"] as const,
+    forTicket: (ticketId: string) => ["incidents", "ticket", ticketId] as const,
+  },
+  ops: { status: ["ops", "status"] as const },
   replays: { detail: (id: string) => ["replays", id] as const },
   receipts: {
     settings: ["receipts", "settings"] as const,
@@ -94,6 +119,7 @@ export const queryKeys = {
     all: ["portal"] as const,
     tickets: (ws: string) => ["portal", ws, "tickets"] as const,
     ticket: (id: string) => ["portal", "ticket", id] as const,
+    shares: (id: string) => ["portal", "shares", id] as const,
     types: (ws: string) => ["portal", ws, "types"] as const,
   },
   public: {
@@ -110,9 +136,48 @@ export const queryKeys = {
     lists: ["tickets", "list"] as const,
     list: (filters: TicketFilters) => ["tickets", "list", filters] as const,
     detail: (id: string) => ["tickets", "detail", id] as const,
+    slaExplanation: (id: string) => ["tickets", "detail", id, "sla-explanation"] as const,
     attachments: (id: string) => ["tickets", "attachments", id] as const,
     followers: (id: string) => ["tickets", "followers", id] as const,
+    time: (id: string) => ["tickets", "time", id] as const,
+    scheduled: (id: string) => ["tickets", "scheduled", id] as const,
+    shares: (id: string) => ["tickets", "shares", id] as const,
   },
+
+  ai: {
+    all: ["ai"] as const,
+    off: ["ai", "off"] as const,
+    usage: (p: object) => ["ai", "usage", p] as const,
+    settings: ["ai", "settings"] as const,
+    guardrails: ["ai", "guardrails"] as const,
+    health: ["ai", "health"] as const,
+    autonomy: ["ai", "autonomy"] as const,
+    outcomes: (p: object) => ["ai", "outcomes", p] as const,
+    simulation: (id: string) => ["ai", "simulation", id] as const,
+    learning: ["ai", "learning"] as const,
+    teamLanguage: ["ai", "team-language"] as const,
+    actions: (p: object) => ["ai", "actions", p] as const,
+    action: (id: string) => ["ai", "action", id] as const,
+    draft: (ticketId: string) => ["ai", "draft", ticketId] as const,
+    duplicates: (ticketId: string) => ["ai", "duplicates", ticketId] as const,
+    briefing: (p: object) => ["ai", "briefing", p] as const,
+    summary: (week: string) => ["ai", "weekly-summary", week] as const,
+    summarySettings: ["ai", "weekly-summary", "settings"] as const,
+    handover: (week: string) => ["ai", "handover", week] as const,
+    gaps: (state: string) => ["ai", "help-gaps", state] as const,
+    searchMisses: (p: object) => ["ai", "search-misses", p] as const,
+    voteReasons: (id: string) => ["ai", "vote-reasons", id] as const,
+    editSuggestion: (id: string) => ["ai", "edit-suggestion", id] as const,
+  },
+
+  leave: {
+    all: ["leave"] as const,
+    list: (memberId: string) => ["leave", "list", memberId] as const,
+    preview: (memberId: string, from: string, to: string, scope: string | null) =>
+      ["leave", "preview", memberId, from, to, scope] as const,
+  },
+
+  timer: { mine: ["timer", "mine"] as const },
 
   contacts: {
     all: ["contacts"] as const,
