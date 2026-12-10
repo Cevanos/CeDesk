@@ -39,6 +39,8 @@ EXPECTED: dict[Action, set[Role]] = {
     Action.export_contacts: {A},
     Action.manage_segments: {A, S},
     Action.manage_campaigns: {A},
+    Action.manage_incidents: {A, S},
+    Action.manage_ai: {A},
 }
 
 
@@ -60,6 +62,7 @@ def _custom(**rights: object) -> Access:
         "reports": False,
         "settings": False,
         "approve": False,
+        "ai": False,
         "scope": "all",
         "team_id": None,
         "team_name": None,
@@ -88,6 +91,7 @@ RIGHT_ADDS = {
         Action.manage_segments,
     },
     "approve": {Action.approve},
+    "ai": {Action.manage_ai},
 }
 
 

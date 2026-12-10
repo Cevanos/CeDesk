@@ -136,6 +136,37 @@ class Settings(BaseSettings):
     )
     log_level: str = "INFO"
 
+    # The self-hosting control center (differentiator plan #10, `GET /ops/status`).
+    ops_admin_workspace: str = Field(
+        default="",
+        description="The id of the workspace whose Admins see the server's control center. "
+        "Empty: the page is off (404 for everyone), as on a hosted CeDesk.",
+    )
+    ops_monthly_cost: str = Field(
+        default="",
+        description='What this server costs a month, as you pay it, e.g. "45 USD". Shown '
+        "per month and per year. Empty: not shown.",
+    )
+    ops_backup_status_path: str = Field(
+        default="/ops/last-backup.json",
+        description="Where deploy/backup.sh writes its last result (mounted read-only into "
+        "the api container).",
+    )
+    ops_update_url: str = Field(
+        default="",
+        description='A URL that answers the newest version (JSON {"version": "x.y.z"} or '
+        "plain text). Empty (the default): no update check; CeDesk never calls home.",
+    )
+    ops_db_data_path: str = Field(
+        default="",
+        description="A path on the database's disk visible to the api container, for its "
+        "free space. Empty: that check is skipped.",
+    )
+    git_commit: str = Field(
+        default="",
+        description="The commit the server runs, shown in the control center (set at build).",
+    )
+
     # Uploaded files. One setting picks where they live; the rest belongs to that driver.
     storage_driver: StorageDriver = StorageDriver.local
     storage_local_path: str = "storage"
@@ -221,6 +252,38 @@ class Settings(BaseSettings):
     imap_username: str | None = None
     imap_password: SecretStr | None = None
     imap_folder: str = "INBOX"
+    # Microsoft 365 email connect: CeDesk's own app in Microsoft Entra (multi-tenant). A
+    # customer's admin approves it for their company, and CeDesk then reads and sends the
+    # connected support address through Microsoft Graph. Empty client id: the feature is off.
+    microsoft_client_id: str = Field(
+        default="",
+        description="The Entra app's application (client) ID. Empty: Connect Microsoft 365 "
+        "is not offered.",
+    )
+    microsoft_client_secret: SecretStr | None = Field(
+        default=None,
+        description="The Entra app's client secret (24 months at most: renew it before it "
+        "expires, or every connected mailbox stops). Needed with the client ID.",
+    )
+    microsoft_poll_seconds: int = Field(
+        default=30,
+        ge=10,
+        le=300,
+        description="How often the worker looks for new email in a connected mailbox.",
+    )
+    # A workspace's own email provider (email provider plan): Amazon SES, any SMTP/IMAP
+    # server. Off: the API's provider routes answer 404 and the worker sends nothing through
+    # a provider (emails queued for one wait, then fail; none goes another way).
+    email_providers_enabled: bool = False
+    email_provider_imap_seconds: int = Field(
+        default=60,
+        ge=30,
+        le=3600,
+        description="How often the worker reads a workspace's own IMAP mailbox.",
+    )
+    # A developer's machine only (a local test mail server): lets a provider's SMTP/IMAP
+    # host be localhost or a private address. Refused anywhere else.
+    email_provider_allow_private_hosts: bool = False
     # Checking support addresses (md C10), shown in Settings > Email. Where each support
     # address should forward to (the mail service's inbound address, e.g. the Mailgun
     # route's); and the mail service's SPF name (e.g. amazonses.com, mailgun.org,
@@ -380,6 +443,10 @@ class Settings(BaseSettings):
         token = self.inbound_email_token
         if token is not None and len(token.get_secret_value()) < 32:
             problems.append("CEDESK_INBOUND_EMAIL_TOKEN: use a random value of 32+ characters")
+        if self.email_provider_allow_private_hosts:
+            problems.append(
+                "CEDESK_EMAIL_PROVIDER_ALLOW_PRIVATE_HOSTS: a developer's machine only; turn it off"
+            )
         return problems
 
     def signup_problems(self) -> list[str]:
@@ -408,6 +475,11 @@ class Settings(BaseSettings):
             problems.append("CEDESK_SMTP_HOST: set it, or choose another CEDESK_MAIL_BACKEND")
         if self.imap_host and not (self.imap_username and self.imap_password):
             problems.append("CEDESK_IMAP_USERNAME and CEDESK_IMAP_PASSWORD: set both")
+        if bool(self.microsoft_client_id) != bool(self.microsoft_client_secret):
+            problems.append(
+                "CEDESK_MICROSOFT_CLIENT_ID and CEDESK_MICROSOFT_CLIENT_SECRET: set both, "
+                "or neither (Microsoft 365 off)"
+            )
         if bool(self.push_fcm_project_id) != bool(self.push_fcm_service_account):
             problems.append(
                 "CEDESK_PUSH_FCM_PROJECT_ID and CEDESK_PUSH_FCM_SERVICE_ACCOUNT: set both, "

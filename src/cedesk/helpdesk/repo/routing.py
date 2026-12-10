@@ -52,6 +52,14 @@ _TEAM_AGENTS = (
     + _JOINS
     + " WHERE tm.team_id = :team ORDER BY tm.position, m.id"
 )
+# The member's next or current leave, for the badge on the agents list (item 23).
+_LEAVE_BADGE = (
+    "(SELECT jsonb_build_object('id', l.id, 'starts_at', l.starts_at, 'ends_at', l.ends_at, "
+    "'status', l.status, 'cover_mode', l.cover_mode, 'cover_name', c.name) "
+    "FROM hd_agent_leave l LEFT JOIN member c ON c.id = l.cover_member_id "
+    "WHERE l.member_id = m.id AND l.status IN ('scheduled', 'activating', 'active') "
+    "ORDER BY l.starts_at LIMIT 1) AS leave"
+)
 _AGENTS = (
     "SELECT m.id, m.name, m.role, m.is_active, "  # noqa: S608
     + TAKES_TICKETS
@@ -59,7 +67,12 @@ _AGENTS = (
     # A custom role limited to one team edits only that team's tickets (A3), so only
     # those can be given to them; NULL: any team.
     "(SELECT wr.team_id FROM hd_role wr WHERE m.role = 'custom' AND wr.id = m.role_id "
-    "AND wr.scope <> 'all') AS works_on_team_id, " + _STATE + " FROM member m" + _JOINS
+    "AND wr.scope <> 'all') AS works_on_team_id, "
+    + _STATE
+    + ", "
+    + _LEAVE_BADGE
+    + " FROM member m"
+    + _JOINS
 )
 _MD_DEFAULTS = {
     "d_email": DEFAULT_CAPS[ChannelGroup.email],

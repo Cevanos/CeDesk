@@ -84,6 +84,10 @@ services:
       # service's SPF name the DNS check looks for.
       CEDESK_MAIL_FORWARD_TO: ${CEDESK_MAIL_FORWARD_TO:-}
       CEDESK_MAIL_SPF_INCLUDE: ${CEDESK_MAIL_SPF_INCLUDE:-}
+      # Microsoft 365 email connect: the connect and consent routes.
+      CEDESK_MICROSOFT_CLIENT_ID: ${CEDESK_MICROSOFT_CLIENT_ID:-}
+      CEDESK_MICROSOFT_CLIENT_SECRET: ${CEDESK_MICROSOFT_CLIENT_SECRET:-}
+      CEDESK_EMAIL_PROVIDERS_ENABLED: ${CEDESK_EMAIL_PROVIDERS_ENABLED:-false}
       # clamd (default): downloads wait until the worker found the file clean.
       CEDESK_SCAN_BACKEND: ${CEDESK_SCAN_BACKEND:-clamd}
       CEDESK_CEVANOS_URL: ${CEDESK_CEVANOS_URL:-https://api.cevanos.ai}
@@ -91,8 +95,18 @@ services:
       # Push banners to the mobile app: the API only says whether they are on.
       CEDESK_PUSH_FCM_PROJECT_ID: ${CEDESK_PUSH_FCM_PROJECT_ID:-}
       CEDESK_STORAGE_LOCAL_PATH: /data/storage
+      # The control center (GET /api/v1/ops/status): off unless a workspace id is set; its
+      # Admins see server health, backups (deploy/ops/last-backup.json), version and cost.
+      CEDESK_OPS_ADMIN_WORKSPACE: ${CEDESK_OPS_ADMIN_WORKSPACE:-}
+      CEDESK_OPS_MONTHLY_COST: ${CEDESK_OPS_MONTHLY_COST:-}
+      CEDESK_OPS_UPDATE_URL: ${CEDESK_OPS_UPDATE_URL:-}
+      CEDESK_GIT_COMMIT: ${CEDESK_GIT_COMMIT:-}
+      # Only so the control center can check that clamd answers.
+      CEDESK_CLAMD_HOST: ${CEDESK_CLAMD_HOST:-clamav}
     volumes:
       - files:/data/storage
+      # Written by deploy/backup.sh; read-only here.
+      - ./ops:/ops:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/readyz')"]
       interval: 10s
@@ -135,6 +149,12 @@ services:
       CEDESK_IMAP_USERNAME: ${CEDESK_IMAP_USERNAME:-}
       CEDESK_IMAP_PASSWORD: ${CEDESK_IMAP_PASSWORD:-}
       CEDESK_IMAP_FOLDER: ${CEDESK_IMAP_FOLDER:-INBOX}
+      # Microsoft 365 email connect: reading and sending connected mailboxes.
+      CEDESK_MICROSOFT_CLIENT_ID: ${CEDESK_MICROSOFT_CLIENT_ID:-}
+      CEDESK_MICROSOFT_CLIENT_SECRET: ${CEDESK_MICROSOFT_CLIENT_SECRET:-}
+      CEDESK_MICROSOFT_POLL_SECONDS: ${CEDESK_MICROSOFT_POLL_SECONDS:-30}
+      CEDESK_EMAIL_PROVIDERS_ENABLED: ${CEDESK_EMAIL_PROVIDERS_ENABLED:-false}
+      CEDESK_EMAIL_PROVIDER_IMAP_SECONDS: ${CEDESK_EMAIL_PROVIDER_IMAP_SECONDS:-60}
       CEDESK_SCAN_BACKEND: ${CEDESK_SCAN_BACKEND:-clamd}
       CEDESK_CLAMD_HOST: ${CEDESK_CLAMD_HOST:-clamav}
       CEDESK_CLAMD_MAX_BYTES: ${CEDESK_CLAMD_MAX_BYTES:-104857600}

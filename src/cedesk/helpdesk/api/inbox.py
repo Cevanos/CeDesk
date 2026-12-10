@@ -3,7 +3,7 @@ followers and the email transcript. Saved views are in api/views.py and the auto
 setting in api/auto_close.py."""
 
 from datetime import datetime
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Header, Request, Response, status
@@ -139,6 +139,13 @@ class BulkOut(BaseModel):
     results: list[BulkResultOut] = Field(description="One per ticket, in the order sent.")
     succeeded: int
     failed: int
+    batch_id: UUID | None = Field(
+        default=None,
+        description="For `POST /tickets/bulk/{batch_id}/undo`; null when no ticket changed.",
+    )
+    undo_until: datetime | None = Field(
+        default=None, description=f"Undo works until then ({bulk_rules.UNDO_HOURS} hours)."
+    )
 
 
 @router.post(
@@ -159,7 +166,7 @@ class BulkOut(BaseModel):
 async def bulk_change(
     body: BulkIn, caller: CallerDep, sm: SessionmakerDep, request: Request
 ) -> BulkOut:
-    results = await bulk.change_many(
+    changed = await bulk.change_many(
         sm,
         caller,
         body.ticket_ids,
@@ -169,6 +176,7 @@ async def bulk_change(
             request.app.state.bulk_requests, str(caller.member_id), "bulk changes"
         ),
     )
+    results = changed.results
     out = [
         BulkResultOut(
             ticket_id=r.ticket_id,
@@ -178,7 +186,76 @@ async def bulk_change(
         for r in results
     ]
     succeeded = sum(r.ok for r in results)
-    return BulkOut(results=out, succeeded=succeeded, failed=len(results) - succeeded)
+    return BulkOut(
+        results=out,
+        succeeded=succeeded,
+        failed=len(results) - succeeded,
+        batch_id=changed.batch_id,
+        undo_until=changed.undo_until,
+    )
+
+
+class BulkUndoResultOut(BaseModel):
+    ticket_id: UUID
+    ok: bool = Field(description="True when the ticket was put back.")
+    outcome: Literal["restored", "skipped", "failed"] = Field(
+        description="skipped: someone changed it since, or the snooze time has passed. "
+        "failed: refused by a check, e.g. the team scope or a required resolution receipt."
+    )
+    reason: str | None = None
+
+
+class BulkUndoOut(BaseModel):
+    results: list[BulkUndoResultOut]
+    restored: int
+    skipped: int
+    failed: int
+
+
+@router.post(
+    "/tickets/bulk/{batch_id}/undo",
+    response_model=BulkUndoOut,
+    summary="Undo a bulk edit",
+    description=f"Within {bulk_rules.UNDO_HOURS} hours, the person who made the bulk edit "
+    "(or anyone with the settings right) puts each ticket back to what it was before, "
+    "through the same edit path as `PATCH /tickets/{id}`, with their own rights. A ticket "
+    "someone changed since is skipped, never overwritten. Emails, surveys, notifications, "
+    "webhooks and rules that already ran are not undone. Once per bulk edit; counts as one "
+    "bulk request (429).",
+    responses={
+        403: {"description": "Not allowed to make bulk changes, or not the edit's author"},
+        404: {"description": "No such bulk edit"},
+        409: {"description": "Undone already, or older than the undo window"},
+        429: {"description": "Too many bulk requests; see Retry-After"},
+    },
+)
+async def bulk_undo(
+    batch_id: UUID, caller: CallerDep, sm: SessionmakerDep, request: Request
+) -> BulkUndoOut:
+    results = await bulk.undo(
+        sm,
+        caller,
+        batch_id,
+        spend=lambda: within(
+            request.app.state.bulk_requests, str(caller.member_id), "bulk changes"
+        ),
+    )
+    out = [
+        BulkUndoResultOut(
+            ticket_id=r.ticket_id,
+            ok=r.outcome is bulk.UndoOutcome.restored,
+            outcome=r.outcome.value,
+            reason=r.reason,
+        )
+        for r in results
+    ]
+    count = {o: sum(r.outcome is o for r in results) for o in bulk.UndoOutcome}
+    return BulkUndoOut(
+        results=out,
+        restored=count[bulk.UndoOutcome.restored],
+        skipped=count[bulk.UndoOutcome.skipped],
+        failed=count[bulk.UndoOutcome.failed],
+    )
 
 
 # Followers (1.5)

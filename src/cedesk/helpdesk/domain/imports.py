@@ -400,6 +400,25 @@ class FileSource(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class SourceRules:
+    """A source's automation rules as the source returns them (read-only), for the rule
+    import (whitespace item 05). The lists hold the source's own JSON."""
+
+    triggers: Sequence[Mapping[str, Any]]
+    automations: Sequence[Mapping[str, Any]]
+    sla_policies: Sequence[Mapping[str, Any]]
+    groups: Mapping[str, str]  # the source's group id -> name
+    sla_note: str | None = None  # why the SLA policies could not be read, when they could not
+
+
+@runtime_checkable
+class RuleSource(Protocol):
+    """A connector that can read the source's automation rules."""
+
+    async def rules(self) -> SourceRules: ...
+
+
 @runtime_checkable
 class ChangeSource(Protocol):
     """A connector that can say what changed in the source since a time (M9)."""
@@ -525,27 +544,61 @@ def placeholder_email(source: str, external_id: str) -> str:
     return f"{source}-{safe}@{source}.invalid"
 
 
-def all_tags(tags: Sequence[str], source: str) -> list[str]:
-    """Every tag of the source made fit CeDesk's tag rule (lower case, `a-z 0-9 _ -`, 40
-    long), `imported-<source>` first, none dropped."""
+def tag_of(raw: str) -> str:
+    """A source's tag made fit CeDesk's tag rule (lower case, `a-z 0-9 _ -`, 40 long)."""
+    return re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")[:40]
+
+
+def all_tags(
+    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+) -> list[str]:
+    """Every tag of the source made fit CeDesk's tag rule, `imported-<source>` first.
+    `tag_map` (the Admin's mapping, keyed by the cleaned tag) renames a tag, or drops it
+    (None); a tag not in it is kept as it is."""
     out = [f"imported-{source}"]
     for raw in tags:
-        tag = re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")[:40]
+        cleaned = tag_of(raw)
+        tag = tag_map[cleaned] if tag_map and cleaned in tag_map else cleaned
         if tag and tag not in out:
             out.append(tag)
     return out
 
 
-def clean_tags(tags: Sequence[str], source: str) -> list[str]:
+def clean_tags(
+    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+) -> list[str]:
     """`all_tags` cut to CeDesk's 20. The framework keeps the rest in the field
     `more_tags` (`more_tags`) and counts it, so none is lost."""
-    return all_tags(tags, source)[:TAG_MAX]
+    return all_tags(tags, source, tag_map)[:TAG_MAX]
 
 
-def more_tags(tags: Sequence[str], source: str) -> str | None:
+def more_tags(
+    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+) -> str | None:
     """The tags past CeDesk's 20, comma separated, for the ticket field `more_tags`."""
-    extra = all_tags(tags, source)[TAG_MAX:]
+    extra = all_tags(tags, source, tag_map)[TAG_MAX:]
     return ", ".join(extra) or None
+
+
+# Fields CeDesk writes itself on an imported ticket (service/imports/framework.py `_fields`):
+# a field map can't point a source field at them.
+OWN_FIELDS = frozenset({
+    "more_tags", "source_type", "source_url", "source_cc", "source_followers", "source_links",
+    "source_sla_due_at", "source_sla_breached",
+})  # fmt: skip
+
+
+def map_fields(fields: Mapping[str, str], field_map: Mapping[str, str | None]) -> dict[str, str]:
+    """`field_map` (keyed by the cleaned field key) moves a field to another key, or drops
+    it (None). Two fields mapped to one key: the first one in the source's order wins."""
+    if not field_map:
+        return dict(fields)
+    out: dict[str, str] = {}
+    for key, value in fields.items():
+        target = field_map[key] if key in field_map else key
+        if target and target not in out:
+            out[target] = value
+    return out
 
 
 def field_key(key: object) -> str:
@@ -676,6 +729,8 @@ LOSS_KEYS: Mapping[str, str] = {
     "article_cut": "Articles over 100,000 characters were cut.",
     "archive_capped": "Archived tickets past what the source's API lists (Zoho Desk: 5,000 "
     "per department): not read.",
+    "company_over_limit": "Contacts whose organisation couldn't become a company because the "
+    "workspace's company limit was reached: imported without it.",
 }
 """Every counter a run's `losses` can hold, and what it means for the Admin."""
 
@@ -800,17 +855,45 @@ class BadOptions(ValueError):
 class Options:
     kinds: tuple[str, ...]  # what to bring, in run order
     team_map: Mapping[str, UUID | None]  # source group id -> CeDesk team
+    tag_map: Mapping[str, str | None] = field(default_factory=dict)  # tag -> tag, None: drop
+    field_map: Mapping[str, str | None] = field(default_factory=dict)  # key -> key, None: drop
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "kinds": list(self.kinds),
             "team_map": {k: None if v is None else str(v) for k, v in self.team_map.items()},
         }
+        if self.tag_map:
+            out["tag_map"] = dict(self.tag_map)
+        if self.field_map:
+            out["field_map"] = dict(self.field_map)
+        return out
+
+
+MAP_MAX = 1000
+_TAG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+_FIELD = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def _a_map(raw: Any, what: str, check: Callable[[str], str | None]) -> dict[str, str | None]:
+    given = raw or {}
+    if not isinstance(given, Mapping) or len(given) > MAP_MAX:
+        raise BadOptions(f"{what} must map at most {MAP_MAX} names to names (or null).")
+    out: dict[str, str | None] = {}
+    for key, value in given.items():
+        if not isinstance(key, str) or (value is not None and not isinstance(value, str)):
+            raise BadOptions(f"{what} must map names to names (or null).")
+        if value is not None and check(value) is None:
+            raise BadOptions(f"{what}: {value!r} can't be used here.")
+        out[key] = value
+    return out
 
 
 def options(raw: Mapping[str, Any] | None) -> Options:
-    """What the Admin chose: `kinds` (default all four) and `team_map` (a source group id
-    to a team id, or null for "no team"). Raises `BadOptions`."""
+    """What the Admin chose: `kinds` (default all four), `team_map` (a source group id
+    to a team id, or null for "no team"), `tag_map` (a source tag to a CeDesk tag, or null
+    to drop it) and `field_map` (a source field to a CeDesk field key, or null to drop it).
+    Raises `BadOptions`."""
     raw = raw or {}
     wanted = raw.get("kinds")
     if wanted is None:
@@ -833,7 +916,18 @@ def options(raw: Mapping[str, Any] | None) -> Options:
             team_map[str(group)] = None if team is None else UUID(str(team))
         except ValueError:
             raise BadOptions(f"{team!r} is not a team id.") from None
-    return Options(kinds, team_map)
+
+    def tag(value: str) -> str | None:
+        return value if _TAG.match(value) else None
+
+    def field_key_ok(value: str) -> str | None:
+        return value if _FIELD.match(value) and value not in OWN_FIELDS else None
+
+    tags = {tag_of(k): v for k, v in _a_map(raw.get("tag_map"), "tag_map", tag).items()}
+    fields = {
+        field_key(k): v for k, v in _a_map(raw.get("field_map"), "field_map", field_key_ok).items()
+    }
+    return Options(kinds, team_map, tags, fields)
 
 
 def next_kind(kinds: Sequence[str], done: Sequence[str]) -> str | None:

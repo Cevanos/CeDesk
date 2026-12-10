@@ -18,6 +18,7 @@ from cedesk.helpdesk.api.deps import (
     mark_replayed,
 )
 from cedesk.helpdesk.api.ticket_schemas import (
+    CompanyBrief,
     ContactCard,
     ContactOut,
     ContactPatch,
@@ -91,6 +92,12 @@ def _row(r: Mapping[Any, Any], sla: TicketSla | None = None) -> dict[str, Any]:
             name=r["contact_name"],
             email=r["contact_email"],
             vip=r["contact_vip"],
+            company_id=r.get("contact_company_id"),
+            company=(
+                CompanyBrief(id=r["contact_company_id"], name=r["contact_company_name"])
+                if r.get("contact_company_id") is not None
+                else None
+            ),
         ),
     }
 
@@ -114,7 +121,12 @@ def _ticket_out(view: TicketView) -> TicketOut:
         csat_average=t["contact_csat_average"],
         csat_count=t["contact_csat_count"],
         phone=t.get("contact_phone"),
-        organization=t.get("contact_organization"),
+        company_id=t.get("contact_company_id"),
+        company=(
+            CompanyBrief(id=t["contact_company_id"], name=t["contact_company_name"])
+            if t.get("contact_company_id") is not None
+            else None
+        ),
     )
     return TicketOut.model_validate(
         {
@@ -124,6 +136,7 @@ def _ticket_out(view: TicketView) -> TicketOut:
             "messages": [MessageOut.model_validate(dict(m)) for m in view.messages],
             "older_messages_cursor": view.older_messages_cursor,
             "resolution": dict(view.resolution) if view.resolution else None,
+            "company": dict(view.company) if view.company else None,
         }
     )
 
@@ -157,6 +170,7 @@ async def create_ticket(
             assignee_id=body.assignee_id,
             fields=body.fields,
             tags=body.tags,
+            company_id=body.contact.company_id,
         ),
         idem=idem,
     )
@@ -176,6 +190,7 @@ async def list_tickets(
     scope: Literal["everyone", "mine", "unassigned"] = "everyone",
     priority: Priority | None = None,
     team: UUID | None = None,
+    company_id: UUID | None = None,
     q: Annotated[
         str | None,
         Query(
@@ -189,8 +204,10 @@ async def list_tickets(
         Query(
             description="priority (default): Open and Pending most urgent first, then "
             "oldest; Resolved last, newest first. sla: Open and Pending by SLA time left, "
-            "soonest due first; Resolved last, newest first. newest, oldest, or updated "
-            "(most recently changed first)."
+            "soonest due first; Resolved last, newest first. newest, oldest, updated "
+            "(most recently changed first), or waiting: tickets whose customer waits on us "
+            "first, longest waiting on top (see `waiting_since`); then the rest, most "
+            "recently updated first."
         ),
     ] = Sort.priority,
     imported: Annotated[
@@ -208,6 +225,13 @@ async def list_tickets(
             "Not sent: both."
         ),
     ] = None,
+    waiting: Annotated[
+        bool | None,
+        Query(
+            description='true: only unresolved tickets whose customer wrote last ("customer '
+            'waiting on us"); false: leave them out. Not sent: both.'
+        ),
+    ] = None,
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> TicketListOut:
@@ -218,12 +242,14 @@ async def list_tickets(
         scope=scope,
         priority=priority,
         team_id=team,
+        company_id=company_id,
         q=q,
         sort=sort,
         cursor=cursor,
         limit=limit,
         imported=imported,
         snoozed=snoozed,
+        waiting=waiting,
     )
     return TicketListOut(
         tickets=[TicketRowOut.model_validate(_row(r, page.sla.get(r["id"]))) for r in page.tickets],
@@ -315,7 +341,17 @@ async def contact_tickets(
 async def change_contact(
     contact_id: UUID, body: ContactPatch, caller: CallerDep, sm: SessionmakerDep
 ) -> ContactProfileOut:
-    row = await tickets.change_contact(sm, caller, contact_id, name=body.name, vip=body.vip)
+    row = await tickets.change_contact(
+        sm,
+        caller,
+        contact_id,
+        name=body.name,
+        vip=body.vip,
+        organization=body.organization,
+        company_id=body.company_id,
+        set_organization="organization" in body.model_fields_set,
+        set_company="company_id" in body.model_fields_set,
+    )
     return ContactProfileOut.model_validate(dict(row))
 
 

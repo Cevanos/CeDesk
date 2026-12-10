@@ -6,7 +6,8 @@ priority, status and tags. A ticket that lands in a team with nobody assigned is
 auto-assigned (W8): on create, and when it moves to another team without a chosen assignee.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
@@ -16,10 +17,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import bulk as bulk_rules
+from cedesk.helpdesk.domain import companies as company_rules
 from cedesk.helpdesk.domain import events, paging
 from cedesk.helpdesk.domain import resolution as receipt_rules
 from cedesk.helpdesk.domain import snooze as snooze_rules
 from cedesk.helpdesk.domain import tickets as rules
+from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller, normalise_email
 from cedesk.helpdesk.domain.limits import Kind as LimitKind
 from cedesk.helpdesk.domain.paging import CursorError
@@ -38,11 +42,23 @@ from cedesk.helpdesk.domain.tickets import (
     Status,
 )
 from cedesk.helpdesk.repo import catalog, outbox
+from cedesk.helpdesk.repo import companies as company_repo
+from cedesk.helpdesk.repo import contacts as contact_repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import resolution as receipt_repo
 from cedesk.helpdesk.repo import tickets as repo
 from cedesk.helpdesk.repo.tickets import Row
-from cedesk.helpdesk.service import children, followers, idempotency, limits, routing, sla, triage
+from cedesk.helpdesk.service import (
+    ai_draft_queue,
+    audit,
+    children,
+    followers,
+    idempotency,
+    limits,
+    routing,
+    sla,
+    triage,
+)
 from cedesk.helpdesk.service import email as email_service
 from cedesk.helpdesk.service import resolution as receipts
 from cedesk.helpdesk.service import rules as automation
@@ -85,6 +101,7 @@ class NewTicket:
     assignee_id: UUID | None = None
     fields: Mapping[str, object] = field(default_factory=dict)
     tags: Sequence[str] = ()
+    company_id: UUID | None = None  # for a contact that has none yet
     # Filled by the Cevanos handover, triage and imports (md 4.1), not by the agent API.
     conversation_id: str | None = None
     accepted: bool = True  # a handover waits for an agent to accept it
@@ -110,6 +127,10 @@ class NewTicket:
     note: str | None = None
     # Email in: the archived ticket (md O3, its label) this one is a late answer to.
     follows: str | None = None
+    # A ticket made by splitting another (item 18): its "ticket created" rules do not run
+    # (the customer opened nothing) and it does not count toward the plan's tickets a month.
+    # Routing and the SLA still run.
+    from_split: bool = False
 
 
 def _check_origin(new: NewTicket) -> None:
@@ -138,6 +159,7 @@ class TicketView:
     sla: TicketSla | None = None
     reply_cc: Sequence[str] = ()
     resolution: Row | None = None  # the receipt (differentiator plan #5)
+    company: Mapping[Any, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -209,13 +231,17 @@ async def _check_assignee(
     current: UUID | None,
     *,
     team_id: UUID | None,
+    handover: bool = False,
 ) -> str | None:
     """Agents may take an unassigned ticket or drop their own; moving anyone else's
     ticket, or giving one to someone else, needs `assign_others`. The assignee's role
-    must be able to work on the ticket's team (A3). Returns the new name."""
+    must be able to work on the ticket's team (A3). Returns the new name. A leave's
+    `handover` skips only that right check: the checks on the new assignee stay."""
     if new == current:
         return None
-    if current not in (None, caller.member_id) or new not in (None, caller.member_id):
+    if handover and current == caller.member_id:
+        pass  # a leave hands over the caller's OWN ticket, never anyone else's
+    elif current not in (None, caller.member_id) or new not in (None, caller.member_id):
         require(caller, Action.assign_others)
     else:
         require(caller, Action.assign_self)
@@ -303,12 +329,20 @@ async def _emit(
     )
 
 
-async def _view(s: AsyncSession, ticket_id: UUID) -> TicketView:
+async def _view(s: AsyncSession, ticket_id: UUID, visible_team: UUID | None) -> TicketView:
     ticket = await repo.ticket_detail(s, ticket_id)
     if ticket is None:
         raise NotFound("Ticket not found.")
     newest = await repo.messages(s, ticket_id, limit=paging.DEFAULT_LIMIT + 1)
     page, older = paging.time_page(newest, paging.DEFAULT_LIMIT, "message")
+    company = None
+    if ticket.get("contact_company_id") is not None:
+        base = await company_repo.get(s, ticket["contact_company_id"])
+        if base is not None:
+            opened, total = await company_repo.ticket_counts(
+                s, ticket["contact_company_id"], visible_team
+            )
+            company = dict(base) | {"open_tickets": opened, "total_tickets": total}
     return TicketView(
         ticket=ticket,
         messages=list(reversed(page)),
@@ -317,6 +351,7 @@ async def _view(s: AsyncSession, ticket_id: UUID) -> TicketView:
         sla=sla.state(ticket, await sla.config(s)),
         reply_cc=await email_service.reply_cc(s, ticket_id, str(ticket["contact_email"])),
         resolution=await receipt_repo.get(s, ticket_id),
+        company=company,
     )
 
 
@@ -327,9 +362,11 @@ async def create_ticket(
     *,
     idem: Idempotency | None = None,
     handoff: bool = False,
+    session: AsyncSession | None = None,
 ) -> TicketView:
     """`idem`: with an Idempotency-Key, a repeat returns the ticket the first one made.
-    `handoff`: a child ticket for another team (X3), which a scoped role may open."""
+    `handoff`: a child ticket for another team (X3), which a scoped role may open.
+    `session`: create inside the caller's transaction (a split moves messages in it)."""
     require(caller, Action.create_ticket)
     access = caller.access
     if access.scope is not Scope.all and not handoff:
@@ -342,12 +379,14 @@ async def create_ticket(
                 "that team, or open a child ticket for another team."
             )
     try:
-        tags = rules.clean_tags(new.tags)
+        # A split keeps the source's tags and fields as they are (editing such a ticket is
+        # allowed, so the strict checks of a new ticket would refuse some of them).
+        tags = list(new.tags) if new.from_split else rules.clean_tags(new.tags)
     except FieldError as exc:
         raise _invalid(exc) from exc
     _check_origin(new)
     try:
-        return await _create(sm, caller, caller, new, tags, idem=idem)
+        return await _create(sm, caller, caller, new, tags, idem=idem, session=session)
     except IntegrityError as exc:
         if "hd_ticket_source" in str(exc.orig):
             raise Conflict(f"A ticket already exists for {new.source} {new.source_id}.") from exc
@@ -375,6 +414,18 @@ async def create_from_channel(
         raise
 
 
+@asynccontextmanager
+async def _use_session(
+    sm: Sessionmaker, workspace_id: UUID, session: AsyncSession | None
+) -> AsyncIterator[AsyncSession]:
+    """The caller's open transaction when given, else a new one."""
+    if session is not None:
+        yield session
+    else:
+        async with workspace_session(sm, workspace_id) as s:
+            yield s
+
+
 async def _create(
     sm: Sessionmaker,
     origin: Origin,
@@ -384,19 +435,21 @@ async def _create(
     files: IncomingFiles | None = None,
     *,
     idem: Idempotency | None = None,
+    session: AsyncSession | None = None,
 ) -> TicketView:
     """`caller` is the signed-in member, or None when a channel creates the ticket."""
-    async with workspace_session(sm, origin.workspace_id) as s:
+    async with _use_session(sm, origin.workspace_id, session) as s:
         if caller is not None:
             made = await idempotency.begin(s, caller, idem)
             if made is not None:
-                return await _view(s, made)
+                return await _view(s, made, scope_rules.visible_team(caller))
             # A cloud plan's tickets a month (md O4): only for tickets an agent or an API
             # key opens; a customer's email, chat or portal request is never refused.
-            await limits.check(s, LimitKind.tickets_month)
+            if not new.from_split:
+                await limits.check(s, LimitKind.tickets_month)
         _, defs = await _type_defs(s, new.type_id)
         try:
-            values = rules.clean_values(defs, new.fields)
+            values = dict(new.fields) if new.from_split else rules.clean_values(defs, new.fields)
         except FieldError as exc:
             raise _invalid(exc) from exc
         team = await _team_name(s, new.team_id)
@@ -409,6 +462,21 @@ async def _create(
         contact_id = await repo.upsert_contact(
             s, origin.workspace_id, normalise_email(new.contact_email), new.contact_name
         )
+        if new.company_id is not None:
+            company = await company_repo.get(s, new.company_id)
+            if company is None:
+                raise NotFound("Company not found.")
+            linked = await company_repo.link_if_none(s, new.company_id, contact_id)
+            if linked and caller is not None:
+                await audit.record(
+                    s,
+                    caller,
+                    Area.companies,
+                    "members_added",
+                    f"Company {company['name']}",
+                    target_id=new.company_id,
+                    detail={"linked": 1},
+                )
         # Card numbers out of the customer's words before anything is saved (I5), then
         # triage (I1-I4) before the rules, so a rule on sentiment sees the mood.
         cfg = await triage.config(s)
@@ -536,8 +604,12 @@ async def _create(
                     s, origin, ticket_id, new.assignee_id, await _number(s, ticket_id),
                     subject.text, by=who,
                 )  # fmt: skip
-        run = await automation.apply(
-            s, origin.workspace_id, ticket_id, RuleEvent.created, to_address=new.to_address
+        run = (
+            None
+            if new.from_split
+            else await automation.apply(
+                s, origin.workspace_id, ticket_id, RuleEvent.created, to_address=new.to_address
+            )
         )
         team_id = run.after["team_id"] if run else new.team_id
         type_id = run.after["type_id"] if run else new.type_id
@@ -553,16 +625,22 @@ async def _create(
             await _line(s, origin, ticket_id, pick.line)
             if pick.agent:
                 await repo.set_assignee(s, ticket_id, pick.agent.member_id)
-                view = await _view(s, ticket_id)
+                view = await _view(
+                    s, ticket_id, (scope_rules.visible_team(caller) if caller is not None else None)
+                )
                 await _tell_assignee(
                     s, origin, ticket_id, pick.agent.member_id, view.ticket["number"], subject.text
                 )
         await sla.refresh(s, ticket_ids=[ticket_id])
-        view = await _view(s, ticket_id)
+        view = await _view(
+            s, ticket_id, (scope_rules.visible_team(caller) if caller is not None else None)
+        )
         await _emit(s, origin, view.ticket, events.Event.ticket_created)
         if first_message is not None:
             await _emit(s, origin, view.ticket, events.Event.message_created,
                         events.message(first_message, "customer", None))  # fmt: skip
+            if caller is None:  # from a channel: a reply draft for it (AI-native Feature 2)
+                await ai_draft_queue.after_customer_message(s, origin.workspace_id, ticket_id)
         if view.ticket["assignee_id"] is not None:
             by = origin.member_id if new.assignee_id is not None else None  # None: routing
             await _emit(s, origin, view.ticket, events.Event.assignment_changed,
@@ -576,7 +654,7 @@ async def get_ticket(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> Ticke
     require(caller, Action.read_ticket)
     async with workspace_session(sm, caller.workspace_id) as s:
         await scope_rules.check(s, caller, ticket_id, edit=False)
-        return await _view(s, ticket_id)
+        return await _view(s, ticket_id, scope_rules.visible_team(caller))
 
 
 def _like(q: str) -> str:
@@ -593,12 +671,14 @@ async def _page(
     priority: Priority | None,
     team_id: UUID | None,
     contact_id: UUID | None,
+    company_id: UUID | None,
     q: str | None,
     sort: Sort,
     cursor: str | None,
     limit: int,
     imported: Sequence[str] | None = None,
     snoozed: bool | None = None,
+    waiting: bool | None = None,
 ) -> tuple[Sequence[Row], str | None]:
     try:
         after = rules.decode_cursor(cursor, sort) if cursor else None
@@ -611,8 +691,10 @@ async def _page(
         priority=priority.value if priority else None,
         team=team_id,
         contact=contact_id,
+        company=company_id,
         imported=imported,
         snoozed=snoozed,
+        waiting=waiting,
         visible_team=scope_rules.visible_team(caller),
         scope=scope,
         q_like=_like(q) if q else None,
@@ -642,18 +724,22 @@ async def list_tickets(
     scope: str,
     priority: Priority | None,
     team_id: UUID | None,
+    company_id: UUID | None,
     q: str | None,
     sort: Sort = Sort.priority,
     cursor: str | None = None,
     limit: int = 50,
     imported: str | None = None,
     snoozed: bool | None = None,
+    waiting: bool | None = None,
 ) -> TicketPage:
     """A page of tickets in `sort` order; pass `next_cursor` back as `cursor` for the
     next page (the same filters and sort must be sent again).
 
     `imported`: only tickets brought from another help desk (M10): `any`, or one source.
     `snoozed`: True only snoozed tickets, False none of them (plan 1.1).
+    `waiting`: True only unresolved tickets whose customer wrote last ("customer waiting
+    on us", plan #2), False none of them.
 
     `counts` is per status (and how many are snoozed) and ignores the other filters, for
     the tabs.
@@ -662,8 +748,9 @@ async def list_tickets(
     try:
         # The same checks a saved view's filters pass (plan 1.2).
         f = rules.list_filters(
-            status=status, scope=scope, priority=priority, team=team_id, q=q, sort=sort,
-            imported=imported, snoozed=snoozed,
+            status=status, scope=scope, priority=priority, team=team_id,
+            company_id=company_id, q=q, sort=sort, imported=imported, snoozed=snoozed,
+            waiting=waiting,
         )  # fmt: skip
     except FieldError as exc:
         raise _invalid(exc) from exc
@@ -676,19 +763,23 @@ async def list_tickets(
             priority=f.priority,
             team_id=f.team,
             contact_id=None,
+            company_id=f.company_id,
             q=f.q,
             sort=f.sort,
             cursor=cursor,
             limit=limit,
             imported=f.sources,
             snoozed=f.snoozed,
+            waiting=f.waiting,
         )
         counts = await repo.counts_by_status(s, scope_rules.visible_team(caller))
         snoozed_count = await repo.snoozed_count(s, scope_rules.visible_team(caller))
+        waiting_count = await repo.waiting_count(s, scope_rules.visible_team(caller))
         cfg = await sla.config(s)
     return TicketPage(
         tickets=rows,
-        counts={st.value: counts.get(st.value, 0) for st in Status} | {"snoozed": snoozed_count},
+        counts={st.value: counts.get(st.value, 0) for st in Status}
+        | {"snoozed": snoozed_count, "waiting": waiting_count},
         next_cursor=next_cursor,
         sla={r["id"]: sla.state(r, cfg) for r in rows},
     )
@@ -716,6 +807,7 @@ async def contact_tickets(
             priority=None,
             team_id=None,
             contact_id=contact_id,
+            company_id=None,
             q=None,
             sort=Sort.newest,
             cursor=cursor,
@@ -730,6 +822,43 @@ async def contact_tickets(
     )
 
 
+async def company_tickets(
+    sm: Sessionmaker,
+    caller: Caller,
+    company_id: UUID,
+    *,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> tuple[Row, TicketPage]:
+    """A company's visible live tickets, newest first."""
+    require(caller, Action.read_ticket)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        company = await company_repo.get(s, company_id)
+        if company is None:
+            raise NotFound("Company not found.")
+        rows, next_cursor = await _page(
+            s,
+            caller,
+            status=None,
+            scope="everyone",
+            priority=None,
+            team_id=None,
+            contact_id=None,
+            company_id=company_id,
+            q=None,
+            sort=Sort.newest,
+            cursor=cursor,
+            limit=limit,
+        )
+        cfg = await sla.config(s)
+    return company, TicketPage(
+        tickets=rows,
+        counts={},
+        next_cursor=next_cursor,
+        sla={row["id"]: sla.state(row, cfg) for row in rows},
+    )
+
+
 async def change_contact(
     sm: Sessionmaker,
     caller: Caller,
@@ -737,6 +866,10 @@ async def change_contact(
     *,
     name: str | None = None,
     vip: bool | None = None,
+    organization: str | None = None,
+    company_id: UUID | None = None,
+    set_organization: bool = False,
+    set_company: bool = False,
 ) -> Row:
     """Edits the customer card: name and the VIP flag (T19)."""
     require(caller, Action.change_fields)
@@ -745,6 +878,24 @@ async def change_contact(
             # As notes and fields: an erased customer's card stays as the erase left it.
             raise Invalid("This customer was erased.")
         before = await repo.get_contact(s, contact_id)
+        profile = await contact_repo.get(s, contact_id, lock=True)
+        if profile is None:
+            raise NotFound("Customer not found.")
+        if set_organization:
+            # The v1 `organization` text, kept for old clients: the company of that name.
+            set_company, company_id = True, None
+            if organization is not None and organization.strip():
+                company_id = await company_repo.ensure(
+                    s, caller.workspace_id, organization, cap=company_rules.MAX_COMPANIES
+                )
+                if company_id is None:
+                    raise Conflict(
+                        f"A workspace can have at most {company_rules.MAX_COMPANIES} companies."
+                    )
+        if set_company:
+            if company_id is not None and await company_repo.get(s, company_id) is None:
+                raise NotFound("Company not found.")
+            await contact_repo.set_company(s, contact_id, company_id)
         if before is None or not await repo.update_contact(s, contact_id, name=name, vip=vip):
             raise NotFound("Customer not found.")
         contact = await repo.get_contact(s, contact_id)
@@ -795,20 +946,36 @@ async def change_ticket(
     *,
     if_match: str | None = None,
     resolution: Mapping[str, Any] | None = None,
+    expect: Mapping[str, Any] | None = None,
+    trace: dict[str, dict[str, Any]] | None = None,
+    handover: str | None = None,
+    quiet: bool = False,
+    on_done: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> TicketView:
     """Applies only the keys present in `changes`:
     subject, status, priority, type_id, team_id, assignee_id,
     fields (a value of None clears that field), add_tags, remove_tags,
     snooze_until (plan 1.1: a time puts the ticket in Pending until then; None ends a
-    snooze and reopens it). Bulk changes (plan 1.3) come through here too, one ticket at
-    a time.
+    snooze and reopens it), language (the reply language, AI-native plan Feature 13).
+    Bulk changes (plan 1.3) come through here too, one ticket at a time.
 
     With `if_match` (the ETag from reading the ticket), the change is refused with
     Conflict if anyone changed the ticket since (md 2B).
 
     Resolving checks the workspace's resolution receipts setting (plan #5): with
     `required` for the ticket's team, a resolve without `resolution` is refused, so a
-    status change or a bulk resolve can't skip the receipt."""
+    status change or a bulk resolve can't skip the receipt.
+
+    Bulk undo (whitespace task 4): with `expect` ({field: value as `bulk.norm` gives it}),
+    the change is refused with Conflict unless the ticket still has those values, checked
+    under the row lock. `trace`, when given, is filled with the ticket's `bulk.TRACED`
+    values before and after (`{"before": ..., "after": ...}`).
+
+    Leave cover (whitespace item 23): `handover` (the reason, for the ticket line) lets the
+    caller give away their OWN ticket without the `assign_others` right (the new assignee
+    must still be active, take tickets and fit the ticket's team); `quiet` skips the
+    assignee's bell for that hand-over (the leave sends one summary instead); `on_done` runs
+    in the change's own transaction, so what it writes commits with the reassignment."""
     require(caller, Action.read_ticket)
     try:
         expected = rules.parse_if_match(if_match) if if_match is not None else None
@@ -822,6 +989,8 @@ async def change_ticket(
         # Checked under the row lock, so two agents saving at once can't both pass.
         if expected is not None and current["updated_at"] != expected:
             raise Conflict(CHANGED_BY_SOMEONE_ELSE)
+        if expect is not None and any(bulk_rules.norm(current[k]) != v for k, v in expect.items()):
+            raise Conflict(bulk_rules.CHANGED_SINCE)
         new = {k: current[k] for k in ("subject", "status", "priority", "type_id", "team_id")}
         new |= {"assignee_id": current["assignee_id"], "reopen_count": current["reopen_count"]}
         new["fields"] = dict(current["fields"])
@@ -867,6 +1036,14 @@ async def change_ticket(
         elif new["status"] != Status.pending.value and current["snoozed_until"] is not None:
             new["snoozed_until"] = None  # the database clears it with the status
             lines.append(snooze_rules.CLEARED_LINE)
+
+        language_changed = "language" in changes and changes["language"] != current["language"]
+        if language_changed:
+            if not isinstance(changes["language"], str) or not rules.LANGUAGE.match(
+                changes["language"]
+            ):
+                raise Invalid("language is a code such as hi, en or en-IN.")
+            lines.append(f"Reply language set to {changes['language']} by {who}")
 
         if "priority" in changes and changes["priority"] != current["priority"]:
             new["priority"] = Priority(changes["priority"]).value
@@ -928,9 +1105,17 @@ async def change_ticket(
         if "assignee_id" in changes and changes["assignee_id"] != current["assignee_id"]:
             new["assignee_id"] = changes["assignee_id"]
             name = await _check_assignee(
-                s, caller, new["assignee_id"], current["assignee_id"], team_id=new["team_id"]
+                s,
+                caller,
+                new["assignee_id"],
+                current["assignee_id"],
+                team_id=new["team_id"],
+                handover=handover is not None,
             )
-            lines.append(f"Assigned to {name} by {who}" if name else f"Unassigned by {who}")
+            note = f" ({handover})" if handover else ""
+            lines.append(
+                f"Assigned to {name} by {who}{note}" if name else f"Unassigned by {who}{note}"
+            )
 
         routed_to: UUID | None = None
         rerouted = False  # routing chose the assignee (an event's `by` is then null)
@@ -980,6 +1165,8 @@ async def change_ticket(
             raise Conflict(ALREADY_RESOLVED_RECEIPT)
         if lines:
             await repo.update_ticket(s, ticket_id, new)
+            if language_changed:
+                await repo.set_language(s, ticket_id, changes["language"])
             if (
                 new["snoozed_until"] is not None
                 and new["snoozed_until"] != current["snoozed_until"]
@@ -1001,19 +1188,28 @@ async def change_ticket(
             and new["assignee_id"] is not None
             and new["assignee_id"] != current["assignee_id"]
         ):
-            await _tell_assignee(
-                s, caller, ticket_id, new["assignee_id"], current["number"], new["subject"],
-                by=who,
-            )  # fmt: skip
+            if quiet:  # a leave's hand-over: one summary for the cover agent, not a bell each
+                await followers.follow(s, caller.workspace_id, ticket_id, [new["assignee_id"]])
+            else:
+                await _tell_assignee(
+                    s, caller, ticket_id, new["assignee_id"], current["number"], new["subject"],
+                    by=who,
+                )  # fmt: skip
         saved = None
         if receipt is not None:
             saved = await receipts.save_on_resolve(s, caller, current, receipt)
             await _line(s, caller, ticket_id, f"Resolution receipt added by {who}")
         if resolving:
             await children.child_resolved(s, caller.workspace_id, current, who, caller.member_id)
-        view = await _view(s, ticket_id)
+        if on_done is not None:
+            await on_done(s)
+        view = await _view(s, ticket_id, scope_rules.visible_team(caller))
+        if trace is not None:
+            trace["before"] = {k: current[k] for k in bulk_rules.TRACED}
+            trace["after"] = {k: new[k] for k in bulk_rules.TRACED}
         if lines:
-            actor = None if rerouted else caller.member_id
+            # The AI is nobody's member id: its events carry no `by` (R7).
+            actor = None if rerouted or caller.ai_action_id else caller.member_id
             for event, extra in events.after_change(current, new, actor):
                 if event is events.Event.ticket_resolved:
                     part = receipt_rules.webhook_part(saved, with_text=False)
@@ -1052,7 +1248,7 @@ async def accept_ticket(
         await scope_rules.check(s, caller, ticket_id, edit=True)
         made = await idempotency.begin(s, caller, idem)
         if made is not None:
-            return await _view(s, made)
+            return await _view(s, made, scope_rules.visible_team(caller))
         current = await repo.lock_ticket(s, ticket_id)
         detail = await repo.ticket_detail(s, ticket_id)
         if current is None or detail is None:
@@ -1071,10 +1267,12 @@ async def accept_ticket(
         await repo.set_accepted(s, ticket_id)
         line = f"{who} joined the chat (mobile)" if mobile else f"Chat accepted by {who}"
         await _line(s, caller, ticket_id, line)
-        view = await _view(s, ticket_id)
+        view = await _view(s, ticket_id, scope_rules.visible_team(caller))
         for event, extra in events.after_change(current, dict(current) | new, caller.member_id):
             await _emit(s, caller, view.ticket, event, extra)
         await _emit(s, caller, view.ticket, events.Event.handover_accepted,
                     {"by": str(caller.member_id)})  # fmt: skip
+        # A person has the chat now: a reply draft for it (AI-native Feature 2).
+        await ai_draft_queue.after_customer_message(s, caller.workspace_id, ticket_id)
         await idempotency.remember(s, caller, idem, ticket_id)
         return view

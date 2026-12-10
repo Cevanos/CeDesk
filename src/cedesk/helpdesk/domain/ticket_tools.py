@@ -59,6 +59,19 @@ def check_minutes(minutes: int) -> int:
     return minutes
 
 
+STALE_TIMER_SECONDS = 12 * 3600  # a timer running longer is probably forgotten (item 24)
+
+
+def timer_minutes(elapsed_seconds: int) -> int:
+    """The minutes a timer logs: rounded up, at least one."""
+    return max(1, -(-int(elapsed_seconds) // 60))
+
+
+def timer_is_stale(elapsed_seconds: int) -> bool:
+    """Too long to log by itself: the agent says how many minutes it really was."""
+    return int(elapsed_seconds) > STALE_TIMER_SECONDS
+
+
 def money(amount: Decimal, currency: str) -> str:
     """₹1,500 or ₹1,500.50 for rupees; "USD 20.50" for anything else."""
     whole = amount == amount.to_integral_value()

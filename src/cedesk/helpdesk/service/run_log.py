@@ -21,6 +21,7 @@ from cedesk.helpdesk.domain.automation import RunState
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import automation as repo
+from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
@@ -64,6 +65,31 @@ async def list_runs(
         )  # fmt: skip
     page, next_cursor = paging.time_page(rows, limit, CURSOR)
     return RunPage(page, next_cursor)
+
+
+CHECKS_MAX = 20  # events shown per ticket
+
+
+async def rule_checks(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> list[dict[str, Any]]:
+    """What every enabled rule did on the ticket, per event, newest first (whitespace task
+    3). Each entry keeps the rule's name when it was checked; `current_name` is its name
+    now (None once the rule was deleted)."""
+    require(caller, Action.settings)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        if await ticket_repo.ticket_detail(s, ticket_id) is None:
+            raise NotFound("Ticket not found.")
+        rows = await repo.ticket_checks(s, ticket_id, CHECKS_MAX)
+        ids = {UUID(e["rule_id"]) for r in rows for e in r["entries"] if e.get("rule_id")}
+        names = await repo.rule_names(s, sorted(ids))
+    return [
+        {
+            **dict(r),
+            "entries": [
+                {**e, "current_name": names.get(str(e.get("rule_id")))} for e in r["entries"]
+            ],
+        }
+        for r in rows
+    ]
 
 
 async def get_run(sm: Sessionmaker, caller: Caller, run_id: UUID) -> Any:

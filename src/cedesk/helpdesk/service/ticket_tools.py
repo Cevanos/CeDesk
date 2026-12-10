@@ -22,18 +22,23 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import duplicates as duplicate_rules
 from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import ticket_tools as rules
+from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.ticket_tools import Decision, DueIn, ToolError
 from cedesk.helpdesk.domain.tickets import Channel, Status, label
+from cedesk.helpdesk.repo import ai_cross_language as cross_repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
+from cedesk.helpdesk.repo import ticket_share as share_repo
 from cedesk.helpdesk.repo import ticket_tools as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.ticket_tools import Row
-from cedesk.helpdesk.service import children, scope, sla, tickets
+from cedesk.helpdesk.service import ai_duplicate_queue as ai_cross_language_queue
+from cedesk.helpdesk.service import audit, children, scheduled_replies, scope, sla, tickets
 from cedesk.helpdesk.service.auth import Sessionmaker, member_access
 from cedesk.helpdesk.service.errors import Conflict, Forbidden, Invalid, NotFound
 from cedesk.helpdesk.service.idempotency import Idempotency
@@ -125,10 +130,26 @@ async def merge(sm: Sessionmaker, caller: Caller, ticket_id: UUID, into_id: UUID
         if source["source"] == "cevanos" and source["status"] != Status.resolved.value:
             raise Conflict("Resolve the live chat first, then merge it.")
         await children.refuse_open_children(s, ticket_id)
+        if await share_repo.active_count(s, ticket_id):
+            raise Conflict("This ticket is shared with other people. Remove their access first.")
         who = await _who(s, caller)
-        copied = await repo.copy_messages(s, ticket_id, into_id)
-        tasks_moved, approvals_moved = await repo.move_open_work(s, ticket_id, into_id)
+        languages = await cross_repo.ticket_languages(s, ticket_id, into_id)
+        found_copies = await repo.copy_messages(s, ticket_id, into_id)
+        copied = len(found_copies.copies)
+        task_ids, approval_ids = await repo.move_open_work(s, ticket_id, into_id)
+        tasks_moved, approvals_moved = len(task_ids), len(approval_ids)
+        merge_id = await repo.record_merge(
+            s,
+            caller.workspace_id,
+            source=source,
+            target_id=into_id,
+            copied=found_copies,
+            task_ids=task_ids,
+            approval_ids=approval_ids,
+            by=caller.member_id,
+        )
         await repo.mark_merged(s, ticket_id, into_id)
+        await scheduled_replies.cancel_for_merge(s, ticket_id)
         await children.child_resolved(s, caller.workspace_id, source, who, caller.member_id)
         await _line(
             s, caller.workspace_id, ticket_id, f"Merged into {label(target['number'])} by {who}"
@@ -145,8 +166,74 @@ async def merge(sm: Sessionmaker, caller: Caller, ticket_id: UUID, into_id: UUID
             await _line(
                 s, caller.workspace_id, into_id, f"Moved from {label(source['number'])}: {moved}"
             )
+        # Feature 13: the reply language and the translation job; no AI call here.
+        said = await ai_cross_language_queue.after_merge(
+            s, caller.workspace_id, merge_id=merge_id, target_id=into_id, languages=languages
+        )
+        if said:
+            await _line(s, caller.workspace_id, into_id, said)
         await sla.refresh(s, ticket_ids=[ticket_id, into_id])
     return await tickets.get_ticket(sm, caller, into_id)
+
+
+async def unmerge(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> TicketView:
+    """Undoes the merge of this ticket (differentiator plan #1), within 30 days: the
+    copies of its messages leave the ticket it went into (their files come back with
+    them), the open tasks and waiting approvals that moved come back, and it gets its
+    status back. The same rights as merging. Returns the ticket, separate again."""
+    require(caller, Action.reply)
+    require(caller, Action.change_fields)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        await scope.check(s, caller, ticket_id, edit=True)
+        source = await _ticket(s, ticket_id)
+        into_id = source["merged_into_id"]
+        if into_id is None:
+            raise Conflict("This ticket isn't merged into another one.")
+        await scope.check(s, caller, into_id, edit=True)
+        found = await repo.lock(s, [ticket_id, into_id])
+        locked, target = found.get(ticket_id), found.get(into_id)
+        if locked is None or target is None or locked["merged_into_id"] != into_id:
+            raise Conflict("This ticket changed. Open it again and retry.")
+        source = locked
+        record = await repo.active_merge(s, ticket_id)
+        try:
+            duplicate_rules.check_unmerge(
+                merged_at=record["merged_at"] if record else None,
+                now=datetime.now(UTC),
+                erased=source["contact_erased_at"] is not None
+                or target["contact_erased_at"] is not None,
+                target_merged=target["merged_into_id"] is not None,
+            )
+        except duplicate_rules.CannotUnmerge as exc:
+            raise Conflict(str(exc)) from exc
+        assert record is not None
+        removed = await repo.undo_merge(s, record, ticket_id, caller.member_id)
+        who = await _who(s, caller)
+        await _line(
+            s,
+            caller.workspace_id,
+            ticket_id,
+            f"Merge into {label(target['number'])} undone by {who}",
+        )
+        word = "message" if removed == 1 else "messages"
+        await _line(
+            s,
+            caller.workspace_id,
+            into_id,
+            f"{label(source['number'])} taken out of this ticket by {who} · "
+            f"{removed} copied {word} removed",
+        )
+        await audit.record(
+            s,
+            caller,
+            Area.tickets,
+            "unmerged",
+            label(source["number"]),
+            target_id=ticket_id,
+            detail={"from": str(into_id), "messages_removed": removed},
+        )
+        await sla.refresh(s, ticket_ids=[ticket_id, into_id])
+    return await tickets.get_ticket(sm, caller, ticket_id)
 
 
 # --- Links (X2) and the Related card ---
@@ -347,7 +434,10 @@ async def decide_approval(
         if approval is None:
             raise NotFound("Approval request not found.")
         hold = approval["cevanos_hold_id"]
-        if hold is not None:
+        # An AI agent's request (differentiator plan #8) is decided as a hold is: by anyone
+        # who may approve and sees the ticket; the decision goes out as approval.decided.
+        from_agent = approval["ai_key_id"] is not None
+        if hold is not None or from_agent:
             await scope.check(s, caller, approval["ticket_id"], edit=False)
         elif approval["requester_id"] == caller.member_id:
             raise Forbidden("You can't decide your own request.")
@@ -364,8 +454,9 @@ async def decide_approval(
         ticket = await _ticket(s, approval["ticket_id"])
         said = f"{state.capitalize()} by {who}: {approval['what']}"
         line = said + (f" · {text_note}" if text_note else "")
-        if hold is not None:
-            await _line(s, caller.workspace_id, ticket["id"], line + " · sending it to Cevanos")
+        if hold is not None or from_agent:
+            sent_to = " · sending it to Cevanos" if hold is not None else ""
+            await _line(s, caller.workspace_id, ticket["id"], line + sent_to)
             detail = await ticket_repo.ticket_detail(s, ticket["id"])
             assert detail is not None
             extra = {"approval_id": str(approval_id), "decision": state}
@@ -555,6 +646,34 @@ class TimeLog:
     entries: Sequence[Row]
     total_minutes: int
     billable_minutes: int
+    running: Row | None = None  # the caller's own timer, when it runs on this ticket
+
+
+TIMER_MISSING = "No timer is running on this ticket."
+TIMER_ONLY_PEOPLE = "A timer belongs to a person, so an API key can't use it."
+
+
+class TimerStale(Conflict):
+    """409 `TimerStale`: a timer ran for more than 12 hours; send how many minutes it was."""
+
+
+def _stale(timer: Row) -> TimerStale:
+    minutes = rules.timer_minutes(timer["elapsed_seconds"])
+    return TimerStale(
+        f"Your timer on {label(timer['ticket_number'])} has been running for "
+        f"{minutes // 60} hours. Say how many minutes to log.",
+        details=[
+            {
+                "ticket_id": str(timer["ticket_id"]),
+                "elapsed_minutes": str(min(minutes, rules.MINUTES_MAX)),
+            },
+        ],
+    )
+
+
+def _people_only(caller: Caller) -> None:
+    if caller.api_key_id is not None:
+        raise Forbidden(TIMER_ONLY_PEOPLE)
 
 
 async def log_time(
@@ -595,7 +714,13 @@ async def time_log(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> TimeLog
         await scope.check(s, caller, ticket_id, edit=False)
         await _ticket(s, ticket_id)
         total, billable = await repo.time_totals(s, ticket_id)
-        return TimeLog(await repo.ticket_time(s, ticket_id), total, billable)
+        # A timer belongs to a person: a key acting as its owner sees none.
+        running = (
+            None if caller.api_key_id is not None else await repo.get_timer(s, caller.member_id)
+        )
+        if running is not None and running["ticket_id"] != ticket_id:
+            running = None
+        return TimeLog(await repo.ticket_time(s, ticket_id), total, billable, running)
 
 
 async def delete_time(sm: Sessionmaker, caller: Caller, entry_id: UUID) -> None:
@@ -609,3 +734,140 @@ async def delete_time(sm: Sessionmaker, caller: Caller, entry_id: UUID) -> None:
         if entry["member_id"] != caller.member_id and not caller.can(Action.settings):
             raise Forbidden("You can remove only your own time entries.")
         await repo.delete_time(s, entry_id)
+
+
+async def change_time(
+    sm: Sessionmaker, caller: Caller, entry_id: UUID, changes: Mapping[str, Any]
+) -> Row:
+    """Minutes, note or billable of your own entry; an Admin can change anyone's."""
+    require(caller, Action.reply)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        entry = await repo.get_time(s, entry_id)
+        if entry is None:
+            raise NotFound("Time entry not found.")
+        await scope.check(s, caller, entry["ticket_id"], edit=True)
+        if entry["member_id"] != caller.member_id and not caller.can(Action.settings):
+            raise Forbidden("You can change only your own time entries.")
+        try:
+            minutes = (
+                rules.check_minutes(changes["minutes"])
+                if "minutes" in changes
+                else entry["minutes"]
+            )
+            note = (
+                rules.clean_text(changes["note"], "note", required=False)
+                if "note" in changes
+                else entry["note"]
+            )
+        except ToolError as exc:
+            raise _invalid(exc) from exc
+        billable = bool(changes["billable"]) if "billable" in changes else entry["billable"]
+        await repo.update_time(s, entry_id, minutes=minutes, note=note, billable=billable)
+        row = await repo.get_time(s, entry_id)
+        assert row is not None
+        return row
+
+
+# --- The running timer (item 24) ---
+
+
+async def _stop(
+    s: AsyncSession, caller: Caller, timer: Row, *, minutes: int, note: str | None, billable: bool
+) -> Row:
+    """Logs the timer's time as an ordinary entry and removes the timer."""
+    entry_id = await repo.insert_time(
+        s,
+        caller.workspace_id,
+        ticket_id=timer["ticket_id"],
+        member_id=caller.member_id,
+        minutes=minutes,
+        note=note,
+        billable=billable,
+    )
+    await repo.delete_timer(s, caller.member_id)
+    row = await repo.get_time(s, entry_id)
+    assert row is not None
+    return row
+
+
+async def start_timer(
+    sm: Sessionmaker, caller: Caller, ticket_id: UUID
+) -> tuple[Row, Row | None, int | None]:
+    """Starts your timer on this ticket: (running timer, entry logged for the timer it
+    replaced, replaced ticket number). Starting on the ticket that already runs changes
+    nothing. A forgotten timer (over 12 hours) is not logged by itself: the answer is 409
+    `TimerStale` and you stop it with the real minutes."""
+    _people_only(caller)
+    require(caller, Action.reply)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        await scope.check(s, caller, ticket_id, edit=True)
+        ticket = await _ticket(s, ticket_id)
+        if ticket["merged_into_id"] is not None:
+            raise Conflict("This ticket was merged. Start the timer on the ticket it went into.")
+        await repo.lock_timer(s, caller.member_id)
+        current = await repo.get_timer(s, caller.member_id)
+        stopped: Row | None = None
+        if current is not None:
+            if current["ticket_id"] == ticket_id:
+                return current, None, None
+            if rules.timer_is_stale(current["elapsed_seconds"]):
+                raise _stale(current)
+            stopped_ticket_number = current["ticket_number"]
+            stopped = await _stop(
+                s,
+                caller,
+                current,
+                minutes=rules.timer_minutes(current["elapsed_seconds"]),
+                note=None,
+                billable=False,
+            )
+        else:
+            stopped_ticket_number = None
+        running = await repo.put_timer(
+            s, caller.workspace_id, member_id=caller.member_id, ticket_id=ticket_id
+        )
+        return running, stopped, stopped_ticket_number
+
+
+async def stop_timer(
+    sm: Sessionmaker,
+    caller: Caller,
+    ticket_id: UUID,
+    *,
+    minutes: int | None,
+    note: str | None,
+    billable: bool,
+) -> Row:
+    """Stops your timer on this ticket and logs it. `minutes` replaces the clock (needed
+    when the timer ran over 12 hours)."""
+    _people_only(caller)
+    require(caller, Action.reply)
+    try:
+        if minutes is not None:
+            rules.check_minutes(minutes)
+        text_note = rules.clean_text(note, "note", required=False)
+    except ToolError as exc:
+        raise _invalid(exc) from exc
+    async with workspace_session(sm, caller.workspace_id) as s:
+        await repo.lock_timer(s, caller.member_id)
+        timer = await repo.get_timer(s, caller.member_id)
+        if timer is None or timer["ticket_id"] != ticket_id:
+            # Not your timer: the usual checks, so a ticket you cannot see stays hidden.
+            await scope.check(s, caller, ticket_id, edit=True)
+            await _ticket(s, ticket_id)
+            raise Conflict(TIMER_MISSING)
+        # Your own timer can always be stopped, even when the ticket has since moved to a
+        # team your role cannot edit: no access check here, or it could never be stopped.
+        if minutes is None:
+            if rules.timer_is_stale(timer["elapsed_seconds"]):
+                raise _stale(timer)
+            minutes = rules.timer_minutes(timer["elapsed_seconds"])
+        return await _stop(s, caller, timer, minutes=minutes, note=text_note, billable=billable)
+
+
+async def my_timer(sm: Sessionmaker, caller: Caller) -> Row | None:
+    """Your running timer, on any ticket, or None. Light agents and API keys have none."""
+    if caller.api_key_id is not None or not caller.can(Action.reply):
+        return None
+    async with workspace_session(sm, caller.workspace_id) as s:
+        return await repo.get_timer(s, caller.member_id)

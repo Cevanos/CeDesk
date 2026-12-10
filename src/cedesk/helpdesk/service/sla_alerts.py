@@ -13,6 +13,7 @@ breach is marked before the rules run: a rule that changes the priority moves th
 time, and a due time it puts in the future must alert again when it passes.
 """
 
+import logging
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
@@ -31,9 +32,11 @@ from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
 from cedesk.helpdesk.repo import sla as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
-from cedesk.helpdesk.service import routing, sla
+from cedesk.helpdesk.service import routing, sla, sla_outcomes
 from cedesk.helpdesk.service import rules as automation
 from cedesk.helpdesk.service.auth import Sessionmaker
+
+logger = logging.getLogger("cedesk.sla")
 
 BATCH = 200  # tickets per workspace per pass; the rest come next minute
 KIND = "sla_breach"
@@ -91,6 +94,12 @@ async def alert_workspace(
         if not tickets:
             return 0
         await repo.mark_alerted(s, [t["id"] for t in tickets])
+        # Recorded before the rules run: the owner at the deadline (whitespace task 5).
+        try:  # never lets a recording problem stop the alerts
+            async with s.begin_nested():
+                await sla_outcomes.record_breach(s, workspace_id, [t["id"] for t in tickets], now)
+        except Exception:
+            logger.exception("Recording SLA breaches failed")
         owners: dict[UUID, tuple[UUID | None, UUID | None]] = {
             t["id"]: (t["assignee_id"], t["team_id"]) for t in tickets
         }

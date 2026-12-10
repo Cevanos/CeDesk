@@ -19,6 +19,14 @@ GLOBAL_TABLES = {
     # frontend can serve a customer's own domain (0085). Only domains; the app can only read
     # it (a trigger on hd_help_domain keeps it in step).
     "help_domain_directory",
+    # Which Microsoft company is connected to which workspace (0094), so a second workspace
+    # can be refused the same company. Only ids; the app may only read it, and a trigger on
+    # hd_email_connection keeps it in step.
+    "microsoft_tenant_directory",
+    # email provider id -> workspace id, read before the workspace is known so a provider's
+    # webhook (Amazon SNS, no sign-in) finds its workspace (0125). Only ids and the kind;
+    # the app can only read it; a trigger keeps it in step.
+    "email_provider_directory",
     # Self-service sign-ups waiting for their email code, and those code emails (0060):
     # read before any workspace exists. The password is only a hash, the code and the
     # client IP only HMACs; rows are deleted after two days.
@@ -29,6 +37,9 @@ GLOBAL_TABLES = {
     # workspace ids; the app has no rights on it; `cedesk reporting-user` (the database
     # superuser) fills it. RLS here would hide the rows those policies need to read.
     "hd_reporting_access",
+    # When the worker last finished a pass (0090), for the control center: one row, a
+    # time, no workspace data. The app may write it but not delete it.
+    "worker_heartbeat",
 }
 
 TABLES = text(

@@ -99,6 +99,16 @@ def _bound(workspace_id: UUID, what: str) -> str:
     return f"{workspace_id}:{what}"
 
 
+def key_readable(cevanos: Cevanos, row: Any, workspace_id: UUID) -> bool:
+    """Whether the saved API key opens with this server's secret key (`GET /me` AI state;
+    the same check `open_link` makes before every AI call)."""
+    try:
+        cevanos.sealer.open(row["api_key_sealed"], bound_to=_bound(workspace_id, "api_key"))
+    except CannotOpen:
+        return False
+    return True
+
+
 def webhook_path(workspace_id: UUID) -> str:
     return f"/api/v1/cevanos/events/{workspace_id}"
 

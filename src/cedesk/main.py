@@ -22,38 +22,58 @@ from cedesk.captcha import Turnstile
 from cedesk.cevanos_client import make_cevanos
 from cedesk.db import make_engine, make_sessionmaker
 from cedesk.dnscheck import DnsLookup
+from cedesk.helpdesk.api import agent as agent_api
 from cedesk.helpdesk.api import ai as ai_api
+from cedesk.helpdesk.api import ai_control as ai_control_api
+from cedesk.helpdesk.api import ai_cross_language as ai_cross_language_api
+from cedesk.helpdesk.api import ai_learning as ai_learning_api
+from cedesk.helpdesk.api import ai_log as ai_log_api
+from cedesk.helpdesk.api import ai_simulation as ai_simulation_api
+from cedesk.helpdesk.api import ai_summary as ai_summary_api
 from cedesk.helpdesk.api import api_keys as api_keys_api
 from cedesk.helpdesk.api import apps as apps_api
 from cedesk.helpdesk.api import archive as archive_api
 from cedesk.helpdesk.api import article_translations as article_translations_api
 from cedesk.helpdesk.api import articles as articles_api
+from cedesk.helpdesk.api import ask as ask_api
 from cedesk.helpdesk.api import attachments as attachments_api
 from cedesk.helpdesk.api import audit as audit_api
 from cedesk.helpdesk.api import auth as auth_api
 from cedesk.helpdesk.api import auto_close as auto_close_api
 from cedesk.helpdesk.api import backlog as backlog_api
+from cedesk.helpdesk.api import briefing as briefing_api
 from cedesk.helpdesk.api import campaigns as campaigns_api
+from cedesk.helpdesk.api import case_file as case_file_api
 from cedesk.helpdesk.api import catalog as catalog_api
 from cedesk.helpdesk.api import cevanos as cevanos_api
+from cedesk.helpdesk.api import companies as companies_api
 from cedesk.helpdesk.api import contact_fields as contact_fields_api
 from cedesk.helpdesk.api import contacts as contacts_api
+from cedesk.helpdesk.api import context as context_api
 from cedesk.helpdesk.api import dashboards as dashboards_api
 from cedesk.helpdesk.api import demo as demo_api
 from cedesk.helpdesk.api import email as email_api
 from cedesk.helpdesk.api import email_in as email_in_api
+from cedesk.helpdesk.api import email_microsoft as email_microsoft_api
+from cedesk.helpdesk.api import email_providers as email_providers_api
 from cedesk.helpdesk.api import flows as flows_api
+from cedesk.helpdesk.api import handover_insights as handover_insights_api
 from cedesk.helpdesk.api import help_domain as help_domain_api
+from cedesk.helpdesk.api import help_gaps as help_gaps_api
 from cedesk.helpdesk.api import imports as imports_api
 from cedesk.helpdesk.api import inbound_api as inbound_api_api
 from cedesk.helpdesk.api import inbox as inbox_api
+from cedesk.helpdesk.api import incidents as incidents_api
+from cedesk.helpdesk.api import issues as issues_api
 from cedesk.helpdesk.api import jira as jira_api
+from cedesk.helpdesk.api import leave as leave_api
 from cedesk.helpdesk.api import limits as limits_api
 from cedesk.helpdesk.api import live as live_api
 from cedesk.helpdesk.api import macros as macros_api
 from cedesk.helpdesk.api import members as members_api
 from cedesk.helpdesk.api import messages as messages_api
 from cedesk.helpdesk.api import mobile as mobile_api
+from cedesk.helpdesk.api import ops as ops_api
 from cedesk.helpdesk.api import outbox as outbox_api
 from cedesk.helpdesk.api import portal as portal_api
 from cedesk.helpdesk.api import privacy as privacy_api
@@ -70,20 +90,25 @@ from cedesk.helpdesk.api import rules as rules_api
 from cedesk.helpdesk.api import sandbox as sandbox_api
 from cedesk.helpdesk.api import saved_replies as saved_replies_api
 from cedesk.helpdesk.api import saved_reports as saved_reports_api
+from cedesk.helpdesk.api import scheduled_replies as scheduled_replies_api
 from cedesk.helpdesk.api import security as security_api
 from cedesk.helpdesk.api import segments as segments_api
 from cedesk.helpdesk.api import side_conversations as side_conversations_api
 from cedesk.helpdesk.api import signup as signup_api
 from cedesk.helpdesk.api import sla as sla_api
+from cedesk.helpdesk.api import split as split_api
 from cedesk.helpdesk.api import sso as sso_api
 from cedesk.helpdesk.api import stream as stream_api
+from cedesk.helpdesk.api import ticket_share as ticket_share_api
 from cedesk.helpdesk.api import ticket_tools as ticket_tools_api
 from cedesk.helpdesk.api import tickets as tickets_api
 from cedesk.helpdesk.api import triage as triage_api
 from cedesk.helpdesk.api import two_factor as two_factor_api
 from cedesk.helpdesk.api import views as views_api
 from cedesk.helpdesk.api import webhooks as webhooks_api
+from cedesk.helpdesk.domain import agent as agent_rules
 from cedesk.helpdesk.domain import bulk as bulk_rules
+from cedesk.helpdesk.domain import case_file as case_file_rules
 from cedesk.helpdesk.domain import limits as limit_rules
 from cedesk.helpdesk.domain import transcript as transcript_rules
 from cedesk.helpdesk.service import apps as apps_service
@@ -92,9 +117,12 @@ from cedesk.helpdesk.service import limits as limits_service
 from cedesk.helpdesk.service.errors import ServiceError, TooManyAttempts
 from cedesk.helpdesk.service.imports.framework import make_importers, retry_policy
 from cedesk.helpdesk.service.live import LiveCache
+from cedesk.helpdesk.service.ops import migration_head
 from cedesk.helpdesk.service.report_engine import ReportSlots
 from cedesk.helpdesk.service.stream import Slots
+from cedesk.microsoft_client import make_microsoft
 from cedesk.ratelimit import SlidingWindowLimiter
+from cedesk.scanning import make_scanner
 from cedesk.settings import Edition, Settings, get_settings
 from cedesk.storage import make_store
 from cedesk.webhook_client import WebhookClient
@@ -188,10 +216,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings = settings
+    # The control center (plan #10): the virus scanner it pings, and the migration the
+    # code expects, read once.
+    app.state.scanner = make_scanner(settings)
+    app.state.ops_head = migration_head()
     # Built now, so a storage setting that is missing stops the app at start-up.
     app.state.store = make_store(settings)
     app.state.cevanos = make_cevanos(settings)  # the connector; each workspace's key is in the db
     app.state.dns = DnsLookup()  # the support address DNS check (md C10)
+    app.state.microsoft = make_microsoft(settings)  # Microsoft 365 connect; None when off
     app.state.stream_slots = Slots()  # open live streams per person (md C11)
     # Report queries run at once in this process (plan 3.2); more wait, then answer 429.
     app.state.report_slots = ReportSlots(settings.report_concurrency)
@@ -220,17 +253,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     # Requests with API keys, per workspace (md PL2).
     app.state.api_key_requests = SlidingWindowLimiter(settings.api_key_limit, 60)
+    app.state.agent_requests = SlidingWindowLimiter(agent_rules.PER_MINUTE, 60)
     # Campaigns (plan phase 6): one-click unsubscribes and open images come from mail
     # providers' few addresses, so they get their own, larger budget; test emails per Admin.
     app.state.unsubscribe_attempts = SlidingWindowLimiter(
         settings.unsubscribe_limit, settings.unsubscribe_window_seconds
     )
     app.state.campaign_tests = SlidingWindowLimiter(campaigns_api.TESTS_PER_HOUR, 3600)
+    # Email provider webhooks (email provider plan, phase 7): only refused ones count, per
+    # address and provider (a wrong signature or password), or per address (no such
+    # provider). A provider's own, signed posts are never limited.
+    app.state.hook_refusals = SlidingWindowLimiter(
+        email_providers_api.HOOK_REFUSALS, email_providers_api.HOOK_REFUSAL_WINDOW
+    )
     # Inbox tools (feature-gap plan 1.3, 1.6): bulk changes per person; transcripts per
     # person and per workspace (each one is an email out of the help desk).
     app.state.bulk_requests = SlidingWindowLimiter(bulk_rules.PER_MINUTE, 60)
     app.state.transcript_requests = SlidingWindowLimiter(transcript_rules.PER_HOUR, 3600)
     app.state.transcript_workspace = SlidingWindowLimiter(transcript_rules.PER_HOUR_WORKSPACE, 3600)
+    app.state.case_file_requests = SlidingWindowLimiter(case_file_rules.PER_HOUR, 3600)
+    app.state.case_file_workspace = SlidingWindowLimiter(case_file_rules.PER_HOUR_WORKSPACE, 3600)
     # Outgoing webhooks: checks a URL's host when it is saved, sends the test ping (md PL3).
     app.state.webhook_client = WebhookClient()
     # Marketplace apps: how the Shopify and Stripe cards reach the provider (md PL7, C12).
@@ -305,14 +347,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Every error has one shape (README, "Errors"):
     #   {"error": {"code": "...", "message": "...", "details": [...]}}
-    # `details` appears only on validation errors, one entry per field.
+    # `details` appears on validation errors (one entry per field), and on the few service
+    # errors that name a record (e.g. a 409 with the existing contact's id).
 
     @app.exception_handler(ServiceError)
     async def service_error(request: Request, exc: ServiceError) -> JSONResponse:
         headers = {"WWW-Authenticate": "Bearer"} if exc.status == 401 else None
-        if isinstance(exc, TooManyAttempts):
-            headers = {"Retry-After": str(exc.retry_after)}
-        return _error(exc.status, exc.code or type(exc).__name__, exc.message, headers=headers)
+        retry_after = getattr(exc, "retry_after", None)  # TooManyAttempts, AI pauses
+        if isinstance(exc, TooManyAttempts) or isinstance(retry_after, int):
+            headers = {"Retry-After": str(retry_after)}
+        return _error(
+            exc.status,
+            exc.code or type(exc).__name__,
+            exc.message,
+            details=exc.details,
+            headers=headers,
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -379,15 +429,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Before tickets: `/tickets/from-conversation/{id}` must not be read as a ticket id.
     app.include_router(cevanos_api.router, prefix="/api/v1")
     app.include_router(inbox_api.router, prefix="/api/v1")  # before /tickets/{id}
+    app.include_router(case_file_api.router, prefix="/api/v1")
+    app.include_router(split_api.router, prefix="/api/v1")
     app.include_router(tickets_api.router, prefix="/api/v1")
     app.include_router(views_api.router, prefix="/api/v1")
     app.include_router(contacts_api.router, prefix="/api/v1")
     app.include_router(contact_fields_api.router, prefix="/api/v1")
     app.include_router(segments_api.router, prefix="/api/v1")
+    app.include_router(companies_api.router, prefix="/api/v1")
     app.include_router(campaigns_api.router, prefix="/api/v1")
     app.include_router(campaigns_api.public, prefix="/api/v1")  # before /public/{workspace}
     app.include_router(auto_close_api.router, prefix="/api/v1")
     app.include_router(ticket_tools_api.router, prefix="/api/v1")
+    app.include_router(scheduled_replies_api.router, prefix="/api/v1")
+    app.include_router(leave_api.router, prefix="/api/v1")
+    app.include_router(issues_api.router, prefix="/api/v1")
+    app.include_router(incidents_api.router, prefix="/api/v1")
+    app.include_router(agent_api.router, prefix="/api/v1")
+    app.include_router(ops_api.router, prefix="/api/v1")
+    app.include_router(context_api.router, prefix="/api/v1")
     app.include_router(catalog_api.router, prefix="/api/v1")
     app.include_router(messages_api.router, prefix="/api/v1")
     app.include_router(routing_api.router, prefix="/api/v1")
@@ -399,10 +459,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(resolution_api.router, prefix="/api/v1")
     app.include_router(macros_api.router, prefix="/api/v1")
     app.include_router(email_api.router, prefix="/api/v1")
+    app.include_router(email_microsoft_api.router, prefix="/api/v1")
+    app.include_router(email_providers_api.router, prefix="/api/v1")
+    app.include_router(email_providers_api.hooks, prefix="/api/v1")
     app.include_router(email_in_api.router, prefix="/api/v1")
     app.include_router(sla_api.router, prefix="/api/v1")
     app.include_router(outbox_api.router, prefix="/api/v1")
     app.include_router(portal_api.router, prefix="/api/v1")
+    app.include_router(ticket_share_api.router, prefix="/api/v1")
     app.include_router(public_api.router, prefix="/api/v1")
     app.include_router(articles_api.router, prefix="/api/v1")
     app.include_router(article_translations_api.router, prefix="/api/v1")
@@ -431,6 +495,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(archive_api.router, prefix="/api/v1")
     app.include_router(push_api.router, prefix="/api/v1")
     app.include_router(ai_api.router, prefix="/api/v1")
+    app.include_router(ai_control_api.router, prefix="/api/v1")
+    app.include_router(ai_log_api.router, prefix="/api/v1")
+    app.include_router(briefing_api.router, prefix="/api/v1")
+    app.include_router(ai_simulation_api.router, prefix="/api/v1")
+    app.include_router(ask_api.router, prefix="/api/v1")
+    app.include_router(ai_summary_api.router, prefix="/api/v1")
+    app.include_router(ai_cross_language_api.router, prefix="/api/v1")
+    app.include_router(help_gaps_api.router, prefix="/api/v1")
+    app.include_router(ai_learning_api.router, prefix="/api/v1")
+    app.include_router(handover_insights_api.router, prefix="/api/v1")
 
     @app.get("/healthz", tags=["health"], summary="The process is up")
     async def healthz() -> dict[str, str]:

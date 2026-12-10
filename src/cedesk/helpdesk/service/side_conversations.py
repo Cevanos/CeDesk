@@ -38,6 +38,7 @@ from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import scope, slack_bot
 from cedesk.helpdesk.service.app_post import AppCallError
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email_route import Route, address_of, route_for
 from cedesk.helpdesk.service.errors import (
     Conflict,
     Invalid,
@@ -102,10 +103,7 @@ async def _line(s: Any, workspace_id: UUID, ticket_id: UUID, body: str) -> UUID:
 
 async def _sender(s: Any, ticket_id: UUID) -> email_rules.Address:
     rows = await email_repo.list_addresses(s)
-    addresses = [
-        email_rules.Address(str(r["address"]), str(r["name"]), "", bool(r["is_default"]))
-        for r in rows
-    ]
+    addresses = [address_of(r) for r in rows]
     first, _, _ = await email_repo.customer_emails(s, ticket_id)
     written_to = email_rules.addresses_in(first.get("to")) if isinstance(first, dict) else []
     sender = email_rules.pick_from(addresses, written_to)
@@ -146,11 +144,13 @@ async def start(
             author_member_id=caller.member_id, author_name=name,
             from_address=sender.address, header_message_id=header_id,
         )  # fmt: skip
+        route = route_for(sender, conversation=True, fallback=None)
+        assert route is not None  # `sender` is an address
         await email_repo.enqueue(
             s, caller.workspace_id, ticket_id=ticket_id, message_id=None,
-            from_address=sender.address, from_name=sender.name, to=addresses, cc=[],
+            from_address=route.address, from_name=route.name, to=addresses, cc=[],
             subject=title, body=text, header_message_id=header_id, in_reply_to=None,
-            references=[],
+            references=[], reply_to=route.reply_to, via=route.via, provider_id=route.provider_id,
         )  # fmt: skip
         await _line(s, caller.workspace_id, ticket_id,
                     f"Side conversation with {', '.join(addresses)} started by "
@@ -199,17 +199,24 @@ async def _again_by_email(s: Any, caller: Caller, side: Any, text: str, name: st
         author_member_id=caller.member_id, author_name=name, from_address=from_address,
         header_message_id=header_id,
     )  # fmt: skip
-    sender_name = next(
-        (str(r["name"]) for r in await email_repo.list_addresses(s)
+    ours = next(
+        (address_of(r) for r in await email_repo.list_addresses(s)
          if str(r["address"]) == from_address),
-        from_address,
+        None,
     )  # fmt: skip
+    # The address may have been deleted since: the follow-up then goes as it always did.
+    route = (
+        route_for(ours, conversation=True, fallback=None)
+        if ours is not None
+        else Route(from_address, from_address)
+    )
+    assert route is not None
     await email_repo.enqueue(
         s, caller.workspace_id, ticket_id=side["ticket_id"], message_id=None,
-        from_address=from_address, from_name=sender_name, to=list(side["to_addresses"]),
+        from_address=route.address, from_name=route.name, to=list(side["to_addresses"]),
         cc=[], subject=rules.follow_up_subject(str(side["subject"])), body=text,
         header_message_id=header_id, in_reply_to=ids[-1] if ids else None,
-        references=ids[-20:],
+        references=ids[-20:], reply_to=route.reply_to, via=route.via, provider_id=route.provider_id,
     )  # fmt: skip
 
 

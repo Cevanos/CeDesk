@@ -23,11 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import audit as audit_rules
+from cedesk.helpdesk.domain import duplicates as duplicate_rules
 from cedesk.helpdesk.domain import redaction
 from cedesk.helpdesk.domain import triage as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.repo import issues as issue_repo
 from cedesk.helpdesk.repo import triage as repo
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -53,6 +55,7 @@ class TriageSettings:
     redact_cards: bool
     updated_at: datetime | None
     updated_by_name: str | None
+    duplicate_window_days: int = duplicate_rules.WINDOW_DEFAULT
 
 
 def _defaults() -> dict[str, list[str]]:
@@ -147,6 +150,7 @@ async def get_settings(sm: Sessionmaker, caller: Caller) -> TriageSettings:
         redact_cards=bool(row["redact_cards"]),
         updated_at=row["updated_at"],
         updated_by_name=row["updated_by_name"],
+        duplicate_window_days=int(row["duplicate_window_days"]),
     )
 
 
@@ -156,21 +160,36 @@ async def save_settings(
     *,
     keywords: Mapping[str, Sequence[str]] | None,
     redact_cards: bool,
+    duplicate_window_days: int | None = None,
 ) -> TriageSettings:
     """`keywords` None: back to the built-in lists. New lists apply to the next customer
-    message; existing tickets keep their topic until the customer writes again."""
+    message; existing tickets keep their topic until the customer writes again.
+    `duplicate_window_days` (differentiator plan #1) None keeps the current value."""
     require(caller, Action.settings)
     try:
         cleaned = rules.clean_keywords(keywords) if keywords is not None else None
+        if duplicate_window_days is not None:
+            duplicate_rules.check_window(duplicate_window_days)
     except rules.BadKeywords as exc:
+        raise Invalid(str(exc)) from exc
+    except ValueError as exc:
         raise Invalid(str(exc)) from exc
     async with workspace_session(sm, caller.workspace_id) as s:
         before = await repo.settings_row(s)
         await repo.save_settings(s, caller.workspace_id, cleaned, redact_cards, caller.member_id)
+        if duplicate_window_days is not None:
+            await issue_repo.save_window(
+                s, caller.workspace_id, duplicate_window_days, caller.member_id
+            )
         changed = audit_rules.changes(
-            before or {"topic_keywords": None, "redact_cards": True},
+            before
+            or {
+                "topic_keywords": None,
+                "redact_cards": True,
+                "duplicate_window_days": duplicate_rules.WINDOW_DEFAULT,
+            },
             await repo.settings_row(s),
-            fields=("topic_keywords", "redact_cards"),
+            fields=("topic_keywords", "redact_cards", "duplicate_window_days"),
         )
         if changed:
             await audit.record(

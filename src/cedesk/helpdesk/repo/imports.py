@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cedesk.helpdesk.domain.import_verify import LINK_PREFIX
 from cedesk.helpdesk.domain.imports import Failure, LeaseLost
 
 Row = RowMapping
@@ -17,7 +18,14 @@ _RUN = (
     "SELECT id, workspace_id, connection_id, source, state, options, cursor, counts, sync_on, "
     "last_sync_at, next_run_at, lease_until, last_error, started_by, started_at, finished_at, "
     "retry_attempts, lease_token, (SELECT count(*) FROM hd_import_failure f "
-    "WHERE f.run_id = hd_import_run.id AND f.status = 'open') AS open_failures FROM hd_import_run"
+    "WHERE f.run_id = hd_import_run.id AND f.status = 'open') AS open_failures, "
+    "(SELECT count(*) FROM hd_import_check k "
+    "WHERE k.run_id = hd_import_run.id AND k.state = 'open' "
+    # Only changed in CeDesk since import (an agent resolved it): not an exception.
+    "AND NOT (k.problems <@ k.changed)) AS open_checks, "
+    "signed_off_by, signed_off_at, sign_off_note, accepted_exceptions, "
+    "(SELECT m.name FROM member m WHERE m.workspace_id = hd_import_run.workspace_id "
+    "AND m.id = hd_import_run.signed_off_by) AS signed_off_by_name FROM hd_import_run"
 )  # lease_token: for the worker's own checks; never in a response (`_run_view` picks fields)
 _RUN_ONE = _RUN + " WHERE id = :id"
 _RUN_LOCKED = _RUN_ONE + " FOR UPDATE"
@@ -651,20 +659,15 @@ async def insert_message(
     return UUID(str(result.scalar_one()))
 
 
-async def contact_details(
-    session: AsyncSession, contact_id: UUID, *, phone: str | None, organization: str | None
-) -> None:
-    """Fills a contact's phone and organization from the source, only where blank: never
-    over what an agent set, never on an erased contact."""
+async def contact_details(session: AsyncSession, contact_id: UUID, *, phone: str) -> None:
+    """Fills a contact's phone from the source, only where blank: never over what an agent
+    set, never on an erased contact."""
     await session.execute(
         text(
-            "UPDATE hd_contact SET phone = COALESCE(phone, :phone), "
-            "organization = COALESCE(organization, :org), updated_at = now() "
-            "WHERE id = :id AND erased_at IS NULL AND ("
-            "(phone IS NULL AND CAST(:phone AS text) IS NOT NULL) OR "
-            "(organization IS NULL AND CAST(:org AS text) IS NOT NULL))"
+            "UPDATE hd_contact SET phone = :phone, updated_at = now() "
+            "WHERE id = :id AND erased_at IS NULL AND phone IS NULL"
         ),
-        {"id": contact_id, "phone": phone, "org": organization},
+        {"id": contact_id, "phone": phone},
     )
 
 
@@ -838,10 +841,12 @@ async def history(
         text(
             "SELECT r.id, r.connection_id, r.source, c.label, r.state, r.sync_on, r.counts, "
             "r.last_error, r.last_sync_at, r.started_by, m.name AS started_by_name, "
-            "r.started_at, r.started_at AS created_at, r.finished_at, r.options "
+            "r.started_at, r.started_at AS created_at, r.finished_at, r.options, "
+            "r.signed_off_at, r.signed_off_by, so.name AS signed_off_by_name "
             "FROM hd_import_run r JOIN hd_import_connection c "
             "ON c.workspace_id = r.workspace_id AND c.id = r.connection_id "
             "LEFT JOIN member m ON m.workspace_id = r.workspace_id AND m.id = r.started_by "
+            "LEFT JOIN member so ON so.workspace_id = r.workspace_id AND so.id = r.signed_off_by "
             "WHERE (CAST(:at AS timestamptz) IS NULL "
             "       OR (r.started_at, r.id) < (CAST(:at AS timestamptz), CAST(:row AS uuid))) "
             "ORDER BY r.started_at DESC, r.id DESC LIMIT :limit"
@@ -899,3 +904,207 @@ async def dismiss_failure(session: AsyncSession, failure_id: UUID, member_id: UU
         {"id": failure_id, "member": member_id},
     )
     return result.first() is not None
+
+
+# Record checks and sign-off (PDF 04)
+
+
+async def saved_now(session: AsyncSession, ticket_ids: Sequence[UUID]) -> dict[UUID, Row]:
+    """Per ticket, what CeDesk holds for a record check: status, priority, tags, fields, its
+    messages that aren't system lines, its files, its file-kept-as-a-link lines, and whether
+    it has a rating. Counts only: no message text is returned."""
+    if not ticket_ids:
+        return {}
+    result = await session.execute(
+        text(
+            "SELECT t.id, t.status, t.priority, t.tags, t.fields, "
+            "(SELECT count(*) FROM hd_message m WHERE m.ticket_id = t.id "
+            " AND m.kind <> 'system') AS messages, "
+            "(SELECT count(*) FROM hd_message m WHERE m.ticket_id = t.id "
+            " AND m.kind = 'system' AND starts_with(m.body, :link)) AS links, "
+            "(SELECT count(*) FROM hd_attachment a WHERE a.ticket_id = t.id) AS attachments, "
+            "EXISTS (SELECT 1 FROM hd_csat c WHERE c.ticket_id = t.id) AS csat "
+            "FROM hd_ticket t WHERE t.id = ANY(:ids)"
+        ),
+        {"ids": list(ticket_ids), "link": LINK_PREFIX},
+    )
+    return {UUID(str(r["id"])): r for r in result.mappings().all()}
+
+
+async def put_check(
+    session: AsyncSession,
+    workspace_id: UUID,
+    run_id: UUID,
+    ticket_id: UUID,
+    external_id: str,
+    *,
+    expected: Mapping[str, Any],
+    saved: Mapping[str, Any],
+    problems: Sequence[str],
+    changed: Sequence[str] = (),
+) -> None:
+    """A ticket with problems. Checked again with the same problems, it keeps its state (an
+    accepted one stays accepted); with other problems, it is open again."""
+    await session.execute(
+        text(
+            "INSERT INTO hd_import_check (workspace_id, run_id, ticket_id, external_id, "
+            "expected, saved, problems, changed) VALUES (:ws, :run, :ticket, :ext, "
+            "CAST(:expected AS jsonb), CAST(:saved AS jsonb), :problems, :changed) "
+            "ON CONFLICT (workspace_id, run_id, ticket_id) DO UPDATE SET "
+            "external_id = EXCLUDED.external_id, expected = EXCLUDED.expected, "
+            "saved = EXCLUDED.saved, changed = EXCLUDED.changed, checked_at = now(), "
+            "state = CASE WHEN hd_import_check.problems = EXCLUDED.problems "
+            "THEN hd_import_check.state ELSE 'open' END, problems = EXCLUDED.problems"
+        ),
+        {
+            "ws": workspace_id, "run": run_id, "ticket": ticket_id, "ext": external_id[:200],
+            "expected": json.dumps(dict(expected)), "saved": json.dumps(dict(saved)),
+            "problems": list(problems), "changed": list(changed),
+        },
+    )  # fmt: skip
+
+
+async def clear_checks(
+    session: AsyncSession, ticket_ids: Sequence[UUID], *, run_id: UUID | None = None
+) -> None:
+    """The tickets' rows: of every run (a ticket written again), or of `run_id` (fine now)."""
+    if ticket_ids:
+        await session.execute(
+            text(
+                "DELETE FROM hd_import_check WHERE ticket_id = ANY(:ids) "
+                "AND (CAST(:run AS uuid) IS NULL OR run_id = CAST(:run AS uuid))"
+            ),
+            {"ids": list(ticket_ids), "run": run_id},
+        )
+
+
+async def run_checked(
+    session: AsyncSession, run_id: UUID, *, after: UUID | None, limit: int
+) -> Sequence[Row]:
+    """The tickets this run last wrote (`hd_import_seen.seen -> 'check'`), by ticket id: the
+    id, the source id, and what was recorded then."""
+    result = await session.execute(
+        text(
+            "SELECT s.ticket_id, t.source_id, s.seen -> 'check' AS checked "
+            "FROM hd_import_seen s JOIN hd_ticket t "
+            "ON t.workspace_id = s.workspace_id AND t.id = s.ticket_id "
+            "WHERE s.seen -> 'check' ->> 'run' = :run "
+            "AND (CAST(:after AS uuid) IS NULL OR s.ticket_id > CAST(:after AS uuid)) "
+            "ORDER BY s.ticket_id LIMIT :limit"
+        ),
+        {"run": str(run_id), "after": after, "limit": limit},
+    )
+    return result.mappings().all()
+
+
+async def checks(
+    session: AsyncSession,
+    run_id: UUID,
+    *,
+    state: str | None,
+    before: tuple[datetime, UUID] | None,
+    limit: int,
+) -> Sequence[Row]:
+    """A run's record checks, last checked first, with the ticket's number and subject."""
+    at, row_id = before if before else (None, None)
+    result = await session.execute(
+        text(
+            "SELECT k.id, k.ticket_id, t.number AS ticket_number, t.subject AS ticket_subject, "
+            "k.external_id, k.expected, k.saved, k.problems, k.changed, k.state, k.checked_at, "
+            "k.checked_at AS created_at FROM hd_import_check k JOIN hd_ticket t "
+            "ON t.workspace_id = k.workspace_id AND t.id = k.ticket_id WHERE k.run_id = :run "
+            "AND (CAST(:state AS text) IS NULL OR k.state = CAST(:state AS text)) "
+            "AND (CAST(:at AS timestamptz) IS NULL "
+            "     OR (k.checked_at, k.id) < (CAST(:at AS timestamptz), CAST(:row AS uuid))) "
+            "ORDER BY k.checked_at DESC, k.id DESC LIMIT :limit"
+        ),
+        {"run": run_id, "state": state, "at": at, "row": row_id, "limit": limit},
+    )
+    return result.mappings().all()
+
+
+async def check_counts(session: AsyncSession, run_id: UUID) -> dict[str, int]:
+    """A run's record checks: with problems, open, and changed in CeDesk since import."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) AS with_problems, "
+            "count(*) FILTER (WHERE state = 'open' AND NOT (problems <@ changed)) AS open, "
+            "count(*) FILTER (WHERE cardinality(changed) > 0) AS changed_since_import "
+            "FROM hd_import_check WHERE run_id = :run"
+        ),
+        {"run": run_id},
+    )
+    row = result.mappings().one()
+    return {k: int(v) for k, v in row.items()}
+
+
+async def sign_off(
+    session: AsyncSession, run_id: UUID, member_id: UUID, note: str | None, accepted: int
+) -> bool:
+    """Signs the run off, once: False when it already was (another Admin was first)."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_import_run SET signed_off_by = :member, signed_off_at = now(), "
+            "sign_off_note = :note, accepted_exceptions = :accepted "
+            "WHERE id = :id AND signed_off_at IS NULL RETURNING id"
+        ),
+        {"id": run_id, "member": member_id, "note": note, "accepted": accepted},
+    )
+    return result.first() is not None
+
+
+async def accept_checks(session: AsyncSession, run_id: UUID) -> None:
+    """Signed off with its exceptions: the run's open checks are accepted (the same ones
+    sign-off counted: not those only changed in CeDesk since import)."""
+    await session.execute(
+        text(
+            "UPDATE hd_import_check SET state = 'accepted' WHERE run_id = :run "
+            "AND state = 'open' AND NOT (problems <@ changed)"
+        ),
+        {"run": run_id},
+    )
+
+
+# AI import mapping (Feature 8)
+
+
+async def ai_suggestions(session: AsyncSession, connection_id: UUID) -> dict[str, Any] | None:
+    result = await session.execute(
+        text("SELECT ai_suggestions FROM hd_import_connection WHERE id = :id"),
+        {"id": connection_id},
+    )
+    found = result.scalar_one_or_none()
+    return dict(found) if found else None
+
+
+async def set_ai_suggestions(
+    session: AsyncSession, connection_id: UUID, suggestions: Mapping[str, Any]
+) -> None:
+    await session.execute(
+        text("UPDATE hd_import_connection SET ai_suggestions = CAST(:s AS jsonb) WHERE id = :id"),
+        {"id": connection_id, "s": json.dumps(dict(suggestions))},
+    )
+
+
+async def cedesk_tags(session: AsyncSession, limit: int) -> list[str]:
+    """The workspace's most used tags (imported-* left out)."""
+    result = await session.execute(
+        text(
+            "SELECT tag FROM hd_ticket, unnest(tags) AS tag WHERE tag NOT LIKE 'imported-%' "
+            "GROUP BY tag ORDER BY count(*) DESC, tag LIMIT :limit"
+        ),
+        {"limit": limit},
+    )
+    return [str(r[0]) for r in result.all()]
+
+
+async def cedesk_fields(session: AsyncSession) -> list[dict[str, str]]:
+    """Every ticket type's fields: key, label and kind (one row per key)."""
+    result = await session.execute(
+        text(
+            "SELECT DISTINCT ON (f->>'key') f->>'key', f->>'label', f->>'kind' "
+            "FROM hd_ticket_type, jsonb_array_elements(fields) AS f "
+            "WHERE f ? 'key' ORDER BY f->>'key'"
+        )
+    )
+    return [{"key": str(r[0]), "label": str(r[1]), "kind": str(r[2])} for r in result.all()]

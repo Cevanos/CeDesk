@@ -17,7 +17,7 @@ file or `deploy/env.example` names one that doesn't exist.
 | Setting | Default | What it does | Read by | In compose |
 |---|---|---|---|---|
 | `CEDESK_ENV` | `dev` | `dev` (a developer's machine), `staging` (a shared test server) or `production`. Anything but `dev` refuses to start with the dev secret key or dev database password, `*` in CORS, or Cevanos over plain http; anything but `dev` also refuses `MAIL_BACKEND=log`; `production` also turns off test-only routes (simulated customer replies; demo data, even with `CEDESK_DEMO_ENABLED`). | all | migrate, api, worker |
-| `CEDESK_SECRET_KEY` | a dev-only value | Encrypts stored secrets (two-step sign-in, app credentials, the Cevanos key, webhook secrets, import credentials). Random, 32+ characters (`openssl rand -hex 32`). **Back it up; never change it**: a new key locks out everyone using two-step sign-in. | api, worker | api, worker |
+| `CEDESK_SECRET_KEY` | a dev-only value | Encrypts stored secrets (two-step sign-in, app credentials, the Cevanos key, webhook secrets, import credentials, email provider passwords and keys). Random, 32+ characters (`openssl rand -hex 32`). **Back it up; never change it**: a new key locks out everyone using two-step sign-in, and every email provider shows `cannot_open_secret` until an Admin enters its password or key again. | api, worker | api, worker |
 | `CEDESK_EDITION` | `cloud` | `cloud` or `self_hosted`. Only switches the cloud plan limits on: they apply just to a workspace given a plan with `cedesk set-plan`. `/readyz` shows it. `deploy/` sets `self_hosted`; our own cloud servers set `cloud` in `deploy/.env`. | api, worker, cli | api, worker |
 | `CEDESK_DEMO_ENABLED` | `false` | Turns on the demo data routes (`/demo/seed`, `/demo/samples`, `/demo/reset`) for Admins. Never on `production`, even when set. | api | api |
 | `CEDESK_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. | api, worker, cli | no |
@@ -66,7 +66,13 @@ file or `deploy/env.example` names one that doesn't exist.
 | `CEDESK_IMAP_FOLDER` | `INBOX` | The folder read. | worker | worker |
 | `CEDESK_INBOUND_EMAIL_TOKEN` | (none: the route answers 404) | Lets a mail service (Mailgun, SendGrid) post emails to `/api/v1/inbound/email`. Random, 32+ characters. | api | api |
 | `CEDESK_INBOUND_EMAIL_MAX_BYTES` | `31457280` (30 MB) | The largest email accepted there. | api | no |
+| `CEDESK_MICROSOFT_CLIENT_ID` | (empty: Microsoft 365 off) | CeDesk's app in Microsoft Entra (multi-tenant): the application (client) ID. With it and the secret, an Admin can connect a support address to Microsoft 365 (Settings > Email). Needs `CEDESK_API_URL` (https) and `CEDESK_MAIL_BACKEND=smtp` with `CEDESK_MAIL_FROM_ADDRESS`. | api, worker | api, worker |
+| `CEDESK_MICROSOFT_CLIENT_SECRET` | (none) | The app's client secret. Needed with the client ID. Lasts 24 months at most: renew it before it expires, or every connected mailbox stops. | api, worker | api, worker |
+| `CEDESK_MICROSOFT_POLL_SECONDS` | `30` | How often the worker looks for new email in a connected Microsoft 365 mailbox (10 to 300). | worker | worker |
 | `CEDESK_MAIL_FORWARD_TO` | (empty: not shown) | Where support addresses should forward to, shown to Admins in Settings > Email. | api | api |
+| `CEDESK_EMAIL_PROVIDERS_ENABLED` | `false` | Lets Admins add their workspace's own email provider (Amazon SES, Zoho Mail, SendGrid, Mailgun, Postmark, or any SMTP/IMAP server) in Settings > Email > Providers. Off: those routes answer 404, and email queued for a provider waits, then fails; it is never sent another way. | api, worker | api, worker |
+| `CEDESK_EMAIL_PROVIDER_IMAP_SECONDS` | `60` | How often the worker reads a workspace's own IMAP mailbox (30 to 3600). | worker | worker |
+| `CEDESK_EMAIL_PROVIDER_ALLOW_PRIVATE_HOSTS` | `false` | A developer's machine only: lets a provider's SMTP or IMAP server be `localhost` or a private address (a local test server). Refused unless `CEDESK_ENV=dev`. | api, worker | no |
 | `CEDESK_MAIL_SPF_INCLUDE` | (empty: any SPF) | Your mail service's SPF name (e.g. `amazonses.com`), which "Check DNS" looks for. | api | api |
 
 ## Files
@@ -96,7 +102,7 @@ file or `deploy/env.example` names one that doesn't exist.
 | Setting | Default | What it does | Read by | In compose |
 |---|---|---|---|---|
 | `CEDESK_SCAN_BACKEND` | `none` | `clamd`: the worker checks every new file with ClamAV; a file can be downloaded or emailed only once found clean, and infected ones are removed. `none`: files aren't checked. The app's own default is `none` (a developer's machine); `deploy/docker-compose.yml` sets `clamd` and starts ClamAV. | api, worker | api, worker |
-| `CEDESK_CLAMD_HOST` | (empty) | ClamAV's address. Needed with `clamd`. | worker | worker (`clamav`) |
+| `CEDESK_CLAMD_HOST` | (empty) | ClamAV's address. Needed with `clamd`. The api reads it only for the control center's check that clamd answers. | api, worker | api, worker (`clamav`) |
 | `CEDESK_CLAMD_PORT` | `3310` | Its port. | worker | no |
 | `CEDESK_CLAMD_TIMEOUT_SECONDS` | `60` | Give up on one check after this long. | worker | no |
 | `CEDESK_CLAMD_MAX_BYTES` | `104857600` (100 MB) | Keep equal to ClamAV's `StreamMaxLength`. Bigger files are marked "could not be checked" (blocked). | worker | worker |
@@ -191,6 +197,20 @@ processes.
 | `CEDESK_PUSH_FCM_PROJECT_ID` | (empty: push off) | The Firebase project id for push notifications to the mobile app. Set it together with the next one, or the worker refuses to start. | api, worker | api, worker |
 | `CEDESK_PUSH_FCM_SERVICE_ACCOUNT` | (empty: push off) | The Firebase service account key (its JSON) used to send push notifications. Secret: never logged. | worker | worker |
 
+## The control center (self-hosting)
+
+`GET /api/v1/ops/status`: one page for the owner of the server (differentiator plan #10).
+Nothing here calls home.
+
+| Setting | Default | What it does | Read by | In compose |
+|---|---|---|---|---|
+| `CEDESK_OPS_ADMIN_WORKSPACE` | (empty: off) | The id of the workspace whose Admins see the control center. Empty: the page answers 404 for everyone (as on a hosted CeDesk). | api | api |
+| `CEDESK_OPS_MONTHLY_COST` | (empty) | What the server costs a month as you pay it, e.g. `45 USD`; shown per month and per year. | api | api |
+| `CEDESK_OPS_BACKUP_STATUS_PATH` | `/ops/last-backup.json` | Where `deploy/backup.sh` writes its last result (`deploy/ops`, mounted read-only). | api | no |
+| `CEDESK_OPS_UPDATE_URL` | (empty: no update check) | A URL answering the newest version (`{"version": "x.y.z"}` or plain text). | api | api |
+| `CEDESK_OPS_DB_DATA_PATH` | (empty: skipped) | A path on the database's disk that the api container can see, for its free space. | api | no |
+| `CEDESK_GIT_COMMIT` | (empty) | The commit the server runs, shown in the control center. Set it when you build. | api | api |
+
 ## Deploy only (not CeDesk settings)
 
 Read by `deploy/docker-compose.yml`, the database's first start, or `deploy/backup.sh`.
@@ -198,6 +218,7 @@ Read by `deploy/docker-compose.yml`, the database's first start, or `deploy/back
 | Variable | What it does |
 |---|---|
 | `POSTGRES_PASSWORD` | The database superuser's password. |
+| `BACKUP_STATUS_DIR` | Where `deploy/backup.sh` writes `last-backup.json` for the control center (default `deploy/ops`). |
 | `CEDESK_OWNER_PASSWORD` | `cedesk_owner`'s password (migrations); compose builds `CEDESK_MIGRATION_DATABASE_URL` from it. |
 | `CEDESK_APP_PASSWORD` | `cedesk_app`'s password (the app); compose builds `CEDESK_DATABASE_URL` from it. |
 | `CEDESK_SITE` | Caddy's site: your domain (HTTPS) or `:80` (plain HTTP, for a short test). |

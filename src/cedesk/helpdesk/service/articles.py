@@ -9,7 +9,7 @@ the article report itself is Phase 3 (R8).
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -20,12 +20,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import articles as rules
 from cedesk.helpdesk.domain import audit as audit_rules
+from cedesk.helpdesk.domain import help_gaps as gap_rules
 from cedesk.helpdesk.domain import help_locale, markdown, paging
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import articles as repo
 from cedesk.helpdesk.repo import auth as auth_repo
+from cedesk.helpdesk.repo import help_gaps as gap_repo
 from cedesk.helpdesk.repo import help_locale as locale_repo
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -396,7 +398,10 @@ async def help_center(
     cursor: str | None = None,
     limit: int = paging.DEFAULT_LIMIT,
     locale: str | None = None,
+    visitor: str | None = None,
 ) -> HelpCenter:
+    """A search that finds nothing is kept for help-center gaps (AI-native Feature 9): the
+    words, the language and the visitor's hashed id, never an IP (decision D17)."""
     workspace_id = await _workspace(sm, slug)
     async with workspace_session(sm, workspace_id) as s:
         workspace = await auth_repo.workspace_row(s)
@@ -406,6 +411,14 @@ async def help_center(
         page = await _public_page(
             s, want, default, q=q, category_id=category_id, cursor=cursor, limit=limit
         )
+        words = gap_rules.clean_query(q)
+        if words is not None and not page.articles and cursor is None:
+            now = datetime.now(UTC)
+            await gap_repo.add_miss(
+                s, workspace_id, query=words, locale=_clean_locale(locale) if locale else None,
+                visitor_hash=rules.visitor_hash(visitor) if visitor else None, now=now,
+                repeat_after=now - gap_rules.MISS_REPEAT,
+            )  # fmt: skip
     name = str(workspace["name"]) if workspace else ""
     asked = _clean_locale(locale) if locale else default
     shown = [c for c in categories if c["article_count"]]
@@ -440,11 +453,17 @@ async def vote(
     helpful: bool,
     visitor: str,
     locale: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """One vote per visitor per article; voting again changes it. `locale` is the language
-    of the page the visitor voted on."""
+    of the page the visitor voted on; `reason`, why it didn't help (with "not helpful"
+    only)."""
     workspace_id = await _workspace(sm, slug)
     page_locale = _clean_locale(locale) if locale else None
+    try:
+        why = gap_rules.clean_reason(reason, helpful=helpful)
+    except ValueError as exc:
+        raise Invalid(str(exc)) from None
     async with workspace_session(sm, workspace_id) as s:
         if await repo.article(s, article_id, published_only=True) is None:
             raise NotFound(NO_ARTICLE)
@@ -455,6 +474,7 @@ async def vote(
             visitor_hash=rules.visitor_hash(visitor),
             helpful=helpful,
             locale=page_locale,
+            reason=why,
         )
 
 

@@ -11,10 +11,11 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response, status
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, computed_field, model_validator
 
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep
 from cedesk.helpdesk.api.schemas import Body
+from cedesk.helpdesk.api.ticket_schemas import CompanyBrief
 from cedesk.helpdesk.domain import contact_csv as csv_rules
 from cedesk.helpdesk.domain import contacts as rules
 from cedesk.helpdesk.domain.auth import Caller
@@ -33,7 +34,7 @@ Q = Annotated[
     str | None,
     Query(
         max_length=rules.Q_MAX,
-        description="Part of a name, email (also merged-in ones), phone or organization, any case.",
+        description="Part of a name, email (also merged-in ones), phone or company, any case.",
     ),
 ]
 Attr = Annotated[
@@ -67,7 +68,8 @@ class ContactRowOut(BaseModel):
     name: str
     email: str
     phone: str | None
-    organization: str | None
+    company_id: UUID | None
+    company: CompanyBrief | None
     vip: bool
     customer_since: datetime
     created_at: datetime
@@ -78,6 +80,14 @@ class ContactRowOut(BaseModel):
     )
     other_emails: list[str] = Field(description="Addresses merged in from duplicates.")
     attributes: dict[str, Any] = Field(description="Contact field values, by field key.")
+
+    @computed_field(  # type: ignore[prop-decorator]
+        json_schema_extra={"deprecated": True},
+        description="Deprecated: the company's name, null without one. Use `company`.",
+    )
+    @property
+    def organization(self) -> str | None:
+        return self.company.name if self.company is not None else None
 
 
 class ContactListOut(BaseModel):
@@ -120,6 +130,36 @@ class ContactNotesOut(BaseModel):
 
 class ContactNoteIn(Body):
     body: Annotated[str, StringConstraints(min_length=1, max_length=rules.NOTE_MAX)]
+
+
+class ContactCreateIn(Body):
+    email: Annotated[str, StringConstraints(min_length=3, max_length=254)]
+    name: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=rules.NAME_MAX)] | None
+    ) = Field(default=None, description="Left out or blank: the part of the email before the @.")
+    phone: Annotated[str, StringConstraints(max_length=rules.PHONE_MAX)] | None = None
+    organization: Annotated[str, StringConstraints(max_length=200)] | None = Field(
+        default=None,
+        json_schema_extra={"deprecated": True},
+        description="Deprecated: a company name. The contact joins the company of that name, "
+        "made when new. Can't be sent with `company_id`.",
+    )
+    company_id: UUID | None = None
+    vip: bool = False
+    attributes: dict[str, Any] = Field(
+        default_factory=dict,
+        max_length=50,
+        description="Field key to value, as PUT .../attributes.",
+    )
+    note: Annotated[str, StringConstraints(max_length=rules.NOTE_MAX)] | None = Field(
+        default=None, description="A first private note (customers never see it)."
+    )
+
+    @model_validator(mode="after")
+    def one_company_source(self) -> "ContactCreateIn":
+        if self.organization is not None and self.company_id is not None:
+            raise ValueError("organization and company_id can't be sent together")
+        return self
 
 
 class ContactAttributesIn(Body):
@@ -171,7 +211,7 @@ class ContactBriefOut(BaseModel):
 
 
 class MergeConflictOut(BaseModel):
-    field: str = Field(description="name, phone, organization or attributes.<key>")
+    field: str = Field(description="name, phone, company_id or attributes.<key>")
     kept: Any = Field(description="The survivor's value, kept.")
     dropped: Any = Field(description="The duplicate's value, dropped.")
 
@@ -186,8 +226,7 @@ class MergePreviewOut(BaseModel):
     taken: list[str] = Field(description="Values the survivor takes from the duplicate.")
     conflicts: list[MergeConflictOut]
     result: dict[str, Any] = Field(
-        description="The survivor after the merge: phone, organization, vip, customer_since, "
-        "attributes."
+        description="The survivor after the merge: phone, vip, customer_since, attributes."
     )
     can_merge: bool
     blocked: str | None = Field(description="Why it can't be merged, when it can't.")
@@ -216,6 +255,13 @@ class ContactImportOut(BaseModel):
     unchanged: int
     error_count: int
     errors: list[ContactImportErrorOut] = Field(description="By line; the first 200.")
+    companies_skipped: int = Field(
+        description="Rows imported without their company because the workspace's company limit "
+        "is reached (a dry run counts what the real run would skip)."
+    )
+    organization_ignored: int = Field(
+        default=0, json_schema_extra={"deprecated": True}, description="Deprecated: always 0."
+    )
 
 
 def _note(caller: Caller, row: Any) -> ContactNoteOut:
@@ -279,11 +325,46 @@ async def list_contacts(
     )
 
 
+@router.post(
+    C,
+    response_model=ContactDetailOut,
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a customer without a ticket (audited)",
+    description="Needs the right to change ticket fields (Agents and up). `email` is the "
+    "key: one already in use, also as an address merged into another customer, is a 409 "
+    "whose `details[0].contact_id` names that customer. Without `name`, the part of the "
+    "address before the @ is used. `attributes` are checked as in PUT .../attributes; "
+    "`note` is saved as a private note. Nothing is sent to the customer.",
+    responses={
+        409: {"description": "A customer with this email already exists"},
+        422: {"description": "A bad email, name, phone or attribute value"},
+    },
+)
+async def create_contact(
+    body: ContactCreateIn, caller: CallerDep, sm: SessionmakerDep
+) -> ContactDetailOut:
+    return _detail(
+        caller,
+        await contacts.create_contact(
+            sm,
+            caller,
+            email=body.email,
+            name=body.name,
+            phone=body.phone,
+            organization=body.organization,
+            company_id=body.company_id,
+            vip=body.vip,
+            attributes=body.attributes,
+            note=body.note,
+        ),
+    )
+
+
 @router.get(
     C + "/export",
     summary="Download customers as a CSV file (Admin; audited)",
     description="The same filters as `GET /contacts` (erased customers never). One row per "
-    "customer: id, email, name, phone, organization, vip, customer_since, created_at, "
+    "customer: id, email, name, phone, company, vip, customer_since, created_at, "
     "tickets, open_tickets, other_emails (`;` between) and `attr.<key>` per contact field. "
     "UTF-8 with a byte order mark; a value a spreadsheet would run as a formula starts "
     f"with `'`. At most {contact_csv.MAX_EXPORT} rows (413: add filters). Not for API keys.",
@@ -357,7 +438,7 @@ def _mapping(raw: str | None) -> dict[str, Any] | None:
         "The request body is the file itself (UTF-8 CSV with a header row), not a form. At "
         f"most {csv_rules.MAX_BYTES // (1024 * 1024)} MB (413) and {csv_rules.MAX_ROWS} rows. "
         "`mapping` (JSON) says which column holds what: `email` (required), `name`, `phone`, "
-        "`organization`, `vip` (true/false, yes/no, 1/0) and `attributes` (field key to "
+        "`company` (made when new), `vip` (true/false, yes/no, 1/0) and `attributes` (field key to "
         "column). Without it, columns are matched by name; the answer shows the mapping used. "
         "Matched by email (also merged-in addresses): a new address makes a customer; an "
         "existing one is changed by `on_existing`. A row that can't be read is listed by line "
@@ -412,6 +493,7 @@ async def import_contacts(
         unchanged=result.unchanged,
         error_count=result.error_count,
         errors=[ContactImportErrorOut(line=e.line, reason=e.reason) for e in result.errors],
+        companies_skipped=result.companies_skipped,
     )
 
 
@@ -560,7 +642,6 @@ async def merge_preview(
         ],
         result={
             "phone": plan.phone,
-            "organization": plan.organization,
             "vip": plan.vip,
             "customer_since": plan.customer_since.isoformat(),
             "attributes": plan.attributes,

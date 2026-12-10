@@ -77,6 +77,21 @@ async def ana_everywhere(client: AsyncClient, sm: Sm) -> dict[str, Any]:
               "(:ws, :t, CAST(:s AS jsonb))", ws=ws, t=ana_ticket,
               s=json.dumps({"subject": "Ana's parcel", "fields": {"source_cc": ANA}}))  # fmt: skip
 
+    # A rule check on her ticket quoting a contact field of hers.
+    entries = [
+        {
+            "rule_id": None,
+            "name": "Nicknames",
+            "order": 1,
+            "outcome": "no_match",
+            "reason": None,
+            "failed": [{"condition": "contact_field", "why": "the customer's nickname is Ana R"}],
+        }
+    ]
+    await sql(sm, w, "INSERT INTO hd_rule_check (workspace_id, ticket_id, event, entries) "
+              "VALUES (:ws, :t, 'created', CAST(:e AS jsonb))", ws=ws, t=ana_ticket,
+              e=json.dumps(entries))  # fmt: skip
+
     # A contact.updated event, which names her and has no ticket.
     named = json.dumps({"contact": {"id": str(contact), "email": ANA, "name": "Ana"}})
     await sql(sm, w, "INSERT INTO hd_outbox (workspace_id, event, ticket_id, payload) VALUES "
@@ -93,6 +108,7 @@ PLACES = (
     ("hd_import_failure", "external_id || last_error"),
     ("hd_import_seen", "seen::text"),
     ("hd_outbox", "payload::text"),
+    ("hd_rule_check", "entries::text"),
     ("hd_ticket", "subject || fields::text || coalesce(search_text::text, '')"),
     ("hd_contact", "email || coalesce(name, '')"),
 )  # fmt: skip
@@ -114,6 +130,7 @@ async def test_erase_reaches_every_copy_and_leaves_others_alone(
     assert counts["merged_messages"] >= 1 and counts["sign_in_emails"] == 1
     assert counts["sent_elsewhere"] == 1 and counts["email_headers"] >= 1
     assert counts["import_failures"] == 1 and counts["import_snapshots"] == 1
+    assert counts["rule_checks"] == 1
 
     for table, column in PLACES:
         left = await sql(sm, w, f"SELECT {column} AS v FROM {table} WHERE {column} ILIKE '%ana%'")  # noqa: S608

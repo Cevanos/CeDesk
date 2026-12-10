@@ -23,7 +23,7 @@ from cedesk.helpdesk.domain.sla import (
     business_minutes_between,
     current_due,
     due_at,
-    first_reply_met,
+    first_reply_outcome,
     is_open,
     pick_policy,
     sla_state,
@@ -275,12 +275,20 @@ def test_a_deadline_missed_before_closing_stays_breached_while_paused() -> None:
 
 
 def test_resolving_without_a_reply_stops_both_clocks() -> None:
+    """Nobody answered, so the first reply is `no_reply`, not `met`; resolution is met."""
     sla = state(high_email(resolved_at=ist(11, 6, 10, 30)), ist(11, 7, 23))
-    assert sla.first_reply.state is SlaState.met
+    assert sla.first_reply.state is SlaState.no_reply
     assert sla.first_reply.stopped_at == ist(11, 6, 10, 30)
     assert sla.resolve.state is SlaState.met
     assert sla.current is sla.resolve
     assert not sla.paused
+
+
+def test_resolving_late_without_a_reply_stays_breached() -> None:
+    """The customer waited past the first-reply deadline: breached, as with a late reply."""
+    sla = state(high_email(resolved_at=ist(11, 6, 11, 30)), ist(11, 7, 23))
+    assert sla.first_reply.state is SlaState.breached
+    assert sla.resolve.state is SlaState.met
 
 
 def test_vip_and_live_chat_targets_reach_the_clocks() -> None:
@@ -299,7 +307,7 @@ def test_a_24x7_workspace_never_pauses() -> None:
     assert sla.current.due_at == ist(11, 7, 19, 30)
 
 
-def test_first_reply_met_agrees_with_the_full_clock() -> None:
+def test_first_reply_outcome_agrees_with_the_full_clock() -> None:
     """The report's shortcut gives the same answer as the SLA pill for every case."""
     rng = random.Random(7)  # noqa: S311 - fixed test data, not security
     cal = Calendar("Asia/Kolkata", holidays=frozenset({date(2026, 11, 9)}))
@@ -317,9 +325,9 @@ def test_first_reply_met_agrees_with_the_full_clock() -> None:
         )
         full = sla_state(ticket, policies=DEFAULT_POLICIES, targets=DEFAULT_TARGETS,
                          calendar=cal, now=now).first_reply.state  # fmt: skip
-        expected = {SlaState.met: True, SlaState.breached: False}.get(full)
-        assert first_reply_met(ticket, policies=DEFAULT_POLICIES, targets=DEFAULT_TARGETS,
-                               calendar=cal, now=now) is expected  # fmt: skip
+        expected = full if full in (SlaState.met, SlaState.breached, SlaState.no_reply) else None
+        assert first_reply_outcome(ticket, policies=DEFAULT_POLICIES, targets=DEFAULT_TARGETS,
+                                   calendar=cal, now=now) is expected  # fmt: skip
 
 
 def test_current_due_agrees_with_the_full_clock() -> None:

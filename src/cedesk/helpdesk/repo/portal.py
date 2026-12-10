@@ -231,8 +231,15 @@ _TICKET = (
     "jsonb_array_elements(y.fields) d WHERE d->>'key' = f.key)), '{}'::jsonb) "
     "ELSE t.fields END AS fields, t.created_at, "
     "t.updated_at, t.resolved_at, y.name AS type_name, "
-    "(SELECT to_jsonb(r) FROM (SELECT score, comment, source, rated_at FROM hd_csat "
-    "WHERE ticket_id = t.id) r) AS csat, "
+    # The rating is the requester's: a colleague a ticket is shared with doesn't see it.
+    "CASE WHEN t.contact_id = :contact THEN (SELECT to_jsonb(r) FROM (SELECT score, comment, "
+    "source, rated_at FROM hd_csat WHERE ticket_id = t.id) r) END AS csat, "
+    # Shared with this customer (item 21): by whom, and whether they may reply.
+    "(t.contact_id <> :contact) AS shared, "
+    "COALESCE((SELECT sh.role = 'reply' FROM hd_ticket_share sh WHERE sh.ticket_id = t.id "
+    "AND sh.contact_id = :contact AND sh.revoked_at IS NULL), true) AS can_reply, "
+    "CASE WHEN t.contact_id <> :contact THEN (SELECT c.name FROM hd_contact c "
+    "WHERE c.id = t.contact_id) END AS requester_name, "
     # Where it stands (plan #9): worked out in domain.portal, these columns never go out.
     "am.name AS assignee_name, tm.name AS team_name, rc.pending_item AS receipt_pending, "
     "rc.result AS receipt_result, rc.verified AS receipt_verified, "
@@ -246,6 +253,13 @@ _TICKET = (
 
 _IMPORTED = list(IMPORT_SOURCES)
 
+# The customer's own ticket, or one shared with them and not revoked. Checked in SQL on
+# every request, so revoking takes effect on the next call.
+_ACCESS = (
+    "(t.contact_id = :contact OR EXISTS (SELECT 1 FROM hd_ticket_share sh "
+    "WHERE sh.ticket_id = t.id AND sh.contact_id = :contact AND sh.revoked_at IS NULL))"
+)
+
 
 async def my_tickets(
     session: AsyncSession,
@@ -254,14 +268,23 @@ async def my_tickets(
     before: tuple[datetime, UUID] | None,
     limit: int,
 ) -> Sequence[RowMapping]:
-    """Newest first."""
+    """Newest first: their own tickets and the ones shared with them. Two selects joined,
+    each using its own index, instead of one OR that would scan."""
     at, row_id = before if before else (None, None)
+    page = (
+        "AND (CAST(:at AS timestamptz) IS NULL "
+        "     OR (t.created_at, t.id) < (CAST(:at AS timestamptz), CAST(:row AS uuid))) "
+        "ORDER BY t.created_at DESC, t.id DESC LIMIT :limit"
+    )
+    own = _TICKET + "WHERE t.contact_id = :contact " + page
+    shared = (
+        _TICKET + "WHERE t.id IN (SELECT sh.ticket_id FROM hd_ticket_share sh "  # noqa: S608
+        "WHERE sh.contact_id = :contact AND sh.revoked_at IS NULL) " + page
+    )
     result = await session.execute(
         text(
-            _TICKET + "WHERE t.contact_id = :contact "
-            "AND (CAST(:at AS timestamptz) IS NULL "
-            "     OR (t.created_at, t.id) < (CAST(:at AS timestamptz), CAST(:row AS uuid))) "
-            "ORDER BY t.created_at DESC, t.id DESC LIMIT :limit"
+            f"SELECT * FROM (({own}) UNION ALL ({shared})) u "  # noqa: S608 (constants)
+            "ORDER BY created_at DESC, id DESC LIMIT :limit"
         ),
         {"contact": contact_id, "at": at, "row": row_id, "limit": limit, "imported": _IMPORTED},
     )
@@ -270,7 +293,7 @@ async def my_tickets(
 
 async def my_ticket(session: AsyncSession, contact_id: UUID, ticket_id: UUID) -> RowMapping | None:
     result = await session.execute(
-        text(_TICKET + "WHERE t.id = :id AND t.contact_id = :contact"),
+        text(_TICKET + "WHERE t.id = :id AND " + _ACCESS),
         {"id": ticket_id, "contact": contact_id, "imported": _IMPORTED},
     )
     return result.mappings().first()
@@ -299,7 +322,7 @@ async def visible_messages(
     result = await session.execute(
         text(
             # Fixed strings only: MESSAGE_FILES is a constant.
-            "SELECT m.id, m.kind, m.body, m.author_name, m.created_at, "  # noqa: S608
+            "SELECT m.id, m.kind, m.body, m.author_name, m.created_at, m.sent_by_ai, "  # noqa: S608
             + MESSAGE_FILES
             + " FROM hd_message m WHERE m.ticket_id = :id "
             "AND m.kind IN ('customer', 'agent', 'ai') "
@@ -321,7 +344,7 @@ async def visible_attachment(
             "SELECT f.id, f.name, f.size, f.mime, f.object_key, f.scan_status "
             "FROM hd_attachment f JOIN hd_message m ON m.id = f.message_id "
             "JOIN hd_ticket t ON t.id = m.ticket_id "
-            "WHERE f.id = :id AND t.contact_id = :contact "
+            "WHERE f.id = :id AND " + _ACCESS + " "
             "AND m.kind IN ('customer', 'agent', 'ai')"
         ),
         {"id": attachment_id, "contact": contact_id},

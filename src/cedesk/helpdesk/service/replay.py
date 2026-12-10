@@ -30,12 +30,14 @@ from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import flows as flow_rules
 from cedesk.helpdesk.domain import replay as rules
 from cedesk.helpdesk.domain import rules as engine
+from cedesk.helpdesk.domain import sandbox as box_rules
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import automation as flow_repo
 from cedesk.helpdesk.repo import replay as repo
 from cedesk.helpdesk.repo import rules as rule_repo
+from cedesk.helpdesk.repo import sandbox as box_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.replay import Row
 from cedesk.helpdesk.service import automation, flows
@@ -48,6 +50,7 @@ logger = logging.getLogger("cedesk")
 
 BUSY = "A replay is already running in this workspace. Wait for it, or cancel it."
 NO_REPLAY = "Replay not found."
+NO_SANDBOX = "There is no sandbox. Make one first (it copies the live settings)."
 PAGES_PER_PASS = 2  # per worker tick, so one replay never holds the worker up for long
 SUBJECT_MAX = 120
 
@@ -72,6 +75,7 @@ async def start_rule(
     ticket_limit: int,
     rule_id: UUID | None = None,
     draft: Mapping[str, Any] | None = None,
+    include_resolved: bool = False,
 ) -> Row:
     """A saved rule (`rule_id`, as saved now) or an unsaved one (`draft`: name, event,
     conditions, actions). 409 while another replay is queued or running."""
@@ -84,7 +88,7 @@ async def start_rule(
                 if row is None:
                     raise NotFound("Rule not found.")
                 name = str(row["name"])
-                stored = None
+                stored = {}
             else:
                 assert draft is not None
                 rule = rule_service.parse(
@@ -99,7 +103,7 @@ async def start_rule(
                 }  # fmt: skip
             replay_id = await _insert(
                 s, caller, kind="rule", target_id=rule_id, target_version=None, name=name,
-                draft=stored, ticket_limit=limit,
+                draft={**stored, "include_resolved": include_resolved}, ticket_limit=limit,
             )  # fmt: skip
             found = await repo.get(s, replay_id)
     except IntegrityError as exc:  # two Admins at the same moment: the unique index
@@ -132,6 +136,47 @@ async def start_flow(
             replay_id = await _insert(
                 s, caller, kind="flow", target_id=flow_id, target_version=version,
                 name=str(flow["name"]), draft=None, ticket_limit=limit,
+            )  # fmt: skip
+            found = await repo.get(s, replay_id)
+    except IntegrityError as exc:
+        raise Conflict(BUSY) from exc
+    assert found is not None
+    return found
+
+
+def _created(items: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The enabled rule items for new tickets, in order, as JSON."""
+    return [
+        {**x, "id": None if x.get("id") is None else str(x["id"])}
+        for x in items
+        if x.get("enabled") and x.get("event") == rules.SANDBOX_EVENT
+    ]
+
+
+async def start_sandbox(
+    sm: Sessionmaker, caller: Caller, *, ticket_limit: int, include_resolved: bool = False
+) -> Row:
+    """The Sandbox's enabled rules against the enabled live rules, for new tickets. Both
+    sides are copied now, so editing, deploying or deleting the Sandbox later changes
+    nothing in this replay. 404 without a Sandbox; 409 while another replay is active."""
+    require(caller, Action.settings)
+    limit = _limit(ticket_limit)
+    try:
+        async with workspace_session(sm, caller.workspace_id) as s:
+            box = await box_repo.get(s)
+            if box is None:
+                raise NotFound(NO_SANDBOX)
+            live = [box_rules.item(box_rules.Section.rules, r)
+                    for r in await rule_repo.list_rules(s)]  # fmt: skip
+            snapshot = {
+                "event": rules.SANDBOX_EVENT,
+                "include_resolved": include_resolved,
+                "live": _created(live),
+                "sandbox": _created(box["config"].get(box_rules.Section.rules.value, [])),
+            }
+            replay_id = await _insert(
+                s, caller, kind=rules.KIND_SANDBOX, target_id=None, target_version=None,
+                name=rules.SANDBOX_NAME, draft=snapshot, ticket_limit=limit,
             )  # fmt: skip
             found = await repo.get(s, replay_id)
     except IntegrityError as exc:
@@ -194,7 +239,7 @@ async def _tested(s: AsyncSession, row: Row) -> Tested:
         except flow_rules.FlowError as exc:
             raise Gone("The workflow no longer reads.") from exc
         return Tested(graph.event, None, graph, math.inf, graph.conditions(), graph.actions())
-    if row["draft"] is not None:
+    if row["target_id"] is None:
         draft = row["draft"]
         raw_rule = {"id": UUID(int=0), **draft}
         order = len(order_of) + 0.5  # a new rule is added last
@@ -220,12 +265,14 @@ class Tally:
     conflicts: int
     samples: list[dict[str, Any]]
     clashes: list[dict[str, Any]]
+    team_counts: dict[str, dict[str, int]]
 
     @classmethod
     def of(cls, row: Row) -> "Tally":
         return cls(
             row["checked"], row["matched"], row["would_change"], row["would_wait"],
             row["conflicts"], list(row["samples"]), list(row["conflict_samples"]),
+            {side: dict(n) for side, n in (row["team_counts"] or {}).items()},
         )  # fmt: skip
 
     def counts(self) -> dict[str, int]:
@@ -302,6 +349,8 @@ async def _page(s: AsyncSession, replay_id: UUID) -> bool:
     row = await repo.lock_running(s, replay_id)
     if row is None:  # cancelled
         return True
+    if row["kind"] == rules.KIND_SANDBOX:
+        return await _sandbox_page(s, row)
     tested = await _tested(s, row)
     tested_id = row["target_id"] if row["kind"] == "rule" else None
     others = [r for r in await automation.enabled_rules(s, tested.event)
@@ -313,7 +362,11 @@ async def _page(s: AsyncSession, replay_id: UUID) -> bool:
     tally = Tally.of(row)
     left = row["ticket_limit"] - tally.checked
     tickets = await repo.ticket_page(
-        s, row["cursor_at"], row["cursor_id"], min(rules.PAGE, max(left, 0))
+        s,
+        row["cursor_at"],
+        row["cursor_id"],
+        min(rules.PAGE, max(left, 0)),
+        include_resolved=row["include_resolved"],
     )
     now = datetime.now(UTC)
     for ticket in tickets:
@@ -326,6 +379,109 @@ async def _page(s: AsyncSession, replay_id: UUID) -> bool:
         cursor_at=last["created_at"] if last else row["cursor_at"],
         cursor_id=last["id"] if last else row["cursor_id"],
         lease_seconds=rules.LEASE_SECONDS, done=done,
+    )  # fmt: skip
+    return done
+
+
+# The sandbox replay: two rule sets, one ticket at a time
+
+
+@dataclass(frozen=True)
+class Sides:
+    """Both rule sets of a sandbox replay, from its snapshot."""
+
+    event: engine.Event
+    live: list[engine.Rule]
+    draft: list[engine.Rule]
+
+    @classmethod
+    def of(cls, row: Row) -> "Sides":
+        snap = row["draft"] or {}
+        try:
+            event = engine.Event(snap.get("event", rules.SANDBOX_EVENT))
+        except ValueError as exc:
+            raise Gone("The replay no longer reads.") from exc
+        return cls(
+            event,
+            box_rules.enabled_rules(snap.get("live", [])),
+            box_rules.enabled_rules(snap.get("sandbox", [])),
+        )
+
+    def conditions(self) -> list[engine.Condition]:
+        return [c for r in self.live + self.draft for c in r.conditions]
+
+    def actions(self) -> list[engine.Action]:
+        return [a for r in self.live + self.draft for a in r.actions]
+
+
+async def _try_sides(
+    s: AsyncSession,
+    sides: Sides,
+    targets: engine.Targets,
+    ticket_id: UUID,
+    now: datetime,
+    tally: Tally,
+) -> None:
+    detail = await ticket_repo.ticket_detail(s, ticket_id)
+    if detail is None:  # deleted meanwhile
+        return
+    conditions, actions = sides.conditions(), sides.actions()
+    facts = await automation.build_facts(s, detail, sides.event, conditions, now=now)
+    before = await automation.start_state(s, detail, actions, conditions)
+    names = {"types": targets.types, "teams": targets.teams}
+    live, live_applied = engine.run(
+        sides.live, sides.event, facts, before,
+        types=targets.types, teams=targets.teams, targets=targets,
+    )  # fmt: skip
+    draft, draft_applied = engine.run(
+        sides.draft, sides.event, facts, before,
+        types=targets.types, teams=targets.teams, targets=targets,
+    )  # fmt: skip
+    tally.checked += 1
+    tally.matched += int(bool(live_applied or draft_applied))
+    rules.count_team(tally.team_counts, "live", rules.team_name(live, targets.teams))
+    rules.count_team(tally.team_counts, "draft", rules.team_name(draft, targets.teams))
+    found = rules.set_changes(live, draft, before, names)
+    # Effects (an email, a webhook), followers and snoozes aren't fields: they show up as
+    # the action lines each side writes.
+    done = [sorted(x for a in applied for x in a.done) for applied in (live_applied, draft_applied)]
+    if not found and done[0] == done[1]:
+        return
+    tally.would_change += 1
+    if len(tally.samples) < rules.SAMPLES_MAX:
+        said = [f"Live: {engine.line(a)}" for a in live_applied]
+        said += [f"Draft: {engine.line(a)}" for a in draft_applied]
+        tally.samples.append({
+            "ticket_id": str(ticket_id), "number": detail["number"],
+            "subject": str(detail["subject"])[:SUBJECT_MAX],
+            "changes": [c.stored() for c in found], "said": said,
+        })  # fmt: skip
+
+
+async def _sandbox_page(s: AsyncSession, row: Row) -> bool:
+    """One page of a sandbox replay (the row is locked and running). Same paging, cursor,
+    lease and save as a rule replay; no conflicts, no waits."""
+    sides = Sides.of(row)
+    targets = await automation.build_targets(s, sides.actions())
+    tally = Tally.of(row)
+    left = row["ticket_limit"] - tally.checked
+    tickets = await repo.ticket_page(
+        s,
+        row["cursor_at"],
+        row["cursor_id"],
+        min(rules.PAGE, max(left, 0)),
+        include_resolved=row["include_resolved"],
+    )
+    now = datetime.now(UTC)
+    for ticket in tickets:
+        await _try_sides(s, sides, targets, ticket["id"], now, tally)
+    last = tickets[-1] if tickets else None
+    done = not tickets or len(tickets) >= left or len(tickets) < rules.PAGE
+    await repo.save_page(
+        s, row["id"], counts=tally.counts(), samples=tally.samples, conflict_samples=[],
+        cursor_at=last["created_at"] if last else row["cursor_at"],
+        cursor_id=last["id"] if last else row["cursor_id"],
+        lease_seconds=rules.LEASE_SECONDS, done=done, team_counts=tally.team_counts,
     )  # fmt: skip
     return done
 

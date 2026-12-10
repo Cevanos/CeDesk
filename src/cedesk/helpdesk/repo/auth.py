@@ -81,7 +81,7 @@ async def insert_member(
 # A custom role's rights, scope and team, for building a member's `Access` (all NULL for
 # a built-in role). Needs `member m`.
 ROLE_COLUMNS = (
-    "r.name AS role_name, r.reply, r.assign_any, r.reports, r.settings, r.approve, r.scope, "
+    "r.name AS role_name, r.reply, r.assign_any, r.reports, r.settings, r.approve, r.ai, r.scope, "
     "r.team_id, rt.name AS team_name"
 )
 ROLE_JOIN = "LEFT JOIN hd_role r ON r.id = m.role_id LEFT JOIN hd_team rt ON rt.id = r.team_id "

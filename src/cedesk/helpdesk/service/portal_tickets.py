@@ -22,9 +22,12 @@ from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import ai_log as ai_log_rules
 from cedesk.helpdesk.domain import paging
 from cedesk.helpdesk.domain import portal as rules
+from cedesk.helpdesk.domain import ticket_share as share_rules
 from cedesk.helpdesk.domain.tickets import Channel
+from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import catalog as catalog_repo
 from cedesk.helpdesk.repo import portal as repo
@@ -32,7 +35,7 @@ from cedesk.helpdesk.repo import security as security_repo
 from cedesk.helpdesk.service import attachments, customer_replies, tickets
 from cedesk.helpdesk.service.attachments import Download
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.errors import Invalid, NotFound, TooManyAttempts
+from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotFound, TooManyAttempts
 from cedesk.helpdesk.service.portal import Customer
 from cedesk.storage import ObjectStore
 
@@ -56,6 +59,7 @@ class Line:
     body: str
     created_at: datetime
     attachments: Sequence[Mapping[str, Any]]
+    sent_by_ai: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,6 +107,11 @@ async def ticket_types(sm: Sessionmaker, customer: Customer) -> Sequence[RowMapp
         return list(await catalog_repo.list_types(s, customers_only=True))
 
 
+def _author(row: Mapping[Any, Any], you: str, workspace: str, ai_label: str) -> str:
+    label = ai_label if row["sent_by_ai"] else None
+    return rules.author_label(row["kind"], row["author_name"], you, workspace, ai_label=label)
+
+
 async def my_ticket(
     sm: Sessionmaker,
     customer: Customer,
@@ -118,16 +127,19 @@ async def my_ticket(
             raise NotFound(TICKET_NOT_FOUND)
         rows = await repo.visible_messages(s, ticket_id, before=before, limit=limit + 1)
         workspace = await auth_repo.workspace_row(s)
+        _, label_text = await ai_repo.undo_settings(s)
     name = str(workspace["name"]) if workspace else ""
+    ai_label = ai_log_rules.label(label_text)
     page, older = paging.time_page(rows, limit, "portal-message")
     lines = [
         Line(
             id=r["id"],
-            author=rules.author_label(r["kind"], r["author_name"], customer.name, name),
+            author=_author(r, customer.name, name, ai_label),
             from_customer=r["kind"] == "customer",
             body=r["body"],
             created_at=r["created_at"],
             attachments=list(r["attachments"]),
+            sent_by_ai=bool(r["sent_by_ai"]),
         )
         for r in reversed(page)
     ]
@@ -172,11 +184,19 @@ async def open_ticket(
 
 async def reply(sm: Sessionmaker, customer: Customer, ticket_id: UUID, body: str) -> None:
     async with workspace_session(sm, customer.workspace_id) as s:
-        if await repo.my_ticket(s, customer.contact_id, ticket_id) is None:
+        found = await repo.my_ticket(s, customer.contact_id, ticket_id)
+        if found is None:
             raise NotFound(TICKET_NOT_FOUND)
-    # The ticket's contact never changes, so the check above still holds here.
+        if not found["can_reply"]:
+            raise Forbidden(share_rules.VIEW_ONLY)
+    # A revoke in the next moment can still let this one reply through (accepted).
     await customer_replies.customer_reply(
-        sm, customer.workspace_id, ticket_id, body, author_name=customer.name
+        sm,
+        customer.workspace_id,
+        ticket_id,
+        body,
+        author_name=customer.name,
+        author_contact_id=customer.contact_id,
     )
 
 
@@ -225,6 +245,7 @@ def standing(status: str, raw: Mapping[str, Any]) -> dict[str, str | None]:
     """Who owns the ticket, what it waits on, and its checked outcome (plan #9)."""
     show = raw.get("show_owner")
     return {
+        "shared_by": rules.first_name(raw.get("requester_name")),
         "owner_first_name": rules.owner(
             raw.get("assignee_name"), raw.get("team_name"), show_owner=show is not False
         ),

@@ -25,7 +25,7 @@ from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 
 ROLE_FIELDS = (
-    "name", "reply", "assign_any", "reports", "settings", "approve", "scope", "team_name",
+    "name", "reply", "assign_any", "reports", "settings", "approve", "ai", "scope", "team_name",
 )  # fmt: skip
 
 NAME_TAKEN = "A role with that name already exists."
@@ -41,6 +41,7 @@ class RoleIn:
     approve: bool
     scope: Scope
     team_id: UUID | None
+    ai: bool = False  # manage Cevanos AI (AI-native plan G3)
 
 
 async def _checked(s: AsyncSession, role: RoleIn) -> dict[str, object]:

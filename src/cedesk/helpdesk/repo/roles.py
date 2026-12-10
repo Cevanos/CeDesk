@@ -9,11 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 Row = RowMapping
 
-RIGHTS = ("reply", "assign_any", "reports", "settings", "approve")
+RIGHTS = ("reply", "assign_any", "reports", "settings", "approve", "ai")
 
 _ROLE = (
     "SELECT r.id, r.name, r.name AS role_name, r.reply, r.assign_any, r.reports, r.settings, "
-    "r.approve, r.scope, r.team_id, t.name AS team_name, r.created_at, r.updated_at, "
+    "r.approve, r.ai, r.scope, r.team_id, t.name AS team_name, r.created_at, r.updated_at, "
     "(SELECT count(*) FROM member m WHERE m.role_id = r.id) AS member_count "
     "FROM hd_role r LEFT JOIN hd_team t ON t.id = r.team_id "
 )
@@ -34,8 +34,8 @@ async def insert_role(session: AsyncSession, workspace_id: UUID, values: Mapping
     result = await session.execute(
         text(
             "INSERT INTO hd_role (workspace_id, name, reply, assign_any, reports, settings, "
-            "approve, scope, team_id) VALUES (:ws, :name, :reply, :assign_any, :reports, "
-            ":settings, :approve, :scope, :team_id) RETURNING id"
+            "approve, ai, scope, team_id) VALUES (:ws, :name, :reply, :assign_any, :reports, "
+            ":settings, :approve, :ai, :scope, :team_id) RETURNING id"
         ),
         {"ws": workspace_id, **values},
     )
@@ -46,7 +46,8 @@ async def update_role(session: AsyncSession, role_id: UUID, values: Mapping[str,
     await session.execute(
         text(
             "UPDATE hd_role SET name = :name, reply = :reply, assign_any = :assign_any, "
-            "reports = :reports, settings = :settings, approve = :approve, scope = :scope, "
+            "reports = :reports, settings = :settings, approve = :approve, ai = :ai, "
+            "scope = :scope, "
             "team_id = :team_id, updated_at = now() WHERE id = :id"
         ),
         {"id": role_id, **values},

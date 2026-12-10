@@ -347,6 +347,45 @@ async def list_runs(
     return RunPageOut(runs=[_run(r) for r in page.runs], next_cursor=page.next_cursor)
 
 
+class FailedConditionOut(BaseModel):
+    condition: str = Field(description="The condition's kind, e.g. contact_field or status_in.")
+    why: str = Field(description='What the ticket had, in plain words ("the ticket is pending"). '
+                     "Never message text.")  # fmt: skip
+
+
+class RuleCheckEntryOut(BaseModel):
+    rule_id: UUID
+    name: str = Field(description="The rule's name when it was checked.")
+    current_name: str | None = Field(description="Its name now; null once it was deleted.")
+    order: int = Field(description="Its place among the enabled rules for the event (from 1).")
+    outcome: Literal["ran", "no_change", "blocked", "no_match"]
+    reason: str | None = Field(description="blocked: the safeguard that stopped it.")
+    failed: list[FailedConditionOut] = Field(description="no_match: the conditions that failed.")
+
+
+class RuleCheckOut(BaseModel):
+    id: UUID
+    event: str
+    checked_at: datetime
+    entries: list[RuleCheckEntryOut]
+
+
+@router.get(
+    "/tickets/{ticket_id}/rule-checks",
+    response_model=list[RuleCheckOut],
+    summary="Why each rule ran or didn't on a ticket, per event; kept 30 days (Admin)",
+    description="Newest first, the last 20 events that had enabled rules. Every enabled rule "
+    "is listed in run order: ran, no_change (it matched, nothing to change), blocked (with "
+    "the reason) or no_match (with each failed condition and what the ticket had). "
+    "Workflows are in the run log, not here. 404 when the ticket doesn't exist.",
+)
+async def rule_checks(
+    ticket_id: UUID, caller: CallerDep, sm: SessionmakerDep
+) -> list[RuleCheckOut]:
+    rows = await run_log.rule_checks(sm, caller, ticket_id)
+    return [RuleCheckOut.model_validate(r) for r in rows]
+
+
 @router.get("/automation/runs/{run_id}", response_model=RunOut, summary="One run (Admin)")
 async def get_run(run_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> RunOut:
     return _run(await run_log.get_run(sm, caller, run_id))
