@@ -41,7 +41,9 @@ async def tickets_since(session: AsyncSession, since: datetime, imported: Sequen
     result = await session.execute(
         text(
             "SELECT count(*) FROM hd_ticket WHERE created_at >= :since "
-            "AND NOT coalesce(source = ANY(CAST(:imported AS text[])), false)"
+            "AND NOT coalesce(source = ANY(CAST(:imported AS text[])), false) "
+            # A ticket made by splitting another is not a new request from a customer.
+            "AND NOT EXISTS (SELECT 1 FROM hd_split sp WHERE sp.new_ticket_id = hd_ticket.id)"
         ),
         {"since": since, "imported": list(imported)},
     )

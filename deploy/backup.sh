@@ -15,6 +15,9 @@
 #   BACKUP_COMPOSE        how to call compose (default "docker compose"; on a server with an
 #                         extra file: "docker compose -f docker-compose.yml -f x.yml").
 #   BACKUP_ALERT_URL      optional: on failure, a JSON {"text": ...} is POSTed here (Slack-style).
+#   BACKUP_STATUS_DIR     where last-backup.json goes (default deploy/ops), for the control
+#                         center (GET /api/v1/ops/status): the api container mounts it
+#                         read-only. Written on success and on failure; no secrets in it.
 #   BACKUP_REQUIRE_ENCRYPTION=1  refuse to back up without a recipient. Without it, a
 #                         missing recipient still writes the backup (0600, in a 0700 folder),
 #                         sends the alert and exits 3: a backup that is not encrypted is
@@ -43,10 +46,27 @@ files_service="${BACKUP_FILES_SERVICE:-api}"
 files_path="${BACKUP_FILES_PATH:-/data/storage}"
 stamp="$(date -u +%Y%m%d-%H%M%S)"
 step="start"
+status_dir="${BACKUP_STATUS_DIR:-./ops}"
+encrypted=1
+size=0
+
+# The control center reads this (differentiator plan #10). Never fails the backup.
+write_status() {
+    local ok="$1" detail="${2//\"/\'}"
+    {
+        mkdir -p "$status_dir" && chmod 755 "$status_dir" &&
+        printf '{"at": "%s", "ok": %s, "encrypted": %s, "size_bytes": %s, "step": "%s"}\n' \
+            "$(date -u +%FT%TZ)" "$ok" "$([ "$encrypted" = 1 ] && echo true || echo false)" \
+            "$size" "$detail" > "$status_dir/last-backup.json.tmp" &&
+        chmod 644 "$status_dir/last-backup.json.tmp" &&
+        mv "$status_dir/last-backup.json.tmp" "$status_dir/last-backup.json"
+    } 2>/dev/null || echo "could not write $status_dir/last-backup.json" >&2
+}
 
 alert() {
     [ "$BASHPID" = "$$" ] || return 0  # once, from the script itself, not each subshell
     echo "CeDesk backup FAILED at step: $step ($(date -u +%FT%TZ))" >&2
+    write_status false "$step"
     if [ -n "${BACKUP_ALERT_URL:-}" ]; then
         curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
             --data "{\"text\": \"CeDesk backup failed on $(hostname) at step: $step\"}" \
@@ -64,7 +84,6 @@ mkdir -p "$dir"
 chmod 700 "$dir"
 work="$(mktemp -d "$dir/.work-XXXXXX")"
 
-encrypted=1
 if [ -z "$recipient" ]; then
     if [ "${BACKUP_REQUIRE_ENCRYPTION:-0}" = "1" ]; then
         step="config: BACKUP_GPG_RECIPIENT is not set (see deploy/backup.env.example)"
@@ -138,6 +157,8 @@ for i in "${!sets[@]}"; do
 done
 
 trap - ERR
+size="$(cat "$dir"/cedesk-"$stamp"* | wc -c)"
+write_status true "done"
 echo "Backed up to $dir/cedesk-$stamp.manifest (encrypted=$encrypted, files=$with_files)"
 if [ "$encrypted" = 0 ]; then
     step="written, but NOT encrypted: set BACKUP_GPG_RECIPIENT"

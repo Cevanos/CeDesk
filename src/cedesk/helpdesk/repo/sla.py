@@ -28,7 +28,8 @@ async def policies(session: AsyncSession) -> Sequence[Row]:
     result = await session.execute(
         text(
             "SELECT id, name, position, enabled, vip_only, channels, priorities, "
-            "first_reply_min, resolve_min FROM hd_sla_policy ORDER BY position, created_at"
+            "first_reply_min, resolve_min, calendar_id FROM hd_sla_policy "
+            "ORDER BY position, created_at"
         )
     )
     return result.mappings().all()
@@ -42,8 +43,71 @@ async def calendar(session: AsyncSession) -> Row | None:
 
 
 async def holidays(session: AsyncSession) -> Sequence[Row]:
-    result = await session.execute(text("SELECT id, day, name FROM hd_holiday ORDER BY day"))
+    """Every holiday of every calendar, in one query: `calendar_id` NULL is the default's."""
+    result = await session.execute(
+        text("SELECT id, day, name, calendar_id FROM hd_holiday ORDER BY day")
+    )
     return result.mappings().all()
+
+
+async def calendars(session: AsyncSession) -> Sequence[Row]:
+    """The extra calendars, by name."""
+    result = await session.execute(
+        text(
+            "SELECT id, name, timezone, days, opens, closes, always_open FROM hd_calendar "
+            "ORDER BY lower(name)"
+        )
+    )
+    return result.mappings().all()
+
+
+async def insert_calendar(
+    session: AsyncSession, workspace_id: UUID, values: Mapping[str, Any]
+) -> UUID:
+    result = await session.execute(
+        text(
+            "INSERT INTO hd_calendar (workspace_id, name, timezone, days, opens, closes, "
+            "always_open) VALUES (:ws, :name, :timezone, :days, :opens, :closes, :always_open) "
+            "RETURNING id"
+        ),
+        {"ws": workspace_id, **values},
+    )
+    return UUID(str(result.scalar_one()))
+
+
+async def update_calendar(
+    session: AsyncSession, calendar_id: UUID, values: Mapping[str, Any]
+) -> bool:
+    result = await session.execute(
+        text(
+            "UPDATE hd_calendar SET name = :name, timezone = :timezone, days = :days, "
+            "opens = :opens, closes = :closes, always_open = :always_open, updated_at = now() "
+            "WHERE id = :id RETURNING id"
+        ),
+        {"id": calendar_id, **values},
+    )
+    return result.first() is not None
+
+
+async def calendar_used_by(session: AsyncSession, calendar_id: UUID) -> list[str]:
+    """Names of the policies that still use this calendar."""
+    result = await session.execute(
+        text("SELECT name FROM hd_sla_policy WHERE calendar_id = :id ORDER BY position"),
+        {"id": calendar_id},
+    )
+    return [str(name) for name in result.scalars().all()]
+
+
+async def delete_calendar(session: AsyncSession, calendar_id: UUID) -> bool:
+    result = await session.execute(
+        text("DELETE FROM hd_calendar WHERE id = :id RETURNING id"), {"id": calendar_id}
+    )
+    return result.first() is not None
+
+
+async def calendar_count(session: AsyncSession) -> int:
+    result = await session.execute(text("SELECT count(*) FROM hd_calendar"))
+    return int(result.scalar_one())
 
 
 async def set_target(
@@ -68,8 +132,9 @@ async def replace_policies(
         await session.execute(
             text(
                 "INSERT INTO hd_sla_policy (workspace_id, name, position, enabled, vip_only, "
-                "channels, priorities, first_reply_min, resolve_min) VALUES (:ws, :name, :pos, "
-                ":enabled, :vip_only, :channels, :priorities, :first_reply, :resolve)"
+                "channels, priorities, first_reply_min, resolve_min, calendar_id) VALUES "
+                "(:ws, :name, :pos, :enabled, :vip_only, :channels, :priorities, :first_reply, "
+                ":resolve, CAST(:calendar AS uuid))"
             ),
             {"ws": workspace_id, "pos": position, **p},
         )
@@ -89,13 +154,20 @@ async def set_calendar(
     )
 
 
-async def add_holiday(session: AsyncSession, workspace_id: UUID, day: date, name: str) -> UUID:
+async def add_holiday(
+    session: AsyncSession,
+    workspace_id: UUID,
+    day: date,
+    name: str,
+    calendar_id: UUID | None = None,
+) -> UUID:
+    """`calendar_id` None: the default calendar."""
     result = await session.execute(
         text(
-            "INSERT INTO hd_holiday (workspace_id, day, name) VALUES (:ws, :day, :name) "
-            "RETURNING id"
+            "INSERT INTO hd_holiday (workspace_id, day, name, calendar_id) "
+            "VALUES (:ws, :day, :name, CAST(:calendar AS uuid)) RETURNING id"
         ),
-        {"ws": workspace_id, "day": day, "name": name},
+        {"ws": workspace_id, "day": day, "name": name, "calendar": calendar_id},
     )
     return UUID(str(result.scalar_one()))
 
@@ -153,7 +225,7 @@ async def facts_for_open(session: AsyncSession) -> Sequence[Row]:
 
 async def set_due(
     session: AsyncSession, ids: Sequence[UUID], dues: Sequence[datetime | None]
-) -> None:
+) -> int:
     """Stores each ticket's due time. Leaves `updated_at` alone: this is derived data, and
     `updated_at` is the ticket's ETag.
 
@@ -162,8 +234,8 @@ async def set_due(
     that breach counts as alerted. The pill still shows it. A breach that time made and
     the worker hasn't alerted yet stays to be alerted."""
     if not ids:
-        return
-    await session.execute(
+        return 0
+    result = await session.execute(
         text(
             "UPDATE hd_ticket t SET sla_due_at = d.due, sla_alerted_due = CASE "
             "WHEN d.due <= now() AND (t.sla_due_at IS NULL OR t.sla_due_at > now() "
@@ -174,6 +246,7 @@ async def set_due(
         ),
         {"ids": list(ids), "dues": list(dues)},
     )
+    return int(getattr(result, "rowcount", 0) or 0)
 
 
 # Breach alerts (W14)

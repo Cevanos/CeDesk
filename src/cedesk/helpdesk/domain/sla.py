@@ -9,7 +9,7 @@ non-working days and holidays do.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from types import MappingProxyType
@@ -29,7 +29,15 @@ class SlaState(StrEnum):
     on_track = "on_track"
     close = "close"  # under 25% of the target left
     breached = "breached"  # the deadline passed first; stays so after the reply or resolution
-    met = "met"  # replied or resolved in time
+    met = "met"  # replied (first-reply clock) or resolved (resolve clock) in time
+    # First-reply clock only: resolved in time without any agent reply. Not "met" (nobody
+    # answered) and not "breached" (the deadline didn't pass); reports leave it out.
+    no_reply = "no_reply"
+
+
+RULE_SLA_STATES = frozenset(s for s in SlaState if s is not SlaState.no_reply)
+"""What a rule or workflow may test. Rules only run on open tickets, where a first-reply
+clock can never be `no_reply`."""
 
 
 class ClockKind(StrEnum):
@@ -48,6 +56,8 @@ class Calendar:
     holidays: frozenset[date] = frozenset()
     always_open: bool = False
     """24/7: every minute counts, holidays included."""
+    name: str | None = None
+    """The extra calendar's name; None for the workspace's default calendar."""
 
     def __post_init__(self) -> None:
         try:
@@ -62,6 +72,10 @@ class Calendar:
     @property
     def zone(self) -> ZoneInfo:
         return ZoneInfo(self.timezone)
+
+
+NO_CALENDARS: Mapping[str, Calendar] = MappingProxyType({})
+"""The extra calendars by id; none means every ticket uses the default calendar."""
 
 
 @dataclass(frozen=True)
@@ -113,6 +127,8 @@ class Policy:
     channels: frozenset[str] = frozenset()
     priorities: frozenset[str] = frozenset()
     enabled: bool = True
+    calendar: str | None = None
+    """The id of the extra calendar this policy's tickets use; None: the default calendar."""
 
     def __post_init__(self) -> None:
         for minutes in (self.first_reply_minutes, self.resolve_minutes):
@@ -194,6 +210,16 @@ def pick_policy(ticket: SlaTicket, policies: Sequence[Policy]) -> Policy | None:
     return next((p for p in policies if p.matches(ticket)), None)
 
 
+def calendar_for(
+    policy: Policy | None, default: Calendar, calendars: Mapping[str, Calendar]
+) -> Calendar:
+    """The calendar the picked policy names; the default when it names none, or one that is
+    not loaded (never an error: a ticket always has a clock)."""
+    if policy is None or policy.calendar is None:
+        return default
+    return calendars.get(policy.calendar, default)
+
+
 def targets_for(ticket: SlaTicket, policy: Policy | None, targets: Mapping[str, Target]) -> Target:
     """The policy's targets, each missing one taken from the ticket's priority target."""
     try:
@@ -220,26 +246,32 @@ def sla_state(
     policies: Sequence[Policy],
     targets: Mapping[str, Target],
     calendar: Calendar,
+    calendars: Mapping[str, Calendar] = NO_CALENDARS,
     now: datetime,
 ) -> TicketSla:
     """Both clocks of one ticket as of `now`.
 
     The first-reply clock stops at the first agent reply, or at resolution when nobody
-    replied. The resolve clock stops at resolution.
+    replied: then it is `no_reply` if resolved in time (nobody answered, so it isn't met),
+    `breached` if the deadline passed first. The resolve clock stops at resolution.
     """
     policy = pick_policy(ticket, policies)
     target = targets_for(ticket, policy, targets)
+    calendar = calendar_for(policy, calendar, calendars)
     replied = ticket.first_reply_at if ticket.first_reply_at is not None else ticket.resolved_at
+    first_reply = _clock(
+        ClockKind.first_reply,
+        ticket.created_at,
+        target.first_reply_minutes,
+        replied,
+        now,
+        calendar,
+    )
+    if ticket.first_reply_at is None and first_reply.state is SlaState.met:
+        first_reply = replace(first_reply, state=SlaState.no_reply)
     return TicketSla(
         policy=policy.name if policy is not None else None,
-        first_reply=_clock(
-            ClockKind.first_reply,
-            ticket.created_at,
-            target.first_reply_minutes,
-            replied,
-            now,
-            calendar,
-        ),
+        first_reply=first_reply,
         resolve=_clock(
             ClockKind.resolve,
             ticket.created_at,
@@ -258,36 +290,45 @@ def current_due(
     policies: Sequence[Policy],
     targets: Mapping[str, Target],
     calendar: Calendar,
+    calendars: Mapping[str, Calendar] = NO_CALENDARS,
 ) -> datetime | None:
     """The deadline of the clock the pill shows (`sla_state(...).current.due_at`), or None
     once resolved; without working out the rest. For storing `sla_due_at` in bulk."""
     if ticket.resolved_at is not None:
         return None
-    target = targets_for(ticket, pick_policy(ticket, policies), targets)
+    policy = pick_policy(ticket, policies)
+    target = targets_for(ticket, policy, targets)
+    calendar = calendar_for(policy, calendar, calendars)
     minutes = (
         target.first_reply_minutes if ticket.first_reply_at is None else target.resolve_minutes
     )
     return _add_business_time(_utc(ticket.created_at), timedelta(minutes=minutes), calendar)
 
 
-def first_reply_met(
+def first_reply_outcome(
     ticket: SlaTicket,
     *,
     policies: Sequence[Policy],
     targets: Mapping[str, Target],
     calendar: Calendar,
+    calendars: Mapping[str, Calendar] = NO_CALENDARS,
     now: datetime,
-) -> bool | None:
-    """The first-reply clock only, for reports: True met, False breached, None still
-    running in time. Same rule as `sla_state(...).first_reply`, without the rest."""
-    target = targets_for(ticket, pick_policy(ticket, policies), targets)
+) -> SlaState | None:
+    """The first-reply clock only, for reports: `met`, `breached`, `no_reply` (resolved in
+    time without a reply; reports leave it out), or None while still running in time. Same
+    rule as `sla_state(...).first_reply`, without the rest."""
+    policy = pick_policy(ticket, policies)
+    target = targets_for(ticket, policy, targets)
+    calendar = calendar_for(policy, calendar, calendars)
     due = _add_business_time(
         _utc(ticket.created_at), timedelta(minutes=target.first_reply_minutes), calendar
     )
     stopped = ticket.first_reply_at if ticket.first_reply_at is not None else ticket.resolved_at
     if _utc(stopped if stopped is not None else now) > due:
-        return False
-    return True if stopped is not None else None
+        return SlaState.breached
+    if stopped is None:
+        return None
+    return SlaState.met if ticket.first_reply_at is not None else SlaState.no_reply
 
 
 def _clock(
@@ -374,3 +415,79 @@ def _add_business_time(start: datetime, amount: timedelta, calendar: Calendar) -
             return low + remaining
         remaining -= available
     raise AssertionError("unreachable: business windows never run out")
+
+
+# "Why this SLA?" (whitespace task 5)
+
+
+@dataclass(frozen=True)
+class Explained:
+    """One clock, spelled out: what it measured and what paused it."""
+
+    kind: ClockKind
+    state: SlaState
+    target_minutes: int
+    started_at: datetime
+    due_at: datetime
+    stopped_at: datetime | None
+    used_minutes: float
+    """Business minutes counted, from the start to the stop (or now)."""
+    paused_minutes: float
+    """Minutes not counted in that span: closed hours, closed days and holidays."""
+    holidays: tuple[date, ...]
+    """Holidays in that span that would have been working days."""
+    calendar: Calendar
+    """The calendar the clock ran on (its `name` is None for the default calendar)."""
+
+
+def explain(
+    ticket: SlaTicket,
+    *,
+    policies: Sequence[Policy],
+    targets: Mapping[str, Target],
+    calendar: Calendar,
+    calendars: Mapping[str, Calendar] = NO_CALENDARS,
+    now: datetime,
+) -> tuple[str | None, Explained, Explained]:
+    """The policy name and both clocks, as `sla_state` works them out, with the business
+    time used and paused. Same clock rules: nothing is worked out twice."""
+    state = sla_state(
+        ticket, policies=policies, targets=targets, calendar=calendar, calendars=calendars, now=now
+    )
+    calendar = calendar_for(pick_policy(ticket, policies), calendar, calendars)
+    start = _utc(ticket.created_at)
+    return (
+        state.policy,
+        _explained(state.first_reply, start, now, calendar),
+        _explained(state.resolve, start, now, calendar),
+    )
+
+
+def _explained(clock: Clock, start: datetime, now: datetime, calendar: Calendar) -> Explained:
+    end = clock.stopped_at if clock.stopped_at is not None else _utc(now)
+    used = _business_time(start, end, calendar)
+    wall = max(end - start, timedelta(0))
+    return Explained(
+        kind=clock.kind,
+        state=clock.state,
+        target_minutes=clock.target_minutes,
+        started_at=start,
+        due_at=clock.due_at,
+        stopped_at=clock.stopped_at,
+        used_minutes=used.total_seconds() / 60,
+        paused_minutes=(wall - used).total_seconds() / 60,
+        holidays=_holidays_between(start, end, calendar),
+        calendar=calendar,
+    )
+
+
+def _holidays_between(start: datetime, end: datetime, calendar: Calendar) -> tuple[date, ...]:
+    if calendar.always_open or end <= start:
+        return ()
+    first, last = start.astimezone(calendar.zone).date(), end.astimezone(calendar.zone).date()
+    return tuple(
+        sorted(
+            d for d in calendar.holidays
+            if first <= d <= last and d.isoweekday() in calendar.days
+        )
+    )  # fmt: skip

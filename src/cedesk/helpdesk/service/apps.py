@@ -33,6 +33,7 @@ from cedesk.helpdesk.domain import apps as rules
 from cedesk.helpdesk.domain import jira as jira_rules
 from cedesk.helpdesk.domain import saved_replies as reply_rules
 from cedesk.helpdesk.domain import slack as slack_rules
+from cedesk.helpdesk.domain.ai_features import Feature
 from cedesk.helpdesk.domain.apps import App, Order, Payment
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
@@ -42,12 +43,12 @@ from cedesk.helpdesk.repo import apps as repo
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
 from cedesk.helpdesk.repo import saved_replies as reply_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
-from cedesk.helpdesk.service import ai, audit, scope, slack_bot
+from cedesk.helpdesk.service import ai, ai_gate, audit, scope, slack_bot
 from cedesk.helpdesk.service import jira as jira_service
 from cedesk.helpdesk.service import saved_replies as reply_service
 from cedesk.helpdesk.service.app_post import AppCallError
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.cevanos import Link, open_link
+from cedesk.helpdesk.service.cevanos import Link
 from cedesk.helpdesk.service.errors import (
     Conflict,
     Invalid,
@@ -389,7 +390,7 @@ async def _card_source(
         link: Link | ServiceError | None = None
         if connected and cevanos is not None:
             try:
-                link = await open_link(s, cevanos, caller.workspace_id)
+                link = await ai_gate.require(s, cevanos, caller, Feature.orders)
             except ServiceError as exc:
                 link = exc
     email = str(detail["contact_email"] or "")

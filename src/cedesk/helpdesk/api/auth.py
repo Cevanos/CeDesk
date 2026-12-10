@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request, status
 from cedesk.helpdesk.api.deps import AttemptLimit, CallerDep, SessionmakerDep, client_ip
 from cedesk.helpdesk.api.schemas import (
     AccessOut,
+    AiFeatureOut,
     ChangePasswordBody,
     ForgotPasswordBody,
     MemberOut,
@@ -14,6 +15,7 @@ from cedesk.helpdesk.api.schemas import (
     SignInBody,
     WorkspaceOut,
 )
+from cedesk.helpdesk.domain.ai_features import AiState
 from cedesk.helpdesk.service import ai, auth, members, password_reset
 from cedesk.helpdesk.service.password_reset import Sender
 from cedesk.settings import Settings
@@ -96,15 +98,20 @@ async def sign_out(caller: CallerDep, sm: SessionmakerDep) -> None:
 
 
 @router.get("/me", response_model=MeOut, summary="The signed-in member and their workspace")
-async def me(caller: CallerDep, sm: SessionmakerDep) -> MeOut:
+async def me(caller: CallerDep, sm: SessionmakerDep, request: Request) -> MeOut:
     member, workspace = await members.me(sm, caller)
+    ai_state, ai_views = await ai.features(sm, caller, getattr(request.app.state, "cevanos", None))
     return MeOut(
         member=MemberOut.model_validate(dict(member)),
         workspace=WorkspaceOut.model_validate(dict(workspace)),
         access=AccessOut.of(caller.access),
         password_expired=caller.password_expired,
         two_factor_setup_required=caller.two_factor_setup_required,
-        ai=await ai.available(sm, caller),
+        ai=ai_state is AiState.ok,
+        ai_state=ai_state,
+        ai_features={
+            f.value: AiFeatureOut(state=v.state, reason=v.reason) for f, v in ai_views.items()
+        },
     )
 
 

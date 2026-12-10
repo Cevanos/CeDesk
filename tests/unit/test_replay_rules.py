@@ -2,11 +2,13 @@
 the summary line."""
 
 from dataclasses import replace
+from typing import Any
 from uuid import UUID
 
 import pytest
 
 from cedesk.helpdesk.domain import replay as r
+from cedesk.helpdesk.domain import sandbox
 from cedesk.helpdesk.domain.rules import State
 from cedesk.helpdesk.domain.tickets import Priority, Status
 
@@ -57,3 +59,57 @@ def test_the_summary_line() -> None:
     assert r.summary("done", 9, 500, 2, 1).endswith(", 1 conflicts with other rules.")
     assert r.summary("cancelled", 40, 500, 1, 0) == "Cancelled after 40 tickets."
     assert r.summary("failed", 0, 500, 0, 0) == "Stopped after 0 tickets."
+
+
+# Sandbox replay: two rule sets on the same ticket
+
+
+def test_set_changes_compare_live_and_draft_on_each_field_and_tags() -> None:
+    live = replace(BEFORE, team_id=SHIPPING, tags=("a", "ship", "both"))
+    draft = replace(BEFORE, team_id=BILLING, priority=Priority.high, tags=("a", "both", "bill"))
+    found = [c.stored() for c in r.set_changes(live, draft, BEFORE, NAMES)]
+    assert found == [
+        {"field": "priority", "before": "medium", "after": "high"},
+        {"field": "team", "before": "Shipping", "after": "Billing"},
+        {"field": "tags", "before": "ship", "after": "bill"},
+    ]
+    only_draft = replace(BEFORE, tags=("a", "vip"))
+    assert [c.stored() for c in r.set_changes(BEFORE, only_draft, BEFORE, NAMES)] == [
+        {"field": "tags", "before": None, "after": "vip"}
+    ]
+    assert r.set_changes(live, live, BEFORE, NAMES) == []
+
+
+def test_an_empty_sandbox_against_live_rules_shows_what_live_does() -> None:
+    live = replace(BEFORE, team_id=SHIPPING)
+    assert [c.stored() for c in r.set_changes(live, BEFORE, BEFORE, NAMES)] == [
+        {"field": "team", "before": "Shipping", "after": None}
+    ]
+
+
+def test_team_counts_name_no_team_and_a_deleted_team() -> None:
+    counts: dict[str, dict[str, int]] = {}
+    for state in (replace(BEFORE, team_id=BILLING), BEFORE, replace(BEFORE, team_id=UUID(int=7))):
+        r.count_team(counts, "live", r.team_name(state, NAMES["teams"]))
+    r.count_team(counts, "draft", r.team_name(BEFORE, NAMES["teams"]))
+    assert counts == {
+        "live": {"Billing": 1, r.NO_TEAM: 1, r.DELETED_TEAM: 1},
+        "draft": {r.NO_TEAM: 1},
+    }
+
+
+def test_enabled_rules_skip_disabled_and_unreadable_items() -> None:
+    good: dict[str, Any] = {"name": "Refunds", "enabled": True, "event": "created",
+            "conditions": [{"kind": "text_contains_any", "words": ["refund"]}],
+            "actions": [{"kind": "set_priority", "priority": "high"}]}  # fmt: skip
+    items: list[dict[str, Any]] = [good, good | {"name": "Off", "enabled": False},
+             good | {"name": "Broken", "actions": [{"kind": "nope"}]},
+             {"enabled": True}]  # fmt: skip
+    assert [x.name for x in sandbox.enabled_rules(items)] == ["Refunds"]
+
+
+def test_the_sandbox_summary_line() -> None:
+    assert r.summary("done", 4, 500, 2, 0, kind=r.KIND_SANDBOX) == (
+        "Would end differently on 2 of 4 tickets."
+    )
+    assert r.summary("running", 100, 500, 2, 0, kind=r.KIND_SANDBOX).startswith("Checked 100")

@@ -29,7 +29,6 @@ NOTE_MAX = 5000
 MAX_ATTR_FILTERS = 10
 NAME_MAX = 120  # hd_contact.name
 PHONE_MAX = 50
-ORGANIZATION_MAX = 200
 
 
 class ContactError(ValueError):
@@ -238,6 +237,16 @@ def clean_name(raw: str) -> str:
     if not 1 <= len(name) <= NAME_MAX:
         raise ContactError(f"A name is 1-{NAME_MAX} characters.")
     return name
+
+
+ERASED_DOMAIN = "@erased.invalid"  # the placeholder address an erased customer keeps
+
+
+def default_name(email: str) -> str:
+    """A name for a customer added without one: the part of the address before the @
+    (as the CSV import falls back to the address)."""
+    local = email.partition("@")[0].strip() or email
+    return local[:NAME_MAX]
 
 
 def clean_optional(raw: str | None, label: str, limit: int) -> str | None:

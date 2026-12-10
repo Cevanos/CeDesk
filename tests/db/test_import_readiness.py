@@ -79,18 +79,19 @@ async def test_the_cutover_checklist_finds_what_blocks_go_live(
     assert {k: c["status"] for k, c in checks.items()} == {
         "import_finished": "ok", "counts_match": "ok", "no_open_failures": "ok",
         "sync_fresh": "skipped", "agents_matched": "ok", "teams_set": "problem",
-        "email_ready": "problem",
+        "email_ready": "problem", "signed_off": "problem",
     }  # fmt: skip
     assert found["ready"] is False
     assert checks["teams_set"]["detail"].startswith("1 open imported ticket has no team")
 
-    # Give the open ticket a team and verify a support address: ready.
+    # Give the open ticket a team, verify a support address and sign it off: ready.
     await sql(sm, w["ws"], "UPDATE hd_ticket SET team_id = :t WHERE team_id IS NULL", t=w["team"])
     await sql(
         sm, w["ws"],
         "INSERT INTO hd_email_address (workspace_id, address, name, forwarding_verified_at) "
         "VALUES (:w, 'help@example.org', 'Help', now())", w=w["ws"],
     )  # fmt: skip
+    ok(await im.post(f"{I}/runs/{run_id}/sign-off", headers=w["admin"], json={}))
     found = ok(await im.get(f"{I}/runs/{run_id}/cutover", headers=w["admin"]))
     assert found["ready"] is True
     assert {c["status"] for c in found["checks"]} == {"ok", "skipped"}

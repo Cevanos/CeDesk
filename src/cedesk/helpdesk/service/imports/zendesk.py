@@ -131,6 +131,7 @@ from cedesk.helpdesk.domain.imports import (
     Reply,
     SourceConnector,
     SourceError,
+    SourceRules,
     Ticket,
 )
 from cedesk.helpdesk.service.imports.http import SourceHttp, basic, bearer, segment, when
@@ -422,6 +423,24 @@ class ZendeskConnector:
         for item in await self._list("/api/v2/groups.json", "groups"):
             out.append(Group(str(item["id"]), str(item.get("name") or item["id"])))
         return out
+
+    async def rules(self) -> SourceRules:
+        """Triggers, automations and SLA policies, read-only (whitespace item 05). SLA
+        policies need an Admin on a plan that has them: a refusal there is not an error."""
+        triggers = await self._list("/api/v2/triggers.json", "triggers")
+        automations = await self._list("/api/v2/automations.json", "automations")
+        policies: list[Mapping[str, Any]] = []
+        note: str | None = None
+        try:
+            data = await self._get("/api/v2/slas/policies.json")
+            if isinstance(data, Mapping):
+                policies = [p for p in data.get("sla_policies") or [] if isinstance(p, Mapping)]
+        except SourceError as exc:
+            if not exc.permanent:
+                raise
+            note = "SLA policies are not available to these credentials or on this Zendesk plan."
+        groups = {g.external_id: g.name for g in await self.groups()}
+        return SourceRules(triggers, automations, policies, groups, note)
 
     async def _list(
         self, path: str, key: str, params: Mapping[str, Any] | None = None

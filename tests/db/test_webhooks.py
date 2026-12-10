@@ -402,3 +402,23 @@ async def test_a_ping_with_an_unreadable_secret_is_refused_not_a_500(
     assert log["deliveries"] == []
     ok(await client.post(f"{W}/{made['id']}/secret", headers=w["h"]))
     assert ok(await client.post(f"{W}/{made['id']}/test", headers=w["h"]))["state"] == "delivered"
+
+
+async def test_incident_events_reach_a_webhook_that_listens(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    """Differentiator #6: incident events carry no ticket; they are delivered like the
+    others, to webhooks that picked them."""
+    receiver, fake = install(client)
+    w = await desk(client, app_sessionmaker)
+    await hook(client, w, ["incident.created", "incident.resolved"])
+    t = await ticket(client, w)
+    body = {"title": "Checkout down", "ticket_ids": [t["id"]]}
+    made = ok(await client.post("/api/v1/incidents", headers=w["h"], json=body), 201)
+    ok(await client.post(f"/api/v1/incidents/{made['id']}/resolve", headers=w["h"],
+                         json={"resolve_tickets": False}))  # fmt: skip
+    await run(app_sessionmaker, fake)
+    got = receiver.bodies()
+    assert [b["event"] for b in got] == ["incident.created", "incident.resolved"]
+    assert got[0]["incident"]["label"] == made["label"]
+    assert "ticket" not in got[0]

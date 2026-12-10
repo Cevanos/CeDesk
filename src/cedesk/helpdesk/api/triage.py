@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep
 from cedesk.helpdesk.api.schemas import Body
+from cedesk.helpdesk.domain import duplicates
 from cedesk.helpdesk.domain import triage as rules
 from cedesk.helpdesk.service import triage
 from cedesk.helpdesk.service.errors import Invalid
@@ -35,6 +36,13 @@ class TriageSettingsIn(Body):
         description="Remove card numbers from customer messages before saving. "
         "Removed numbers can't be brought back.",
     )
+    duplicate_window_days: int | None = Field(
+        default=None,
+        ge=duplicates.WINDOW_MIN,
+        le=duplicates.WINDOW_MAX,
+        description="How many days back to look for a customer's possible duplicate "
+        "tickets. null or left out: keep the current value (7 by default).",
+    )
 
 
 class TopicOut(BaseModel):
@@ -47,6 +55,7 @@ class TriageSettingsOut(BaseModel):
     general_topic: str = Field(description="The topic when no keyword matches.")
     keywords_are_default: bool
     redact_cards: bool
+    duplicate_window_days: int
     updated_at: datetime | None
     updated_by_name: str | None
 
@@ -57,6 +66,7 @@ def _out(found: triage.TriageSettings) -> TriageSettingsOut:
         general_topic=rules.GENERAL,
         keywords_are_default=found.keywords_are_default,
         redact_cards=found.redact_cards,
+        duplicate_window_days=found.duplicate_window_days,
         updated_at=found.updated_at,
         updated_by_name=found.updated_by_name,
     )
@@ -92,5 +102,11 @@ async def save_settings(
         if len(keywords) != len(body.topics):
             raise Invalid("Each topic once.")
     return _out(
-        await triage.save_settings(sm, caller, keywords=keywords, redact_cards=body.redact_cards)
+        await triage.save_settings(
+            sm,
+            caller,
+            keywords=keywords,
+            redact_cards=body.redact_cards,
+            duplicate_window_days=body.duplicate_window_days,
+        )
     )

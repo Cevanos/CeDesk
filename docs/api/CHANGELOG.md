@@ -3,6 +3,1069 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-07: Company replaces a contact's organisation text
+
+Migration 0124 moves `hd_contact.organization` into companies, then drops the column: a
+contact with no company joins the company of that name (case and runs of spaces ignored),
+made when missing, even past the company limit. Erased contacts are left out. Going down
+fills the text back from the company.
+
+- `organization` stays on v1 as a deprecated alias of the company's name, removed in v2:
+  on contact rows, the contact detail and the ticket's `contact`, it is the company's name;
+  on contact creation and `PATCH /contacts/{id}/profile`, it moves the contact to the company
+  of that name, made when new (null or blank: no company; 409 when the company limit is
+  reached). It can't be sent with `company_id`.
+- `POST /companies/from-organizations` is gone: 0124 does that once for everyone.
+- The CSV column is `company` (an `organization` or `organisation` header still maps to it). A
+  company that doesn't exist yet is created. New `companies_skipped`: rows imported without
+  their company because the limit is reached; a dry run counts them too. They are not errors.
+  `organization_ignored` is deprecated and always 0.
+- A company name matches one saved with other spaces or case: no duplicate is made, and
+  creating or renaming to such a name is a 409.
+- `POST /tickets` takes `contact.company_id` (unknown company 404). It is linked only when the
+  contact has no company.
+- Agents (`change_fields`) may now create companies and add or remove members. Renaming and
+  deleting a company stay with Admins.
+- Importers link a contact without a company to the source's organisation, creating the
+  company. Past the company limit the run report counts `company_over_limit`.
+- The AI agent contract and the ticket context card still send `customer.organization`, now the
+  company's name.
+
+## 2026-12-04: Replay scope for a rule described in words
+
+Additive. No migration.
+
+- `POST /rules/from-text` takes `include_resolved` (default `false`), like the other rule and
+  Sandbox replay routes already do. The replay it starts keeps the choice: `GET /replays/{id}`
+  answers `include_resolved` as sent. Before this, the field was ignored and that replay always
+  skipped resolved tickets.
+
+## 2026-12-04: Companies
+
+Additive. Migration 0123 (`hd_company`, `hd_contact.company_id`).
+
+- `GET /companies` (search `q`, paged by `cursor`/`limit`), `POST /companies` `{name}` (201),
+  `PATCH /companies/{id}` `{name}`, `DELETE /companies/{id}` (204; members are unlinked and
+  keep their organisation text). Names are 1-200 characters, unique ignoring case (409).
+- `GET /companies/{id}`: the company with `member_count` and `open_tickets` / `total_tickets`,
+  counted only over the tickets the caller may see (a team-only role sees its own team's).
+- `GET /companies/{id}/members`, `POST /companies/{id}/members` `{contact_ids}` (up to 100,
+  answers `{linked}`; erased contacts 409, unknown ids 404), `DELETE
+  /companies/{id}/members/{contact_id}` (204).
+- `GET /companies/{id}/tickets`: the company's tickets with the same paging as a contact's
+  ticket list, held to the caller's team scope.
+- `POST /companies/from-organizations` (Admin): turns contacts' organisation text into companies
+  in batches of 5,000; answers `{created, linked, remaining, skipped_over_cap}`; call again until
+  `remaining` is 0. Safe to repeat. At most 10,000 companies per workspace; when that limit is
+  reached, contacts whose organisation has no company yet are counted once in `skipped_over_cap`
+  and then left out of later answers.
+- `GET /tickets` takes `company_id`; a ticket shows `company` (`id`, `name`, `member_count`,
+  `open_tickets`, `total_tickets`, counts held to the caller's team); a contact shows
+  `company_id` and `company`; `PATCH /contacts/{id}/profile` takes `company_id` (a company id to
+  link, `null` to unlink).
+- `organization` stays as the company's name, kept in step: linking copies it, a rename updates
+  every member. Writing `organization` on a contact that has a company is refused (409), and
+  `organization` and `company_id` can't be sent together (422). CSV import and importers leave
+  a linked contact's organisation alone (the CSV result counts them).
+- A contact merge keeps the survivor's company (or takes the duplicate's); erasing a contact
+  clears its company; the privacy export names it.
+- Rights: reading needs the ticket-read right; creating, renaming, deleting and linking need
+  `manage_contacts` (Admin or a role with the settings right); the backfill is Admin.
+- Not included: matching by email domain, company-wide portal access, company fields, a
+  company filter in segments, rules or reports, a company placeholder, and a company column in
+  the contact CSV.
+
+## 2026-12-04: Bring Zendesk rules over as sandbox drafts
+
+Additive. No migration.
+
+- Admins can call `POST /imports/connections/{connection_id}/rules` on a Zendesk connection.
+  `preview` defaults to `true` and writes nothing.
+- With `preview=false`, convertible Zendesk triggers are saved as disabled Sandbox drafts;
+  live rules are never changed by the import action.
+- Creation and public-requester-reply triggers convert when all their conditions and actions
+  have safe CeDesk equivalents. Refused triggers include the reasons in the report.
+- Zendesk automations and SLA policies are report-only, with guidance for rebuilding them in
+  CeDesk.
+- Other sources answer 422 because they cannot bring rules over.
+- Not included: automations or SLA policies as drafts, Freshdesk or other sources, and Replay
+  for rules whose event is not `created`.
+
+## 2026-12-03: Email providers: Postmark, and hardening
+
+- `kind` now also takes `postmark` (its SMTP with the Server API token; our Message-ID kept
+  with `X-PM-KeepID`; `config.message_stream`, default `outbound`). `inbound_secret` is a
+  webhook password (16+ characters) that Postmark sends with each post (Basic auth, in
+  the URL). `/mime` takes its inbound webhook (JSON with `RawEmail`), `/events` its
+  Delivery, Bounce and SpamComplaint webhooks. A wrong password answers 401 (Postmark keeps
+  retrying), never 403 (it would give up).
+- `/mime`: an email posted without its raw content (a setup step missed) is answered 200
+  with outcome `not_raw`, noted in the audit log (`provider_email_not_raw`), and sets the
+  provider's status to `error` with code `inbound_not_raw`. Before, 422 (and retries).
+- Webhooks (`/sns`, `/mime`, `/events`): a made-up provider id answers 404 before the body
+  is read. Too many refused posts (30 in 10 minutes) from one address for one provider, or
+  for unknown ids, answer 429 with Retry-After; signed posts never count.
+- `GET /email/failed`: new fields `via`, `provider_id`, `error_code`.
+- New `POST /email/failed/retry` (Admins): `{provider_id, reroute}` puts that provider's
+  failed emails back in the queue, 500 at a time (`more` says if any are left). With
+  `reroute`, each goes through the provider its From address uses now. Audited
+  (`email_provider_failed_retried`).
+- A provider that answers "too many" (`rate_limited`) or "daily quota used up" (SES
+  `quota_exceeded`) is not tried again until its Retry-After (default 1 minute, at most 1
+  hour); its other emails wait, not fail.
+- A send refused for its From address (`sender_not_verified`) no longer sets the
+  provider's status to `error` (the test still reports it): it is about that address.
+- Delivery events are kept 90 days.
+- A provider's id too long for the table is cut to fit when stored, so storing it never
+  fails after the email went (which would send it twice).
+
+## 2026-12-03: Email providers: Zoho Mail, SendGrid and Mailgun
+
+- `kind` now also takes `zoho` (Zoho Mail: SMTP, and IMAP with the same password),
+  `sendgrid` (its SMTP relay; API key with Mail Send) and `mailgun` (its API with the raw
+  email, US or EU). The catalog lists them, with `data_centres` for Zoho.
+- `ProviderOut.events_url` (new) and `webhook_url` give the addresses to set in SendGrid
+  or Mailgun.
+- New, called by the provider (no sign-in, signature checked first):
+  `POST /inbound/providers/{id}/mime` (SendGrid Inbound Parse in raw mode, signed by its
+  security policy; or a Mailgun Route, signed with the webhook signing key) and
+  `POST /inbound/providers/{id}/events` (SendGrid's signed Event Webhook; Mailgun webhooks).
+  403: not signed with the provider's key. 404: no such provider, or not set up for it.
+  Email lands in the provider's own workspace only; each event is recorded once, and a
+  hard bounce reaches the reply's ticket.
+- New error code `imap_disabled` (the mailbox doesn't allow IMAP). A sender the server
+  refuses (SMTP 550/553, e.g. Zoho's "Relaying disallowed") is `sender_not_verified`; an
+  email over the provider's size limit fails at once with `too_large`.
+- Zoho's test lists `capabilities.aliases_needed`: support addresses that must be aliases
+  of the mailbox.
+- A reply the provider dropped or rejected (SendGrid `dropped`, Mailgun or SES `rejected`)
+  is handled like a hard bounce: the reply is marked and its ticket is told.
+- A provider that is turned off still receives email and events (`/sns`, `/mime`,
+  `/events`): off stops sending only. Before, `/sns` answered 404 and SNS gave up.
+- An email over the server's size limit is answered 200 with outcome `too_large` (so the
+  provider doesn't retry it) and recorded in the audit log (`provider_email_too_large`).
+
+## 2026-12-03: Email providers (Amazon SES, any SMTP/IMAP server)
+
+Additive, and off unless the server sets `CEDESK_EMAIL_PROVIDERS_ENABLED` (every route below
+answers 404 until then). Migrations 0125 (`hd_email_provider`, `email_provider_directory`,
+`hd_email_address.provider_id`, `hd_email_out.via = 'provider'` with `provider_id`,
+`provider_message_id`, `delivered_message_ids`, `error_code`) and 0126 (`hd_email_event`).
+
+- `GET /email-providers/catalog`: the kinds offered (`ses`, `smtp`), their ways in, SES regions.
+- `GET|POST /email-providers`, `GET|PATCH|DELETE /email-providers/{provider_id}` (Admin). Secrets
+  (`secret`, `inbound_secret`) are write-only: only `secret_hint` (last 4) comes back. A change
+  to how it connects makes `status` `unverified`. DELETE: 409 while addresses chose it or emails
+  wait for it. Turning off, un-defaulting or deleting the default provider while addresses send
+  through it needs `move_to_server` (else 409). Audited (`provider_added`, `provider_changed`,
+  `provider_deleted`).
+- `POST /email-providers/{provider_id}/test` (Admin): signs in (SMTP, IMAP) or reads the SES
+  account (sandbox, quota, paused) and each sender domain's verification and DKIM. Sends nothing.
+  `{ok, code, message, provider}`; 409 within 10 seconds of the last test.
+- `PUT /email-addresses/{address_id}/provider` `{provider_id | null}` (Admin): the address's own
+  provider; null: the workspace default. 409 for a Microsoft 365 address.
+- `EmailAddressOut` gains `provider_id`, `effective_provider_id` and `sends_through`
+  (`server`, `provider`, `microsoft`).
+- `POST /inbound/providers/{provider_id}/sns` (no sign-in; Amazon SNS signs it): SES email in
+  (receipt rule: S3 + SNS) and SES delivery events (configuration set). 403 unless signed by SNS
+  for a topic set on the provider. Email that comes in this way can only land in the provider's
+  workspace.
+- An email queued for a provider is sent through it only; when it can't be, it waits and then
+  fails with a plain-words `last_error` (never another sender). With providers off on the
+  server it fails at once (send it again from Failed emails later). Campaigns can't use an
+  address that sends through a provider yet: refused at start, and a sending campaign whose
+  address takes a provider is paused (and can't be resumed until it is moved).
+
+## 2026-12-03: Share a portal ticket with colleagues
+
+Additive. Migration 0121 (`hd_ticket_share`).
+
+- Customer (portal token): `POST /portal/tickets/{ticket_id}/shares` `{email, role}` (`role`
+  `view` or `reply`, default `view`), `GET /portal/tickets/{ticket_id}/shares`,
+  `DELETE /portal/tickets/{ticket_id}/shares/{share_id}` (204).
+  - Only the person who opened the ticket can share it (a colleague gets 403). The address must
+    be one the portal allows (422) and not their own. At most 20 people per ticket and, per
+    customer, 20 new shares an hour (429). 409 for a demo ticket, a merged ticket or an erased
+    customer. Inviting an address again changes the role.
+  - The colleague gets one email a day per ticket that says a ticket was shared with their
+    address and links to it. It carries nothing the customer typed. They sign in with the usual
+    emailed code. Nothing is granted by email domain or by being copied on an email, and there
+    are no public links.
+  - The customer who opened the ticket sees everyone it is shared with; a colleague sees only
+    their own row and can remove themself. Removal takes effect on the next request. Emails
+    already delivered can't be recalled.
+- The portal's ticket list, ticket and file routes now include tickets shared with the signed-in
+  customer. Rows and tickets gain `shared`, `can_reply` (false: view only; replying answers
+  403) and `shared_by` (first name of the person who opened it). A colleague never sees the
+  rating, and can't rate.
+- Agents: `GET /tickets/{ticket_id}/shares`, `DELETE /tickets/{ticket_id}/shares/{share_id}`
+  (204; whoever may edit the ticket). A ticket shared with people can't be merged into another
+  until they are removed (409).
+- Erasing a customer revokes the grants they hold and the grants on their tickets. Merging two
+  customers moves the grants to the survivor (the higher role stays). Audited as
+  `ticket_shared`, `ticket_share_changed`, `ticket_share_revoked`, by ids and role only.
+- Not included: company-wide access, notification emails to colleagues, live updates for
+  colleagues.
+
+## 2026-12-03: Several business-hours calendars
+
+Additive. Migration 0120 (`hd_calendar`; `calendar_id` on `hd_holiday` and `hd_sla_policy`).
+
+- The workspace's calendar stays the default. Admins can add up to 10 extra named calendars
+  (time zone, days, hours or 24/7, their own holidays) and let an SLA policy use one:
+  `POST /sla/calendars`, `PUT /sla/calendars/{calendar_id}`,
+  `DELETE /sla/calendars/{calendar_id}` (409 while a policy uses it), `calendar_id` on
+  `PUT /sla/policies` policies and on `POST /holidays` (null: the default calendar).
+  `GET /sla` lists them as `calendars`, with the policies that use each.
+- A ticket's clock runs on the calendar of the policy it matches (first match wins, as for
+  targets); a policy with no calendar uses the default. Changing a ticket's priority or VIP
+  flag can therefore change its calendar and deadline, as it already could change its targets.
+- Preview: `PUT /sla/policies`, `PUT /sla/calendar`, `PUT /sla/calendars/{id}` and
+  `POST`/`PATCH /holidays` take `?preview=true` (the POST answers 200, not 201): nothing is saved, and the response carries
+  `affected_open_tickets`, the number of open tickets whose deadline would move. Removing a
+  holiday has no preview. Results already recorded for resolved tickets don't change.
+- "Why this SLA?" names the calendar a clock ran on (`calendar.name`, null for the default).
+  Reports keep using the default calendar's time zone.
+
+## 2026-12-02: Split a ticket
+
+Additive. Migration 0119 (`hd_split`: the record of each split).
+
+- `POST /tickets/{ticket_id}/split` `{message_ids, subject?, assignee_id?}` (reply,
+  change-fields and create-ticket rights; `Idempotency-Key` honoured) moves the chosen messages
+  to a new ticket; 201 `{ticket_id, label, moved}`.
+  - The messages move, they are not copied: they keep their ids, times and files, so a customer
+    replying to a moved email lands on the new ticket. Customer messages, replies and notes can
+    move (not system lines). At least one is from the customer, and the ticket keeps at least
+    one customer message. A message a merge copied can't move.
+  - The new ticket has the same customer, channel, priority, type, team, fields and tags. Its
+    SLA clock starts at the earliest moved message, so it counts as created then. It goes to the
+    source's assignee when the caller may give it to them, else it is routed. Its "ticket
+    created" rules do not run, routing and the SLA do, and it does not count toward the plan's
+    tickets a month.
+  - The two tickets are linked and each gets a line; the customer is not told. Audited as
+    `split`. 409 for a live chat, a demo ticket, a merged ticket or an erased customer.
+
+## 2026-12-02: Export a case file
+
+Additive. No migration.
+
+- `POST /tickets/{ticket_id}/case-file` `{mode, include_files}` answers a ZIP: `case.html`
+  (printable), `case.json`, `manifest.json` and `files/`.
+  - `mode` `shareable` (default): public messages and their files only, no internal notes,
+    system lines, tags or fields (needs the transcript right). `internal`: everything,
+    including notes, tasks, time, approvals, links, SLA, rating and side conversations (needs
+    the right to assign others).
+  - `manifest.json` lists every message and file, and every file left out with the reason
+    (infected, erased, still being scanned, size or file-count limit), so an incomplete export
+    never looks complete.
+  - Limits: 5,000 messages, 20 MB of message text (413 beyond); at most 100 files and 50 MB of
+    files (the rest are left out and listed). Hourly limits per member (10) and per workspace
+    (100) answer 429. 409 for an erased customer or a demo ticket. Audited as
+    `case_file_exported` (counts only).
+
+## 2026-12-02: Planned leave with ticket cover
+
+Additive. Migration 0118 (`hd_agent_leave`: a planned absence; `hd_agent_leave_move`: every
+ticket a leave moved).
+
+- `GET /agents/{member_id}/leave-preview?from_date&to_date&scope` (your own leave, or anyone's
+  with the right to assign tickets to others): what the leave would hand over, before it is
+  confirmed. Counts of the agent's unresolved tickets (`open_count`, `pending_count`, `total`),
+  `overdue`, `due_in_window` (SLA due from now until the leave ends: due, not breached),
+  `needs_attention`, `to_move` for the scope used, the first `tickets` it would hand over, and
+  `candidates` (each possible cover agent with `open`, `capacity` and `after`, the load they
+  would carry if they took everything). `free_slots` estimates what the available agents could
+  still take. It is an estimate: which tickets move is worked out again when the leave starts.
+- `POST /agents/{member_id}/leave` `{from_date, to_date, cover_mode, cover_member_id?, scope?}`
+  plans it; 201. Dates are whole days in the business-hours time zone (else the workspace's,
+  else UTC), the last day included. A leave can start today, not in the past, lasts at most 365
+  days and cannot overlap another of the same person (409). Not available to API keys.
+  - `cover_mode`: `agent` (the tickets go to `cover_member_id`), `team` (each is routed across
+    the agent's team by skill and capacity, like a new ticket), `none` (only the status changes).
+  - `scope`: `due` (tickets that need attention before the leave ends: SLA due or overdue, or a
+    snooze ending inside it) or `all` (every unresolved ticket). Default: `due` for a leave of
+    up to 3 days, `all` for a longer one. It is the planner's choice; the people receiving
+    tickets have none.
+- `GET /agents/{member_id}/leave` lists a member's leaves that are planned or going on.
+  `DELETE /agents/{member_id}/leave/{leave_id}` cancels one that has not started, or ends one
+  that has, now (the status comes back, tickets already handed over stay). 409 when it is over.
+- At the start, the worker sets the agent Offline (their earlier status is kept) and hands
+  tickets over, most urgent first, in batches of 50 a minute; each ticket gets the line
+  "Assigned to X by Y (leave cover)". Each receiver gets one bell with the count, and whoever
+  planned the leave hears of tickets nobody could take (they stay unassigned). At the end the
+  status comes back if it is still Offline. Tickets are not given back.
+- While a leave is going on, `PUT /me/status` answers 409, and so does an Admin's
+  `PATCH /agents/{id}/routing` when it sets `status` (other routing fields still work).
+- A ticket the hand-over could not move (one the database refuses, say) is not tried again and
+  counts in `failed_count`; it stays with the agent and whoever planned the leave is told. A
+  ticket someone else reassigned meanwhile is never overwritten. Leaves and their move records
+  are deleted a year after they ended.
+- Starting the leave also stops the agent's running timer: its time is logged as an entry
+  ("Timer stopped when the leave started"); a timer forgotten for more than 12 hours is
+  dropped without one.
+- A customer's reply on any ticket whose owner is on leave routes it in its team (skills and
+  capacity) and tells the new owner; with no team it is left unassigned.
+- `LeaveOut` has `moved_count`, `unassigned_count` and `failed_count`. A customer reply
+  routed away from the owner counts as a move too.
+- `GET /agents` rows gain `leave` (the next or current leave: `id`, `starts_at`, `ends_at`,
+  `status`, `cover_mode`, `cover_name`) or null.
+- `GET /tickets/{ticket_id}/sla-explanation`: each clock gains `handover` when a leave handed the
+  ticket over while it ran: `from_name`, `to_name`, `at`, `minutes_left` (business minutes to
+  the deadline then) and `inherited_late` (less than a quarter of the target was left;
+  information only). The breach is still counted against the owner at the deadline.
+
+## 2026-12-02: Scheduled replies
+
+Additive. Migration 0117 (new `hd_scheduled_reply` table with workspace RLS; notification
+kind `scheduled_reply`).
+
+- `POST /tickets/{ticket_id}/messages/scheduled` schedules a reply; `GET` on the same
+  path lists scheduled and returned replies. `PATCH` and `DELETE` on
+  `/tickets/{ticket_id}/messages/scheduled/{scheduled_id}` edit/reschedule or cancel one,
+  and `POST .../{scheduled_id}/send-now` sends it immediately. Scheduled replies create no
+  customer-visible message until they are sent.
+- A reply can be held when the customer replied after it was scheduled, if
+  `hold_if_replied` is true. A ticket resolved after scheduling also holds the reply;
+  scheduling while it is already resolved still sends it. Held replies return to the
+  author to edit and reschedule.
+- Due replies are normally sent within about a minute of `send_at`. The author is notified
+  with kind `scheduled_reply` when a reply is held because the ticket was resolved or
+  cannot be sent; a customer-reply hold uses the existing `customer_reply` notification.
+- Editing, cancelling or sending a reply whose status changed returns 409. Scheduling or
+  editing on a merged ticket also returns 409.
+
+## 2026-12-02: A timer on the time log
+
+Additive. Migration 0116 (`hd_time_timer`: the one timer a member has running).
+
+- `POST /tickets/{ticket_id}/time/timer` (reply right, edit access to the ticket) starts
+  your timer; 201 `{running, stopped}`. You have one timer: starting on another ticket
+  stops the one running and logs its time (the entry comes back as `stopped`). Starting on
+  the ticket that already runs changes nothing.
+- `POST /tickets/{ticket_id}/time/timer/stop` `{minutes?, note?, billable?}` stops it and
+  logs the elapsed time, rounded up to whole minutes (at least 1); 201 time entry.
+  `minutes` replaces the clock. 409 when no timer runs on this ticket.
+- 409 `TimerStale`: a timer that has run more than 12 hours is never logged by itself. On
+  stop without `minutes`, and on a start that would replace it, the answer carries
+  `details: [{ticket_id, elapsed_minutes}]`; `elapsed_minutes` is capped at 1440 so it can
+  be sent back as `minutes`.
+- `GET /me/timer` returns your running timer on any ticket (`ticket_id`, `ticket_label`,
+  `ticket_subject`, `started_at`, `elapsed_seconds`, `stale`) or null.
+- `PATCH /time/{entry_id}` `{minutes?, note?, billable?}` changes a time entry: your own, or
+  any as an Admin. Like logging and removing time, it is not audited.
+- `GET /tickets/{ticket_id}/time` gains `running` (your own timer, when it runs on this
+  ticket). Every time entry gains `ticket_id`.
+- No timer on a merged ticket (409). Stopping your own timer needs no access to the ticket, so
+  it can never get stuck when the ticket moved to a team you cannot edit.
+- The timer routes are for people: Light Agents and API keys get 403 (`GET /me/timer`
+  returns null for them, and `running` is null for a key).
+
+## 2026-12-02: Bounced replies come back to the ticket
+
+Additive. Migration 0115 (`hd_email_out`: status `bounced` and the bounce's details;
+notification kind `reply_bounced`).
+
+- A hard bounce (5.x.x) of a ticket reply used to be dropped as an automatic email. It is
+  now matched by the reply's Message-ID AND the bounced address being one the reply went
+  to (To or CC); anything else is ignored as before. Soft bounces and delays are left
+  alone.
+- The reply is marked `bounced` (once: a second copy of the bounce changes nothing) and
+  the ticket gets the line "Reply to {address} bounced: {status} {reason}". When the
+  customer's own address (To) bounced, a pending or resolved ticket opens again (a resolved
+  one counts as a reopen) and the assignee is told (`reply_bounced`). A merged ticket's
+  bounce goes to the ticket it was merged into.
+- Messages: `delivery` may be `bounced`; new `delivery_reason` (the mail server's reason).
+- `POST /tickets/{ticket_id}/messages/{message_id}/resend` (reply right, edit access to the
+  ticket) `{to?}`: sends a bounced or failed reply again, a copy with a new Message-ID;
+  202 `{to: [addresses]}`, who it goes to.
+  - Bounced: only to the address that bounced, or `to` in its place. The others on the
+    reply (To or CC) already have it.
+  - Failed (never sent): to everyone it was for, with `to` in place of the first To
+    address.
+  - The reply's stored headers name the new copy only when nobody got the original, so the
+    customer's answer to the original still threads back.
+  - 409 when it didn't bounce or fail, or a copy is already waiting to go out. The
+    customer's saved email isn't changed. Audited as `reply_resent` (counts only).
+- Bounces arrive only where the support address forwards to CeDesk (like customer replies).
+
+## 2026-12-02: Import record checks and sign-off
+
+Additive. Migration 0114 (new table `hd_import_check`, workspace RLS; `hd_import_run`
+sign-off columns; import event kind `signed_off`).
+
+- Each imported ticket is checked when it is written against what the source gave, as
+  CeDesk maps it: messages and files (fewer is a problem), tags, status, priority, field
+  keys, rating. What the source gave is kept in `hd_import_seen`; only tickets with a
+  problem get a row. A sync re-import checks the ticket again.
+- `GET /imports/runs/{id}/checks?state=open|accepted&cursor&limit` (settings right):
+  `{checks: [{id, ticket_id, ticket_number, ticket_subject, external_id, state,
+  checked_at, problems: [{kind, expected, saved, changed_since_import, note}]}],
+  next_cursor}`.
+- `POST /imports/runs/{id}/checks/recheck`: reads again what CeDesk holds now;
+  `{run_id, checked, with_problems, open, changed_since_import}`. A difference that wasn't
+  there at import is labelled "changed in CeDesk since import" and is not an open
+  exception.
+- `POST /imports/runs/{id}/sign-off {note?, accept_exceptions?}`: once, on a finished run.
+  409 while record checks or failures are open, unless `accept_exceptions` with a note (the
+  open checks are then accepted and counted; checks only changed in CeDesk since import are
+  neither counted nor accepted). Event and audit `signed_off` (the audit keeps whether there
+  was a note, not its text).
+- The run gains `open_checks`, `signed_off_at`, `signed_off_by_id`, `signed_off_by`,
+  `sign_off_note`, `accepted_exceptions`; history items the sign-off fields.
+  The go-live checklist has an 8th check, `signed_off`. Checks can now also be `warning`
+  (shown, doesn't block go-live): `signed_off` is a warning when a sync after the sign-off
+  found new mismatches. "We're live" (sync-stop) doesn't require the sign-off.
+
+## 2026-12-01: "Why this SLA?" on a ticket
+
+Additive. Migration 0113 (new table `hd_sla_outcome`, workspace RLS).
+
+- SLA results are now recorded when they happen, one per ticket and clock, so a later
+  change to policies, targets or business hours doesn't rewrite them:
+  - the breach worker records `breached` with the owner at the deadline, before the
+    `sla_breached` rules run;
+  - a sweep each minute records clocks that stopped in the last 6 hours (`met`,
+    `breached`, `no_reply`) with the qualifying reply and the owner at the stop. An older
+    stop is never recorded later, even when the ticket is changed: it stays `live`. A clock breached earlier stays breached and
+    keeps its owner at the deadline. After a reopen, the next resolve replaces the record.
+  - Merged and imported tickets are never recorded.
+- `GET /tickets/{ticket_id}/sla-explanation` (the `reports` right: Supervisors and Admins,
+  and custom roles given it; plus the same scope check as opening the ticket):
+  `{first_reply, resolve}`, each `{state, source, policy, target_minutes, started_at,
+  due_at, stopped_at, used_minutes, paused_minutes, calendar: {timezone, days, opens,
+  closes, always_open, holidays: [{day, name}]}, owner: {assignee_id, assignee_name,
+  team_id, team_name} | null, reply: {kind, author, at} | null, recorded_at}`.
+  `source` is `recorded`, or `live` (worked out now with today's settings) for a running
+  clock or one with no record (stopped before this release). 403 without the reports
+  right; 404 for a ticket the caller can't open.
+- The ticket's SLA pill and the reports are still worked out live (unchanged).
+
+## 2026-12-01: Undo a bulk edit
+
+Additive. Migration 0112 (new tables `hd_bulk_batch`, `hd_bulk_item`, workspace RLS).
+
+- `POST /tickets/bulk` answers also carry `batch_id` and `undo_until` (24 hours later).
+  Both are null when no ticket changed (nothing to undo).
+- `POST /tickets/bulk/{batch_id}/undo` (`bulk_edit`, and the edit's author or the
+  settings right) puts each ticket back to what it had before, through the same path as
+  `PATCH /tickets/{id}` with the caller's rights: history lines, rules, SLA and events as
+  for a manual edit. Answer `{results: [{ticket_id, ok, outcome, reason}], restored,
+  skipped, failed}`:
+  - `skipped`: someone changed that ticket since (never overwritten), or a snooze time has
+    passed;
+  - `failed`: refused by a check, e.g. team scope or a required resolution receipt.
+  - A team change undoes the assignee routing chose too; tag undo touches only the tags
+    that edit really added or removed; a snooze undo keeps a waiting ticket waiting.
+- Not undone: emails, surveys, notifications, webhooks and rules that already ran.
+- 404 unknown; 403 not the author and no settings right; 409 undone already, being undone
+  right now, or older than 24 hours (an undo that stopped part-way can be run again after
+  10 minutes; it skips the tickets already put back); counts as one bulk request (429). Audited as `bulk_undone`.
+- Kept 7 days, then pruned by the worker.
+
+## 2026-11-30: Rule checks: why a rule ran or didn't on a ticket
+
+Additive. Migration 0111 (new table `hd_rule_check`, workspace RLS). Rule behaviour is
+unchanged.
+
+- Each time the live rules run for an event on a ticket and at least one rule is enabled
+  for it, every enabled rule's outcome is kept: `ran`, `no_change` (it matched; nothing
+  to change), `blocked` (a safeguard stopped it; with the reason) or `no_match` (with
+  each failed condition and what the ticket had, as test mode says it, never message
+  text). A record is kept even when no rule ran. Workflows stay in the run log.
+- `GET /tickets/{ticket_id}/rule-checks` (Admin, the settings right): the last 20 events,
+  newest first, `[{id, event, checked_at, entries: [{rule_id, name, current_name, order,
+  outcome, reason, failed: [{condition, why}]}]}]`. `name` is the rule's name when it was
+  checked; `current_name` its name now (null once deleted). 404 when the ticket doesn't
+  exist.
+- Kept 30 days, pruned by the run-log sweep.
+
+## 2026-11-30: Replay the Sandbox against the live rules
+
+Additive. Migration 0110 (`hd_rule_replay`: kind `sandbox`, new `team_counts` column).
+
+- `POST /sandbox/replay` (Admin, the settings right) `{ticket_limit?}` (1-1000, default
+  500) returns 202 with a replay, as `GET /replays/{id}`. It runs every enabled live rule
+  and every enabled Sandbox rule for `created` on the newest tickets, both from the ticket
+  as it is now, and reports where they would end differently. Both rule sets are copied
+  at start, so editing, deploying or deleting the Sandbox later doesn't change the result.
+  Read-only, like every replay. Workflows are not included. 404 without a Sandbox; 409
+  while another replay is queued or running. Cancel with `POST /replays/{id}/cancel`.
+- The replay object: `kind` may be `sandbox`; new `team_counts`
+  (`{"live": {team: n}, "draft": {team: n}}`, with "No team" and "Deleted team"; `{}` for
+  other replays) and `event` (`created` for a sandbox replay, else null). For a sandbox
+  replay, `would_change` counts tickets that end differently (a field, a tag, or what the
+  rules would do: an email, a webhook, a follower, a snooze); each sample's `changes` is
+  `{field, before: live value, after: Sandbox value}` (tags: `before` only the live rules
+  add, `after` only the Sandbox rules add); `said` lines start with `Live: ` or `Draft: `;
+  `conflicts` and `would_wait` are always 0.
+- Rolling deploy: an older worker that picks up a sandbox replay marks it failed; start it
+  again once every API and worker runs this version.
+
+## 2026-11-30: First-reply SLA: resolved without a reply is not "met"
+
+Fix. No migration.
+
+- A ticket resolved **within** its first-reply target without any agent reply used to show
+  its first-reply clock as `met` and counted as met in reports. Its first-reply clock is now
+  `no_reply` (ticket `sla.first_reply.state`), and the team report leaves it out of
+  `first_reply_sla_met_percent` / `first_reply_sla_measured`.
+- Resolved **after** the target without a reply stays `breached`, as before.
+- New summary field `first_reply_sla_no_reply`: how many tickets were left out for this
+  reason. Also in the CSV.
+- `sla.state` (the pill's current clock) never shows `no_reply`: once the first-reply clock
+  stops, the pill shows the resolve clock.
+- Rules and workflows can't test for `no_reply` (`sla_in` refuses it; the catalog doesn't
+  list it): rules only run on open tickets.
+- **Effect on existing workspaces:** the first-reply SLA met % can drop for past periods,
+  because tickets closed without a reply no longer count as met.
+
+## 2026-11-30: Add a customer without a ticket
+
+Additive. No migration.
+
+- `POST /contacts` (Agents and up: the right to change ticket fields; audited, ids only):
+  `{email, name?, phone?, organization?, vip?, attributes?, note?}` returns 201 with the
+  customer, as `GET /contacts/{id}`. The email is trimmed and lower-cased. Without `name`,
+  the part of the address before the @ is used. `attributes` are checked as in
+  `PUT /contacts/{id}/attributes`; `note` becomes a private note. Nothing is sent to the
+  customer.
+- An address already in use (also one merged into another customer) is 409 `Conflict` with
+  `details: [{"field": "email", "message": "...", "contact_id": "..."}]`, so the app can open that customer.
+- Error bodies may now carry `details` on a few non-validation errors that name a record.
+
+## 2026-11-30: Handover insights
+
+Additive. Migration 0109. AI-native plan PR 13 (Feature W1). `GET /me` `ai_features` gains
+`handover_insights` (needs `manage_ai`). Needs Cevanos `POST /v1/handovers/insights` and
+`POST /v1/suggestions`. CeDesk never changes Cevanos: it sends a suggestion, a Cevanos
+Admin decides there.
+
+- Once a week (after the week ends in the workspace's time zone), last week's resolved
+  Cevanos tickets are grouped by handover reason and topic. Cevanos gets the counts and at
+  most 5 examples per group (subjects with names, emails, phones and card numbers removed).
+- `GET /ai/handover-insights?week=2026-11-23` (a Monday; default the newest week): groups,
+  most handed over first, with example tickets and Cevanos's suggestion. Locked without
+  Cevanos.
+- `POST /ai/handover-insights/{id}/send`: the suggestion to Cevanos; sending again gives
+  back the same `cevanos_suggestion_id` (Idempotency-Key = the insight's id). 409 when
+  dismissed or when there is no suggestion.
+- `POST /ai/handover-insights/{id}/dismiss` → 204 (409 once sent).
+
+## 2026-11-30: Learning from edits
+
+Additive. Migration 0108. AI-native plan PR 12 (Feature 12). `GET /me` `ai_features` gains
+`learning` (needs `manage_ai`). Uses `examples[]` in Cevanos `POST /v1/drafts`.
+
+- `GET`/`PUT /ai/settings` gain `learning_enabled`, off by default. Turning it on needs
+  Cevanos (409 `cevanos_not_connected`); off always works. Audited.
+- While on, an AI draft an agent edited before sending is kept (the draft and what was
+  sent, card numbers removed), with the ticket's topic and language. Sent as-is: nothing
+  kept. Kept 180 days; deleted with the ticket or when the customer is erased (`counts`
+  `learning_examples`).
+- A draft request carries at most 12 of this workspace's examples with the same topic and
+  language, the newest first; the draft's `examples_used` says how many.
+- `GET /ai/learning/examples` (cursor list) and `DELETE /ai/learning/examples/{id}`
+  (audited), for `manage_ai`.
+
+## 2026-11-30: Help-center gaps
+
+Additive. Migration 0107. AI-native plan PR 15 (Feature 9). `GET /me` `ai_features` gains
+`help_gaps` (needs `settings`). Needs Cevanos `POST /v1/knowledge/gaps` and
+`POST /v1/articles/draft`. The AI never publishes.
+
+- Without Cevanos: a public help-center search that finds nothing is kept (words, language,
+  the hashed `visitor` id; never an IP) for 90 days. `GET /public/{workspace}/articles`
+  gains optional `visitor`. `GET /help-center/search-misses?from&to`: most asked first.
+- Votes gain an optional `reason` (at most 300 characters, only with `"helpful": false`;
+  422 otherwise). `GET /articles/{id}/vote-reasons`.
+- Once a day with Cevanos: the last 30 days' ticket subjects (redacted), the search misses
+  and the article titles go to Cevanos; gaps need at least 3 examples and must not repeat
+  an article. `GET /help-center/gaps?state`, `POST /help-center/gaps/{id}/draft-article`
+  → 201 (a `draft` article through the normal article service; 409 if already drafted or
+  dismissed), `POST /help-center/gaps/{id}/dismiss` → 204.
+- Articles with 5 or more "not helpful" votes (and more than "helpful") in 30 days get a
+  suggested edit, at most 5 a night: `GET /articles/{id}/ai-edit-suggestion` (404 when
+  none). Never applied.
+
+## 2026-11-30: Duplicates and merge across languages
+
+Additive. Migration 0106. AI-native plan PR 16 (Feature 13). `GET /me` `ai_features` gains
+`cross_language` (needs `reply`). Needs Cevanos `POST /v1/duplicates/compare`; the existing
+`/v1/translate` is reused. The AI only suggests: nothing is merged without a person.
+
+- `GET /tickets/{id}/possible-duplicates` gains `ai_state`, `ai_reason`, `ai_pending`, and
+  per suggestion `by_ai`, `confidence`, `languages`. For the customer's open tickets in
+  another language (or an unknown one) that the keywords score below 3, at most the 10
+  newest, a background check is queued (never a wait on the page). A "same problem" answer
+  at 75% or more counts +3, with the reason "same problem (AI, Hindi → English), 88%: …".
+  Each pair is asked once for what was sent (stored with a hash); a new customer message
+  asks again. "Not a duplicate" hides the AI suggestion and stops the checks. Sent: each
+  ticket's subject and customer text (first and newest message), card numbers removed, at
+  most 2,000 characters; no names or emails. Without Cevanos: keyword suggestions as
+  before, `ai_state: locked`.
+- `POST /tickets/{id}/possible-duplicates/ai-check` → 202 (same body as the GET): ask again
+  now. Needs `reply`; the AI gate applies (409 `cevanos_not_connected` without Cevanos).
+- Merge across languages: the ticket's `language` becomes the language of the customer's
+  newest message, with a line ("Customer wrote in Hindi and English; replies in Hindi
+  (newest)"), and a job translates the copied customer messages (at most 20) into the
+  team's language. Originals are never changed. Unmerge removes the copies and their
+  translations.
+- Messages (`GET /tickets/{id}/messages`, the ticket) gain `translation` `{language, text,
+  from}` when one is stored, the team's language first.
+- `POST /messages/{id}/translate` `{"to": "en"}` (default the team's language) → `{language,
+  text, from, stored}`. Needs `reply`; the AI gate applies. Stored beside the message; a
+  stored one is returned with no new call.
+- `PATCH /tickets/{id}` gains `language` (the reply language, set by hand).
+- `GET`/`PUT /ai/team-language` `{language}` (default `en`); PUT needs `manage_ai`.
+- Erasing a customer deletes their translations and duplicate checks.
+
+## 2026-11-30: Weekly report summary
+
+Additive. Migration 0105. AI-native plan PR 14 (Feature 7). `GET /me` `ai_features` gains
+`weekly_summary` (needs `reports`). Needs Cevanos `POST /v1/summaries/report`.
+
+- The worker makes last week's summary (Monday to Sunday, the workspace's time zone) for
+  each workspace connected to Cevanos, on the chosen day and hour (default Monday 07:00).
+  Only numbers, team names and topics go to Cevanos; never a customer's or an agent's
+  name. A text with a number CeDesk didn't work out is not shown; the one suggestion is
+  dropped unless it points at a number of the summary. No usable answer: asked again every
+  hour for 24 hours. A week with under 5 tickets is "not enough data" (no Cevanos call).
+- `GET /reports/ai-summary?week=YYYY-MM-DD` → `{ai_state, reason, period: {from, to},
+  state, text, suggestion, numbers, created_at, updated_at}`; default the newest; 404 when
+  none. Needs `reports` and a role that sees every team (403). `ai_state` locked or off:
+  `text` and `suggestion` are null.
+- `POST /reports/ai-summary/regenerate` → 202 `{job_id, state}`; the AI gate applies; 429
+  within an hour of the last time.
+- `GET`/`PUT /reports/ai-summary/settings` `{day 1-7, hour 0-23}` (+ `timezone`); PUT needs
+  `manage_ai`.
+- Report schedules gain `include_ai_summary` (PATCH; default false): the summary goes at the
+  top of the email when the owner sees every team; missing, the email is sent as before.
+
+## 2026-11-30: Import mapping: tags and fields by hand, and AI suggestions
+
+Additive. Migration 0104. AI-native plan PR 11 (Feature 8). `GET /me` `ai_features` gains
+`import_mapping` (needs `settings`). Needs Cevanos `POST /v1/imports/map`.
+
+- Run options (`dry-run`, `run`) gain `tag_map {source tag: CeDesk tag | null}` and
+  `field_map {source field: CeDesk field key | null}`: rename a tag or field, or drop it
+  (null). Keys are matched as an import cleans them (`"VIP Customer"` is `vip-customer`);
+  anything not listed is kept as before. A field can't be mapped onto CeDesk's own
+  import fields (`more_tags`, `source_*`). Works without Cevanos.
+- `GET /imports/connections/{id}/discover` gains `ai: {state, reason, suggestions}`:
+  `state` is AI import mapping for you (`locked` without Cevanos); discover, the keyword
+  team guess, dry run and import work in every state.
+- `POST /imports/connections/{id}/ai-suggest` (Admin; locked without Cevanos; the AI gate
+  applies) → `{made_at, groups: [{source_id, team_id, confidence, reason, check}], tags:
+  [{source, cedesk, confidence, reason, check}], fields: [...]}`. Only names and types
+  go to Cevanos (the source's groups, and the tags and custom fields on its first page of
+  tickets, with a guessed type; CeDesk's teams, most used tags and ticket fields), never
+  ticket content. Suggestions for anything CeDesk didn't offer, or pointing at a team,
+  tag or field key that can't be used, are left out; `check` marks a confidence under
+  0.7. Kept on the connection; never applied: send the mapping you want with the run.
+
+## 2026-11-30: The "ask or tell" box
+
+Additive. Migration 0103. AI-native plan PR 10 (Feature 6). `GET /me` `ai_features` gains
+`ask`. Needs Cevanos `POST /v1/ask/classify` (`text`, `schema`, `names` (team and member
+ids and names), `today` → `{type, filter, report, change, reason}`) and `POST
+/v1/ask/phrase` (`question`, `numbers` → `text`).
+
+- `POST /ask {text (≤ 500)}` → `{id, type, message, filter, list_filter, count,
+  tickets[≤ 50], report, phrased_by_ai, change, proposal_id, reversible}`. Locked without
+  Cevanos; the AI gate applies; 30 a minute per person (429). Cevanos only turns the
+  sentence into an intent and never gets ticket or customer data; CeDesk checks it (ids
+  must be ones it offered; anything else is `unclear` or `refused` and nothing runs) and
+  runs it with your own rights and team scope:
+  - `search`: status, priority, team, assignee (a member, `me`, `none`), tag, VIP,
+    waiting, older than N hours. `list_filter` is the same as `GET /tickets` parameters
+    when the list has those filters.
+  - `question`: a report definition, as `POST /reports/run` takes it (needs `reports`,
+    403 otherwise). `message` is Cevanos's sentence from CeDesk's numbers; when it uses a
+    number CeDesk didn't work out, or phrasing fails, CeDesk's own sentence is shown
+    (`phrased_by_ai: false`).
+  - `change`: one of assign, team, priority, add or remove a tag, status pending or
+    resolved, on at most 200 tickets (422 above). Needs `bulk_edit` and that change's
+    right. Nothing changes until Confirm.
+- `POST /ask/{proposal_id}/confirm` → `{done, unchanged, failed: [{ticket_id, code,
+  message}], action_ids}`. Never locked (no AI call). Only the person who asked, within
+  30 minutes (410), once (409). Each ticket is changed as you through the ticket's own
+  rules; each changed one is in the AI action log (feature `ask`, no `autonomy`) with
+  Undo. Sentences are kept 30 days.
+
+## 2026-11-30: Test autonomy before switching it on
+
+Additive. Migration 0102. AI-native plan PR 9 (Feature W2). `GET /me` `ai_features` gains
+`simulation` (needs `manage_ai`). Needs nothing new from Cevanos.
+
+- `POST /ai/autonomy/simulate {settings: {kind: {level, limits}}, days (1-30, default 7)}`
+  → 202 `{id}`. Needs `manage_ai`; locked without Cevanos (409 `cevanos_not_connected`)
+  and while AI is off (409 `ai_off`); not stopped by the daily cap or used-up credits,
+  because it makes no Cevanos call. History mode only: the AI actions already stored in
+  the period go through the autonomy rules again with the proposed levels and limits
+  (kinds not given: as saved). Nothing is changed, sent or queued. One test per
+  workspace at a time (409).
+- `GET /ai/simulations/{id}` → `{state, mode, settings, period_start, period_end,
+  counters: {checked, would_execute, would_ask, would_suggest, would_off, blocked,
+  skipped, later_edited, later_rejected, later_undone, by_kind}, samples[≤ 200], ...}`.
+  `later_*` count the would-execute ones a person later edited, rejected or undid. The
+  ticket's facts (VIP, sentiment, first contact, reopens, team) are as they are now; the
+  hour is when the AI proposed it. Never locked.
+- `POST /ai/simulations/{id}/cancel` (409 when finished). Kept 30 days.
+
+## 2026-11-29: Today briefing and rules in plain words
+
+Additive. Migration 0101. AI-native plan PR 8 (Features 1 and 5). `GET /me`
+`ai_features` gains `briefing` and `nl_rules`. Needs Cevanos `POST /v1/briefings`
+(`numbers`, `period_hours` → `text`) and `POST /v1/rules/compose` (`text`, `event`,
+`format`, `names` → `rule`, `explanation`, `unsure`, `confidence`).
+
+- `GET /briefing?team_id&cursor` → `{state, built_at, summary, since: {handled,
+  solved_alone, handed_over, drafts_ready, auto_actions, undone}, needs_you: [{kind, id,
+  ticket_id, title, why, rank, actions: [{label, method, path}]}], next_cursor}`. The list
+  is read from CeDesk data each time (approvals waiting for you → SLA breached → SLA due
+  soon → low-confidence AI drafts → AI proposals → incidents → failed AI actions (AI
+  managers) → other drafts; at most 50, 20 a page), only tickets in your team that are
+  yours or nobody's. It loads while Cevanos is down; `state` then says why there is no
+  sentence. Opening it queues the sentence at most every 10 minutes (counts only go to
+  Cevanos).
+- `POST /rules/from-text {text (≤ 500), event?}` → `{rule, explanation, unsure, problems,
+  replay_id, replay_note, confidence}`. Needs `settings`, checked before Cevanos is
+  asked. Cevanos gets the sentence, the rule format and the team, ticket type and member
+  names, never ticket content. The rule goes through the normal checks (anything wrong is
+  in `problems`, nothing is created) and, when it passes, a replay on last week's tickets
+  starts (`replay_id`; `replay_note` when another replay is running). Nothing is saved.
+
+## 2026-11-29: Replies drafted in advance
+
+Additive. Migration 0100. AI-native plan PR 7 (Feature 2). `GET /me` `ai_features` gains
+`drafts_ahead`. Needs Cevanos `POST /v1/drafts` with `customer_text`, `conversation`,
+`language`, `candidates`, `examples` → `text`, `confidence`, `sources`.
+
+- About a minute after a customer writes (a new channel ticket, a customer reply, an
+  accepted chat), the AI drafts a reply for tickets that wait on you (open or pending,
+  the customer wrote last, not merged, not imported). Several messages in that minute: one
+  draft. Internal notes never go to Cevanos; card numbers are taken out. It may cite only
+  the up to 5 published articles CeDesk found and offered. Nothing is queued without a
+  Cevanos connection, while AI is off, or with reply autonomy Off.
+- The draft goes through reply autonomy: by default a suggestion (nothing is sent). It is
+  sent by itself, labelled, only when reply autonomy is Automatic, confidence is over the
+  limit and every safety check passed.
+- `GET /tickets/{id}/ai-draft` → `{draft: {id, body, confidence, confidence_band, sources,
+  state, ...} | null, state}` (`ready`, `none`, or `locked`/`off`/`paused`/...). Reading
+  it never needs Cevanos.
+- `POST /tickets/{id}/ai-draft/refresh` → 202 `{job_id}` (needs `reply`; the AI gate
+  applies).
+- `POST /tickets/{id}/ai-draft/{draft_id}/reject {reason: wrong_facts|tone|not_needed|
+  other, note}`.
+- `POST /tickets/{id}/messages` gains `ai_draft_id` (replies): sent as drafted (≤ 2 %
+  changed) the reply is labelled "Sent by AI" and counts `used`; changed, it is yours and
+  counts `edited`. A new customer message makes the waiting draft stale; drafts expire
+  after 24 hours.
+- Messages from `POST /tickets/{id}/messages` now include `sent_by_ai`, `ai_action_id`.
+- A draft is sent once: a second click, or a used draft with a new Idempotency-Key, gets
+  409 (the same key gives back the first reply). Approving or rejecting its suggestion in
+  `/ai/actions` closes the draft too.
+
+## 2026-11-29: AI autonomy and draft outcomes
+
+Additive. Migration 0099. AI-native plan PR 6 (Feature 4, G6). `GET /me` `ai_features`
+gains `autonomy`.
+
+- `GET /ai/autonomy`: per kind of action (`reply`, `note`, `tag`, `priority`, `type`,
+  `fields`, `route`, `assign`, `pending`, `close`, `merge`, `refund`): `level` (`off`,
+  `suggest`, `ask_first`, `automatic`; default `suggest`), `effective_level` (off without
+  Cevanos or while AI is off), `max_level` (`refund`, `merge`: `ask_first`), `limits`,
+  `locked`, `etag`, and a 90-day `track_record` (proposed, unchanged, edited, rejected,
+  expired, undone %). Needs `reports` or `manage_ai`.
+- `PUT /ai/autonomy/{kind} {level, limits}` (If-Match: the `etag`): raising or changing
+  limits needs `manage_ai` and a Cevanos connection (409 `cevanos_not_connected`);
+  lowering needs `manage_ai` or Supervisor and always works. 422 above `max_level` or for
+  a bad limit. Limits: `min_confidence` (default 0.8), `max_amount` + `currency`,
+  `never_vip`, `never_negative`, `never_first_contact`, `max_reopens`, `teams`, `hours`
+  (UTC). A failed limit or guardrail turns Automatic into Ask first. Audited
+  (`autonomy_changed`).
+- `POST /ai/actions/{id}/approve {text?}`: carry out a `suggested` or `awaiting_approval`
+  action as you; a reply or note may be edited first (then it has no AI label and counts
+  as `edited`). 409 when decided already, expired, or the kind was switched Off since.
+- `POST /ai/actions/{id}/reject {reason?}`.
+- Automatic actions run as "Cevanos AI (automatic)" with only that action's rights; their
+  events carry no `by`. Every one is logged, verified and undoable where possible.
+- `GET /ai/outcomes?from&to&group_by=kind|team`: used, edited, rejected, expired, undone,
+  open. Suggestions nobody acted on expire after 24 hours.
+- AI actions gain `outcome`, `outcome_reason`, `outcome_at` (database only for now).
+
+## 2026-11-29: AI action log, Undo and the "sent by AI" label
+
+Additive. Migration 0098. AI-native plan PR 5 (Feature A, G7). Never locked: works without
+Cevanos, and while AI is off or paused.
+
+- `GET /ai/actions?ticket_id&feature&state&from&to&cursor&limit`: what the AI did or
+  suggested, newest first: `kind`, `state`, `reason`, `confidence`, `sources`, `before`,
+  `after`, `reversible`, who decided, `verified_at`, who undid it. With `ticket_id`: anyone
+  who may see the ticket; without: `reports` or `manage_ai`.
+- `GET /ai/actions/{id}`; `GET /ai/actions/export.csv` (at most 10,000).
+- `POST /ai/actions/{id}/undo`: puts back the values the AI changed (tags, priority, type,
+  fields, team, assignee, status), as the person pressing it and without Cevanos; an AI
+  note is marked withdrawn. 409 `changed_since` (someone changed it since; `details` has
+  the value now: Undo never overwrites), 409 `not_reversible` (sent replies, merges,
+  refunds, or undone already), 410 `window_passed` (after 7 days). Audited (`undone`).
+- AI history outlives its ticket (archive, deletion); a privacy erase blanks its text
+  (erase `counts.ai_actions`).
+- Messages gain `sent_by_ai` and `ai_action_id` (thread). The portal's `author` adds
+  " · Sent by AI" and `sent_by_ai`; a reply email the AI sent says so above the signature.
+- Errors may now carry `details` beyond 422 (here: `changed_since`).
+
+## 2026-11-29: AI off switch, guardrails and health
+
+Additive. Migration 0097. AI-native plan PR 4. Never locked: works without Cevanos.
+
+- `GET /ai/off`, `PUT /ai/off {off, reason}`: switch every AI feature off (409 `ai_off`
+  everywhere, `GET /me` features `off`, queued AI work cancelled) or back on. Admins and
+  Supervisors switch off; only `manage_ai` switches on. Audited (`switched_off`,
+  `switched_on`).
+- `GET /ai/guardrails`, `PUT /ai/guardrails` (`manage_ai`, audited `guardrails_changed`):
+  `link_hosts`, `block_words`, `never_vip`, `never_negative`, `never_first_contact`,
+  `max_reopens` (default 2), `max_amount` + `currency` (default none). Every AI answer is
+  checked against them before CeDesk uses it: links only to the help center and these
+  hosts, no HTML, no `javascript:`/`data:` links, no encoded blobs, no block words, card
+  numbers removed; the AI never handles VIPs, upset customers, first contacts or tickets
+  reopened too often by itself.
+- `GET /ai/health`: `state`, `health` (`ok`, `down`, `credits_exhausted`), `since`,
+  `reason`, `next_check_at`, the last credit balance.
+- Bell notice `ai_paused` (no ticket) to Admins and roles with `ai`, once when AI pauses
+  (Cevanos down, or out of credits).
+- Background AI work: switched off → `cancelled`; out of credits → `skipped`; Cevanos down
+  → waits for it to come back.
+
+## 2026-11-29: AI usage, limits and the "manage AI" right
+
+Additive. Migration 0096. AI-native plan PR 3. Never locked: works without Cevanos.
+
+- `GET /ai/usage?from&to` (`format=csv` too): AI calls per UTC day and feature (`calls`,
+  `failed`, `credits`), today's count, the caps, and the last credit balance Cevanos
+  reported. Default the last 30 days, at most a year. Needs `reports` or `manage_ai`.
+- `GET /ai/settings`, `PUT /ai/settings {daily_cap, feature_caps}`: the workspace's daily
+  cap (default 200) and lower caps for single features (`{"draft": 50}`, keys from `GET /me`
+  `ai_features`). Over a feature's cap, that feature is 429 `ai_daily_cap` and `GET /me`
+  shows it `paused`; reads of Cevanos's stores are never capped. Changing needs
+  `manage_ai`; audited (area `ai`, action `caps_changed`).
+- New permission `manage_ai`: Admins, and custom roles with the new right `ai`
+  (`POST/PUT /roles` and `GET /roles` gain `ai`, default false). API keys never have it.
+- Audit area `ai`.
+- Bell notice `ai_low_credits` (no ticket) to Admins and roles with `ai`, once, when the
+  balance Cevanos reports falls under 10 % of the highest balance seen; again only after it
+  went back over that line. Notification kind `ai_paused` is reserved (PR 4).
+
+## 2026-11-27: AI foundation: AI switched off, paused, capped and recorded
+
+Additive. Migration 0095 (five new tables). AI-native plan PR 2.
+
+- New error codes on every AI route (summary, suggested reply, improve, translate, the AI
+  report card, the orders card), checked after the connection:
+  - 409 `ai_off`: an Admin switched AI off for the workspace (the switch's route comes later);
+  - 503 `ai_unavailable` with `Retry-After`: Cevanos failed 3 times within 5 minutes; AI is
+    paused until it answers again (checked every minute);
+  - 402 `ai_credits_exhausted`: Cevanos said the workspace has no AI credits left (also
+    when Cevanos answers 402 itself); checked again every 15 minutes;
+  - 429 `ai_daily_cap` with `Retry-After` (seconds to midnight UTC): today's AI calls are
+    used up (default 200 a day).
+  Reads of Cevanos's stores and numbers (orders, the real customer, the AI report card)
+  spend no credits: they still work when credits or the daily cap run out.
+- `GET /me` `ai_state` may now also be `off`, `down`, `credits_exhausted` or `daily_cap`;
+  `ai_features` states `off` and `paused` (with `reason`) appear accordingly.
+- The control center (`GET /ops/status`) has a new check `ai`: background AI jobs waiting,
+  failed in the last 24 hours, and workspaces whose Cevanos is paused.
+- To Cevanos: every AI call (summaries, rewrite, translate, drafts) now carries
+  `Idempotency-Key: ai:{id}`, and CeDesk reads an answer's optional `meta`
+  (`credits_used`, `credits_remaining`, `request_id`) and `GET /v1/me`
+  `data.credits_remaining`. Nothing breaks when Cevanos doesn't send them.
+
+## 2026-11-27: AI features listed and locked without Cevanos
+
+Additive. No migration. First step of the AI-native plan (`CEDESK_AI_TOP10_BUILD_PLAN.md`, PR 1).
+
+- `GET /me` gains `ai_state` (`ok`, `not_connected`, `key_unreadable`; later also `off`,
+  `down`, `credits_exhausted`) and `ai_features`: every AI feature by key, for the person
+  asking, each `{state, reason}`. Keys: the existing `summary`, `improve`, `translate`,
+  `draft`, `orders`, `contact`, `ai_report`, and the planned `drafts_ahead`, `autonomy`,
+  `handover_insights`, `briefing`, `simulation`, `ask`, `import_mapping`, `nl_rules`,
+  `learning`, `weekly_summary`, `help_gaps`, `cross_language`.
+- `state` is one of:
+  - `available`;
+  - `locked`: no working Cevanos connection. Show the feature disabled with `reason`
+    ("Available with Cevanos. ..."), not hidden;
+  - `no_access`: this person's role, or an API key, can't use it (e.g. a suggested reply for a
+    light agent, the AI report for an agent);
+  - `not_built`: planned, not in this version. Don't draw it. Each later release switches its
+    feature to a real state;
+  - later also `off` and `paused`.
+- `GET /me` `ai` is now true only when the connection's key can be read too (it was true for
+  any saved connection).
+- Every AI route goes through one gate (`service/ai_gate.py`). Answers are unchanged: 409
+  `cevanos_not_connected` without a connection, 409 `cevanos_refused` for an unreadable key,
+  403 for an API key on a feature for people. (AI6, the real customer behind a Cevanos chat,
+  has no route: it runs inside the Cevanos handover, which only happens when connected.)
+
+## 2026-11-27: Microsoft 365 mailbox delivery
+
+The worker polls connected inboxes and sends Microsoft-routed replies through Graph.
+Email settings show the last poll and receipt times and report when a connection needs
+attention. Deploy the API and worker together before enabling the connector.
+
+## 2026-11-26: "Longest waiting" ticket sort
+
+Additive. Migration 0093 (an index only).
+
+- `GET /tickets?sort=waiting`: tickets whose customer waits on us (`waiting_since` set, not
+  resolved) first, the one waiting longest on top; then every other ticket, most recently
+  updated first. Combine with `waiting=true` for only the waiting ones. Saved views may hold
+  `"sort": "waiting"`.
+- `GET /tickets` `counts.waiting`: how many unresolved tickets the customer waits on us for
+  (what `waiting=true` lists), ignoring the other filters like the other counts.
+
+## 2026-11-25: Connect a support address to Microsoft 365 (step B)
+
+New routes (Admin; `CEDESK_MICROSOFT_CLIENT_ID` and `_SECRET` must be set, else 409):
+
+- `GET /email/microsoft`: `{available, reason}`.
+- `POST /email-addresses/{id}/microsoft/connect`: `{authorize_url}`; open it in the browser.
+- `DELETE /email-addresses/{id}/microsoft`: disconnect (204).
+- `GET /microsoft/consent` and `GET /microsoft/callback`: Microsoft's redirects (no sign-in
+  needed, protected by a signed `state`). They end at
+  `<app_url>/settings/email?microsoft=<result>&address=<id>`; results: `connected`,
+  `denied`, `expired`, `wrong_tenant`, `tenant_taken`, `no_access`, `campaigns`,
+  `try_again`, `unavailable`.
+
+`EmailAddressOut` gains `microsoft` (`status`, `status_detail`, `connected_since`,
+`last_received_at`, `last_polled_at`; null for a normal address); `forward_to` is null for a
+connected address. Migration 0094 (a directory so one Microsoft company belongs to one
+workspace). Nothing reads or sends through Microsoft yet (the next step): until then an email
+queued for a connected address waits and is retried, and nothing arriving at it is read. Keep
+`CEDESK_MICROSOFT_CLIENT_ID` unset until that step is deployed.
+
+## 2026-11-25: Groundwork for Microsoft 365 email (step A)
+
+No new routes. Migration 0092 adds `hd_email_connection` (empty; nothing writes to it yet) and
+`hd_email_out.via` / `reply_to`. Nothing changes for any workspace: with no connection every
+email is queued and sent exactly as before. The sender is now chosen in one place
+(`service/email_route.py`). An address that has a connection (later) will have the forwarding
+check refused (409) and cannot be a campaign's From address.
+
+## 2026-11-25: The agent workspace
+
+Additive. Migration 0091.
+
+- `TicketRowOut` and `TicketOut` gain `waiting_since`: since when the customer waits for an
+  answer (their first message after the last agent or AI reply; null: not waiting). A
+  database trigger keeps it right for every way a message comes or goes.
+- `GET /tickets?waiting=true|false`: only (or none of the) unresolved tickets whose customer
+  wrote last. Saved views may hold `"waiting"`.
+- `GET /tickets/{id}/context`: the side panel in one call: the customer card, their other
+  open tickets, the open work on the ticket (tasks, approvals, AI proposals, child tickets,
+  incident, possible duplicates), and `needs`, what still holds it, as sentences.
+
+## 2026-11-25: The control center
+
+Additive. Migration 0090.
+
+- `GET /ops/status`: the server's health for its owner (differentiator #10): `overall` and
+  one entry per check (`api`, `database` with its migration against the code's, `worker`,
+  `virus_scanner`, `disk_uploads`, `disk_database`, `memory`, `cpu`, `backup`, `version`,
+  `outbox`, `cost`), each `ok`, `problem` or `skipped` with a sentence and its numbers.
+  404 unless `CEDESK_OPS_ADMIN_WORKSPACE` names the caller's workspace and the caller is
+  its Admin (signed in, not with a key: 403). Nothing calls home; the update check runs
+  only with `CEDESK_OPS_UPDATE_URL`.
+- New settings: `CEDESK_OPS_ADMIN_WORKSPACE`, `CEDESK_OPS_MONTHLY_COST`,
+  `CEDESK_OPS_BACKUP_STATUS_PATH`, `CEDESK_OPS_UPDATE_URL`, `CEDESK_OPS_DB_DATA_PATH`,
+  `CEDESK_GIT_COMMIT`. The api container now also gets `CEDESK_CLAMD_HOST` and mounts
+  `deploy/ops` read-only.
+- `deploy/backup.sh` writes `deploy/ops/last-backup.json` (`BACKUP_STATUS_DIR`) after every
+  run, on success and on failure. The worker records each finished pass
+  (`worker_heartbeat`).
+
+## 2026-11-25: The AI agent interface
+
+Additive. Migration 0089.
+
+- API keys gain access `ai_agent` (any AI agent, not only Cevanos; no Cevanos connection or
+  credits needed) and `team_ids` (`KeyBody`, `KeyOut`; ai_agent only; empty: every team).
+  Such a key reaches `/agent/...` and `GET /me` only (403 elsewhere), at most 120 requests a
+  minute per key within the workspace's key budget. Every call is audited (area
+  `ai_agent`, ids only).
+- Agent routes (contract 1; `X-CeDesk-Agent-Contract: 1` on every answer, another version
+  sent is 422): `GET /agent/tickets` (its teams' open and pending tickets, paged), `GET
+  /agent/tickets/{id}` (latest 50 customer/agent/AI messages with card numbers taken out,
+  no private notes, and a customer card without email or phone), `POST
+  /agent/tickets/{id}/proposals` (`reply`, `note` or `field_change`), `GET /agent/proposals`,
+  `POST /agent/tickets/{id}/action-requests` (an approval with no named approver), `POST
+  /agent/tickets/{id}/handover` (an internal note and back to the team's queue).
+- People: `GET /tickets/{id}/proposals`, `POST /proposals/{id}/approve` (optional `text`
+  for a reply: `edited_and_sent`; sent or applied the normal way, once: 409 after that),
+  `POST /proposals/{id}/reject` (optional `reason`). Undecided proposals expire after 24
+  hours (worker).
+- Event `proposal.decided` (`proposal: {id, kind, state, key_id}`); webhooks may now also
+  listen to `proposal.decided` and `approval.decided`.
+- Privacy: proposals are in the customer's export and blanked on erase (`ai_proposals`).
+- Developer guide: "The AI agent contract (version 1)"; sample: `scripts/sample_ai_agent.py`.
+
+## 2026-11-25: Incidents
+
+Additive. Migration 0088.
+
+- Incidents (`INC-12`): many tickets about one problem, handled once. New right
+  `manage_incidents` for Admins and Supervisors (not a custom-role right yet).
+- The worker, every 2 minutes: new open tickets with an active incident's topic or tag join
+  it ("Part of INC-12"); then, per workspace, the tickets created in the last
+  `window_minutes` (default 60) are counted by triage topic (not "General question") and by
+  tag, and a group of `threshold` (default 10) or more that no active incident covers
+  becomes a `suggested` incident. Admins and Supervisors get an `incident` notification.
+  Nothing is sent to customers. A ticket is in at most one active incident.
+- `GET /incidents` (by `state`, paged), `POST /incidents`, `GET /incidents/{id}`, `PATCH
+  /incidents/{id}` (title, owner, team, state `open` or `dismissed`), `POST
+  /incidents/{id}/tickets`, `DELETE /incidents/{id}/tickets/{ticket_id}`.
+- `POST /incidents/{id}/update` `{text, confirm}`: without `confirm`, the number of
+  customers it would reach; with it, one normal public reply per ticket (each its own
+  transaction), skipping erased customers and merged tickets. At most 2,000 tickets;
+  counts against the bulk request budget (429).
+- `POST /incidents/{id}/resolve` `{resolve_tickets, final_update?}`: the optional last
+  update, then each open ticket resolved the normal way (SLA, CSAT). 422 and nothing done
+  when tickets need a resolution receipt (#5).
+- `GET /tickets/{id}/incident`: the active incident a ticket is in, for anyone who reads it.
+- `GET`/`PUT /incident-settings` (Admin): `threshold` 3-1000, `window_minutes` 10-1440.
+- Events `incident.created`, `incident.updated`, `incident.resolved` (no ticket; payload
+  `incident: {id, number, label, title, state, tickets}`), also selectable on webhooks.
+  Audit area `incidents` (ids and counts only).
+
+## 2026-11-25: One customer, one issue
+
+Additive. Migration 0087.
+
+- `GET /tickets/{id}/possible-duplicates`: the same customer's other open or pending tickets
+  from the last `window_days` (default 7) that look like the same issue, at most 5, best
+  first, each with a `score` (3 or more: same order number +3, same topic +2, similar
+  subject +2, another channel +1) and its `reasons`. Only tickets the caller may see;
+  linked, merged, parent and child tickets are left out. Nothing is merged by itself.
+- `POST /tickets/{id}/possible-duplicates/{other_id}/dismiss` (204, `change_fields`): the
+  pair is never suggested again, from either ticket.
+- `POST /tickets/{id}/unmerge` (the rights of a merge): undoes the merge of this ticket within
+  30 days. The copies of its messages are removed from the ticket it went into (their files
+  go back to the originals), the open tasks, waiting approvals and loose files that moved
+  come back, and it gets its status from before the merge. 409 when it isn't merged, the
+  merge is older than 30 days or older than this change (no record), a customer on either
+  ticket was erased, or the ticket it went into was merged again. Audited (`tickets`,
+  `unmerged`, ids and counts only).
+- `GET /tickets/{id}/issue`: the ticket with its linked, child and merged-in tickets: one
+  `status`, one `owner` (the assignee of the oldest open ticket), the `tickets`, and one
+  timeline of their messages (newest first, paged with `cursor`, no system lines). A ticket
+  merged into this one has its messages here once (as copies).
+- `PUT /tickets/{id}/issue/owner` with `{assignee_id}`: assigns every open ticket of the
+  issue the normal way. If the caller can't change one, none changes (403).
+- `TriageSettingsIn` / `TriageSettingsOut` gain `duplicate_window_days` (1-30). Left out of
+  a `PUT`, the current value stays.
+- Every merge now keeps a record (`hd_merge`, ids only) so it can be undone. Merges made
+  before this change can't be undone.
+
 ## 2026-11-24: Fixes to resolution receipts and the portal (review)
 
 No new routes. No migration.

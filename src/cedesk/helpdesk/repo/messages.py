@@ -72,9 +72,11 @@ async def get_message(session: AsyncSession, message_id: UUID) -> Row | None:
         text(
             # Fixed strings only: MESSAGE_FILES is a constant.
             "SELECT m.id, m.kind, m.body, m.author_member_id, m.author_name, m.created_at, "  # noqa: S608
-            "m.email, m.recipients, m.channel_message_id, "
+            "m.email, m.recipients, m.channel_message_id, m.sent_by_ai, m.ai_action_id, "
             "(SELECT o.status FROM hd_email_out o WHERE o.message_id = m.id "
             " ORDER BY o.created_at DESC LIMIT 1) AS delivery, "
+            "(SELECT o.bounce_reason FROM hd_email_out o WHERE o.message_id = m.id "
+            " ORDER BY o.created_at DESC LIMIT 1) AS delivery_reason, "
             "coalesce((SELECT array_agg(x.member_id ORDER BY x.created_at, x.member_id) "
             "FROM hd_mention x WHERE x.message_id = m.id), '{}') AS mention_ids, "
             + MESSAGE_FILES
