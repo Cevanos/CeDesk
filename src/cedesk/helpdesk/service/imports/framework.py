@@ -52,7 +52,7 @@ import contextlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -63,7 +63,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.crypto import CannotOpen, Sealer
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import companies as company_rules
+from cedesk.helpdesk.domain import import_map as map_rules
 from cedesk.helpdesk.domain import import_readiness as readiness
+from cedesk.helpdesk.domain import import_verify as verify
 from cedesk.helpdesk.domain import imports as rules
 from cedesk.helpdesk.domain import paging
 from cedesk.helpdesk.domain import saved_replies as reply_rules
@@ -88,6 +91,7 @@ from cedesk.helpdesk.domain.portal import normalise_email
 from cedesk.helpdesk.repo import archive as archive_repo
 from cedesk.helpdesk.repo import attachments as attach_repo
 from cedesk.helpdesk.repo import auth as auth_repo
+from cedesk.helpdesk.repo import companies as company_repo
 from cedesk.helpdesk.repo import imports as repo
 from cedesk.helpdesk.repo import saved_replies as reply_repo
 from cedesk.helpdesk.repo import ticket_tools as tools_repo
@@ -201,6 +205,12 @@ class RunView:
     retry_attempts: int = 0  # failed tries of the page it is on (P0-2)
     outcome: str = "in_progress"  # rules.OUTCOMES (P0-3)
     report: dict[str, Any] = field(default_factory=dict)
+    open_checks: int = 0  # record checks with problems, not accepted (PDF 04)
+    signed_off_at: datetime | None = None
+    signed_off_by_id: UUID | None = None
+    signed_off_by: str | None = None
+    sign_off_note: str | None = None
+    accepted_exceptions: int | None = None
 
 
 @dataclass(frozen=True)
@@ -240,6 +250,9 @@ class HistoryItem:
     sync_on: bool
     last_sync_at: datetime | None
     last_error: str | None
+    signed_off_at: datetime | None = None
+    signed_off_by_id: UUID | None = None
+    signed_off_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -308,6 +321,12 @@ def _run_view(row: Mapping[Any, Any]) -> RunView:
         retry_attempts=int(row.get("retry_attempts") or 0),
         outcome=_outcome(row, report),
         report=report,
+        open_checks=int(row.get("open_checks") or 0),
+        signed_off_at=row.get("signed_off_at"),
+        signed_off_by_id=row.get("signed_off_by"),
+        signed_off_by=row.get("signed_off_by_name"),
+        sign_off_note=row.get("sign_off_note"),
+        accepted_exceptions=row.get("accepted_exceptions"),
     )
 
 
@@ -360,6 +379,13 @@ async def _open(
         raise Invalid(str(exc)) from None
     except ObjectMissing:
         raise Invalid("The uploaded file is no longer stored. Upload it again.") from None
+
+
+async def open_connector(
+    importers: Importers, workspace_id: UUID, row: Mapping[Any, Any]
+) -> SourceConnector:
+    """Open a stored connection for another import service."""
+    return await _open(importers, workspace_id, row)
 
 
 def _hint(credentials: Mapping[str, Any]) -> str | None:
@@ -600,6 +626,47 @@ async def discover(
     )
 
 
+@dataclass(frozen=True)
+class SourceNames:
+    """What AI import mapping (Feature 8) may send: names and types, never content."""
+
+    source: str
+    groups: list[GroupView]
+    tags: list[str]  # cleaned as an import makes them, most used first
+    fields: list[tuple[str, str]]  # (cleaned key, guessed type)
+
+
+async def source_names(
+    sm: Sessionmaker, importers: Importers, caller: Caller, connection_id: UUID
+) -> SourceNames:
+    """The source's groups, and the tags and custom fields its first page of tickets uses."""
+    require(caller, Action.settings)
+    ws = caller.workspace_id
+    async with workspace_session(sm, ws) as s:
+        row = await _connection(s, connection_id)
+    if row["state"] == "closed":
+        raise Conflict("This connection was closed. Connect again.")
+    connector = await _open(importers, ws, row)
+    groups = await _asked(connector.groups())
+    page = await _asked(connector.page("tickets", None))
+    tags: dict[str, int] = {}
+    values: dict[str, list[Any]] = {}
+    for ticket in page.items:
+        for raw in ticket.tags:
+            tag = rules.tag_of(raw)
+            if tag:
+                tags[tag] = tags.get(tag, 0) + 1
+        for key, value in ticket.fields.items():
+            name = rules.field_key(key)
+            if name and name not in rules.OWN_FIELDS:
+                values.setdefault(name, []).append(value)
+    async with workspace_session(sm, ws) as s:
+        views = await _group_views(s, groups)
+    most = sorted(tags, key=lambda k: (-tags[k], k))[: map_rules.TAGS_MAX]
+    fields = [(k, map_rules.guess_kind(v)) for k, v in list(values.items())[: map_rules.FIELDS_MAX]]
+    return SourceNames(str(row["source"]), views, most, fields)
+
+
 def _warnings(connector: Any) -> list[str]:
     found = getattr(connector, "warnings", None)
     return list(found()) if callable(found) else []
@@ -753,6 +820,10 @@ async def cutover(sm: Sessionmaker, caller: Caller, run_id: UUID) -> Cutover:
         unknown_agent_messages=int(tickets.get("unknown_agent_messages") or 0),
         open_without_team=without_team,
         verified_addresses=addresses,
+        open_checks=int(row["open_checks"] or 0),
+        signed_off_at=row["signed_off_at"],
+        signed_off_by=row["signed_off_by_name"],
+        accepted_exceptions=row["accepted_exceptions"],
     )
     checks = readiness.cutover_checks(facts, datetime.now(UTC))
     return Cutover(run_id, row["source"], readiness.ready(checks), checks)
@@ -862,6 +933,170 @@ async def dismiss_failure(
     if found is None:  # the run was deleted meanwhile
         raise NotFound("No such failure on this run.")
     return _failure_view(found)
+
+
+# Record checks and sign-off (PDF 04)
+
+
+@dataclass(frozen=True)
+class Problem:
+    kind: str  # verify.PROBLEMS
+    expected: Any  # what the source had, as CeDesk maps it
+    saved: Any  # what CeDesk holds
+    changed_since_import: bool  # fine at import, different now: changed in CeDesk since
+    note: str | None
+
+
+@dataclass(frozen=True)
+class RecordCheckView:
+    id: UUID
+    ticket_id: UUID
+    ticket_number: int
+    ticket_subject: str
+    external_id: str
+    state: str  # open | accepted
+    checked_at: datetime
+    problems: list[Problem]
+
+
+@dataclass(frozen=True)
+class RecordCheckPage:
+    checks: list[RecordCheckView]
+    next_cursor: str | None
+
+
+@dataclass(frozen=True)
+class Recheck:
+    run_id: UUID
+    checked: int  # tickets read again
+    with_problems: int
+    open: int
+    changed_since_import: int
+
+
+async def record_checks(
+    sm: Sessionmaker,
+    caller: Caller,
+    run_id: UUID,
+    *,
+    state: str | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> RecordCheckPage:
+    """The run's imported tickets whose saved record doesn't match what the source said,
+    last checked first. Only tickets with a problem are listed."""
+    require(caller, Action.settings)
+    before = None
+    if cursor:
+        try:
+            before = paging.decode_time(cursor, "import_check")
+        except paging.CursorError as exc:
+            raise Invalid(str(exc)) from None
+    async with workspace_session(sm, caller.workspace_id) as s:
+        if await repo.run(s, run_id) is None:
+            raise NotFound("No such run.")
+        rows = await repo.checks(s, run_id, state=state, before=before, limit=limit + 1)
+    page, next_cursor = paging.time_page(rows, limit, "import_check")
+    return RecordCheckPage(checks=[_check_view(r) for r in page], next_cursor=next_cursor)
+
+
+def _check_view(r: Mapping[Any, Any]) -> RecordCheckView:
+    changed = set(r["changed"] or ())
+    problems = [
+        Problem(
+            kind=kind, expected=r["expected"].get(kind), saved=r["saved"].get(kind),
+            changed_since_import=kind in changed,
+            note=verify.CHANGED_SINCE_IMPORT if kind in changed else None,
+        )
+        for kind in r["problems"]
+    ]  # fmt: skip
+    return RecordCheckView(
+        id=r["id"], ticket_id=r["ticket_id"], ticket_number=r["ticket_number"],
+        ticket_subject=r["ticket_subject"], external_id=r["external_id"], state=r["state"],
+        checked_at=r["checked_at"], problems=problems,
+    )  # fmt: skip
+
+
+RECHECK_BATCH = 500  # tickets read again per query
+
+
+async def recheck(sm: Sessionmaker, caller: Caller, run_id: UUID) -> Recheck:
+    """Reads again what CeDesk holds now for every ticket the run last wrote, against what
+    the source said then. A problem that wasn't there at import is labelled "changed in
+    CeDesk since import"; a ticket that is fine now loses its row."""
+    require(caller, Action.settings)
+    ws = caller.workspace_id
+    checked = 0
+    async with workspace_session(sm, ws) as s:
+        if await repo.run(s, run_id) is None:
+            raise NotFound("No such run.")
+    after: UUID | None = None
+    while True:  # one transaction per batch: a large import never holds one long one
+        async with workspace_session(sm, ws) as s:
+            rows = await repo.run_checked(s, run_id, after=after, limit=RECHECK_BATCH)
+            if not rows:
+                break
+            after = rows[-1]["ticket_id"]
+            saved = await repo.saved_now(s, [r["ticket_id"] for r in rows])
+            fine: list[UUID] = []
+            for r in rows:
+                want, have = r["checked"].get("expected") or {}, _saved(saved[r["ticket_id"]])
+                problems = verify.compare(want, have)
+                if not problems:
+                    fine.append(r["ticket_id"])
+                    continue
+                changed = verify.changed_since_import(problems, r["checked"].get("problems") or ())
+                await repo.put_check(
+                    s, ws, run_id, r["ticket_id"], r["source_id"], expected=want, saved=have,
+                    problems=problems, changed=changed,
+                )  # fmt: skip
+            await repo.clear_checks(s, fine, run_id=run_id)
+            checked += len(rows)
+    async with workspace_session(sm, ws) as s:
+        counts = await repo.check_counts(s, run_id)
+    return Recheck(run_id=run_id, checked=checked, **counts)
+
+
+async def sign_off(
+    sm: Sessionmaker, caller: Caller, run_id: UUID, *, note: str | None, accept_exceptions: bool
+) -> RunView:
+    """An Admin signs the import off, once. With open record checks or open failures, only
+    with `accept_exceptions` and a note saying why: the checks are then accepted and their
+    number recorded. "We're live" (sync-stop) doesn't need it; the checklist shows it."""
+    require(caller, Action.settings)
+    ws = caller.workspace_id
+    said = (note or "").strip() or None
+    async with workspace_session(sm, ws) as s:
+        row = await repo.run(s, run_id)
+        if row is None:
+            raise NotFound("No such run.")
+        if row["signed_off_at"] is not None:
+            raise Conflict("This import is signed off already.")
+        if row["state"] != "done":
+            raise Conflict("The import hasn't finished. Sign it off when it has.")
+        exceptions = int(row["open_checks"] or 0) + int(row["open_failures"] or 0)
+        if exceptions and not accept_exceptions:
+            raise Conflict(
+                f"{exceptions} {'exception is' if exceptions == 1 else 'exceptions are'} open "
+                "(record checks or failures). Fix them, or accept them with a note."
+            )
+        if exceptions and said is None:
+            raise Conflict("Accepting exceptions needs a note saying why.")
+        if not await repo.sign_off(s, run_id, caller.member_id, said, exceptions):
+            raise Conflict("This import is signed off already.")
+        if exceptions:
+            await repo.accept_checks(s, run_id)
+        await repo.add_event(
+            s, ws, row["connection_id"], "signed_off", run_id=run_id,
+            member_id=caller.member_id, detail={"accepted_exceptions": exceptions},
+        )  # fmt: skip
+        await audit.record(
+            s, caller, Area.imports, "signed_off", f"Import from {rules.label(row['source'])}",
+            target_id=run_id, detail={"accepted_exceptions": exceptions, "has_note": bool(said)},
+        )  # fmt: skip
+        found = await repo.run(s, run_id)
+    assert found is not None
+    return _run_view(found)
 
 
 async def resume_run(
@@ -1063,7 +1298,8 @@ async def history(
                 started_at=r["started_at"], finished_at=r["finished_at"],
                 kinds=list(r["options"].get("kinds", rules.KINDS)), counts=dict(r["counts"]),
                 sync_on=bool(r["sync_on"]), last_sync_at=r["last_sync_at"],
-                last_error=r["last_error"],
+                last_error=r["last_error"], signed_off_at=r["signed_off_at"],
+                signed_off_by_id=r["signed_off_by"], signed_off_by=r["signed_off_by_name"],
             )
             for r in page
         ],
@@ -1103,6 +1339,8 @@ class _Ctx:
     status_map: Mapping[str, str]
     group_names: Mapping[str, str]
     store: ObjectStore
+    tag_map: Mapping[str, str | None] = field(default_factory=dict)
+    field_map: Mapping[str, str | None] = field(default_factory=dict)
     update_existing: bool = False  # a sync look: tickets already here get their new messages
     cfg: triage.Config | None = None
     members: dict[str, Row | None] = field(default_factory=dict)
@@ -1284,7 +1522,8 @@ async def _slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: flo
     ctx = _Ctx(
         sm=sm, ws=ws, run_id=run_id, source=run["source"], started_by=run["started_by"],
         team_map=chosen.team_map, status_map=connector.status_map, group_names=groups,
-        store=importers.store, update_existing=True,
+        store=importers.store, update_existing=True, tag_map=chosen.tag_map,
+        field_map=chosen.field_map,
     )  # fmt: skip
     noter = _isolating(connector, ctx, run, importers.retry)
     cursor: dict[str, Any] = dict(run["cursor"])
@@ -1397,7 +1636,8 @@ async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline
     ctx = _Ctx(
         sm=sm, ws=ws, run_id=run_id, source=run["source"], started_by=run["started_by"],
         team_map=chosen.team_map, status_map=connector.status_map, group_names=groups,
-        store=importers.store, update_existing=True,
+        store=importers.store, update_existing=True, tag_map=chosen.tag_map,
+        field_map=chosen.field_map,
     )  # fmt: skip
     noter = _isolating(connector, ctx, run, importers.retry)
     mark: dict[str, Any] = dict((run["cursor"] or {}).get("sync") or {})
@@ -1734,9 +1974,17 @@ async def _contact(s: AsyncSession, ctx: _Ctx, contact: Contact) -> UUID:
         )
         await repo.put_map(s, ctx.ws, ctx.source, "contact", contact.external_id, found)
         phone = (contact.phone or "").strip()[:50] or None
-        organization = (contact.organization or "").strip()[:200] or None
-        if phone or organization:
-            await repo.contact_details(s, found, phone=phone, organization=organization)
+        if phone:
+            await repo.contact_details(s, found, phone=phone)
+        organization = company_rules.tidy(contact.organization or "")
+        if organization and await company_repo.can_take_company(s, found):
+            company = await company_repo.ensure(
+                s, ctx.ws, organization, cap=company_rules.MAX_COMPANIES
+            )
+            if company is not None:
+                await company_repo.link_if_none(s, company, found)
+            else:
+                rules.loss("company_over_limit")
     ctx.contacts[contact.external_id] = found
     return found
 
@@ -1903,7 +2151,9 @@ async def _refresh(
     if fresh:
         await triage.retriage(s, ticket_id, cfg=cfg)
         stats["new_messages"] += len(fresh)
-    notes = await _apply_source_changes(s, ctx, ticket_id, t, resolved_at, messages, last)
+    notes, now, synced = await _apply_source_changes(
+        s, ctx, ticket_id, t, resolved_at, messages, last
+    )
     if notes:
         await repo.insert_message(
             s, workspace_id=ctx.ws, ticket_id=ticket_id, kind="system",
@@ -1911,6 +2161,14 @@ async def _refresh(
             created_at=datetime.now(UTC), author_member_id=None, author_name=None,
             channel_message_id=None,
         )  # fmt: skip
+    # Its record check is replaced: the old problem goes. A value the sync left as it is (a
+    # CeDesk change the source didn't change again) isn't a problem; a recheck shows it.
+    await repo.clear_checks(s, [ticket_id], run_id=ctx.run_id)  # other runs' rows stay
+    with rules.collecting(rules.Losses()):  # already counted when the ticket was imported
+        now["check"] = await _check(
+            s, ctx, ticket_id, t, messages, skip={"status", "priority", "tags", "fields"} - synced
+        )
+    await repo.put_seen(s, ctx.ws, ticket_id, now)
     touched = bool(fresh or notes)
     if touched:  # a status-only change is an update too
         stats["updated"] += 1
@@ -1925,8 +2183,8 @@ def _seen_values(t: Ticket, ctx: _Ctx) -> dict[str, Any]:
         "assignee": (t.assignee_email or "").strip().lower() or None,
         "group": t.group_id,
         "subject": rules.subject(t.subject),
-        "tags": rules.clean_tags(t.tags, ctx.source),
-        "fields": _fields(t, ctx.source),
+        "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map),
+        "fields": _fields(t, ctx),
     }
 
 
@@ -1938,10 +2196,11 @@ async def _apply_source_changes(
     resolved_at: datetime | None,
     messages: Sequence[Message],
     last: datetime,
-) -> list[str]:
+) -> tuple[list[str], dict[str, Any], set[str]]:
     """Applies what changed in the source since it was last read, and only that (P1-10,
-    `rules.sync_decision`), then records what the source shows now. Returns the words of
-    the system line ("" when nothing changed)."""
+    `rules.sync_decision`). Returns the words of the system line (none when nothing
+    changed), what the source shows now (for `hd_import_seen`, written by the caller), and
+    which of status, priority, tags and fields the source changed."""
     with rules.collecting(rules.Losses()):  # already counted when the ticket was imported
         now = _seen_values(t, ctx)
     before = await repo.seen(s, ticket_id)
@@ -2006,8 +2265,47 @@ async def _apply_source_changes(
         first_reply_at=next((m.created_at for m in messages if m.kind == "agent"), None),
         updated_at=max(t.updated_at or t.created_at, last),
     )  # fmt: skip
-    await repo.put_seen(s, ctx.ws, ticket_id, now)
-    return notes
+    synced = {k for k in ("status", "priority") if k in plan.apply}
+    if plan.tags_added or plan.tags_removed:
+        synced.add("tags")
+    if plan.fields_set or plan.fields_removed:
+        synced.add("fields")
+    return notes, now, synced
+
+
+async def _check(
+    s: AsyncSession,
+    ctx: _Ctx,
+    ticket_id: UUID,
+    t: Ticket,
+    kept: Sequence[Message],
+    *,
+    skip: Collection[str] = (),
+) -> dict[str, Any]:
+    """The ticket's record check (PDF 04), in the page's transaction: what the source gave
+    against what was saved (one read of counts, no message text). A ticket with problems
+    gets a row in `hd_import_check`. Returns what `hd_import_seen` keeps for a recheck."""
+    want = verify.expected(
+        t, kept, status=rules.status(t.status, ctx.status_map),
+        priority=rules.priority(t.priority),
+        tags=rules.all_tags(t.tags, ctx.source, ctx.tag_map), fields=_fields(t, ctx),
+    )  # fmt: skip
+    have = _saved((await repo.saved_now(s, [ticket_id]))[ticket_id])
+    problems = verify.compare(want, have, skip=skip)
+    if problems:
+        await repo.put_check(
+            s, ctx.ws, ctx.run_id, ticket_id, t.external_id, expected=want, saved=have,
+            problems=problems,
+        )  # fmt: skip
+    return {"run": str(ctx.run_id), "expected": want, "problems": problems}
+
+
+def _saved(row: Mapping[Any, Any]) -> dict[str, Any]:
+    return verify.saved(
+        messages=int(row["messages"]), attachments=int(row["attachments"]),
+        links=int(row["links"]), status=row["status"], priority=row["priority"],
+        tags=list(row["tags"] or []), fields=dict(row["fields"] or {}), csat=bool(row["csat"]),
+    )  # fmt: skip
 
 
 async def _link(s: AsyncSession, ctx: _Ctx, ticket_id: UUID, t: Ticket) -> None:
@@ -2042,15 +2340,15 @@ def _joined(values: Sequence[str]) -> str:
     return ", ".join(dict.fromkeys(v.strip() for v in values if v and v.strip()))
 
 
-def _fields(t: Ticket, source: str) -> dict[str, str]:
+def _fields(t: Ticket, ctx: _Ctx) -> dict[str, str]:
     """The ticket's custom fields, plus what CeDesk has no column for, so nothing the source
     gave is lost: tags past CeDesk's 20 (`more_tags`), the source's ticket type, its address
     in the source, who was copied or followed it, its links to other tickets, and its own
     SLA (CeDesk's SLA policies apply on top; these are the source's history). Agents see
     them; the portal never shows them."""
-    out = rules.clean_fields(t.fields)
+    out = rules.map_fields(rules.clean_fields(t.fields), ctx.field_map)
     extra = {
-        "more_tags": rules.more_tags(t.tags, source),
+        "more_tags": rules.more_tags(t.tags, ctx.source, ctx.tag_map),
         "source_type": t.ticket_type,
         "source_url": t.source_url,
         "source_cc": _joined(t.cc),
@@ -2091,8 +2389,8 @@ async def _ticket(
             "assignee_id": assignee["id"] if assignee else None,
             "contact_id": contact_id,
             "channel": rules.channel(t.channel),
-            "fields": _fields(t, ctx.source),
-            "tags": rules.clean_tags(t.tags, ctx.source),
+            "fields": _fields(t, ctx),
+            "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map),
             "first_reply_at": next((m.created_at for m in messages if m.kind == "agent"), None),
             "resolved_at": resolved_at,
             "created_at": t.created_at,
@@ -2139,7 +2437,9 @@ async def _ticket(
     await repo.contact_since(s, contact_id, t.created_at)
     await _link(s, ctx, ticket_id, t)
     with rules.collecting(rules.Losses()):  # counted once, above
-        await repo.put_seen(s, ctx.ws, ticket_id, _seen_values(t, ctx))
+        values = _seen_values(t, ctx)
+        values["check"] = await _check(s, ctx, ticket_id, t, messages)
+    await repo.put_seen(s, ctx.ws, ticket_id, values)
     return ticket_id
 
 

@@ -11,6 +11,7 @@ from pydantic import (
     StrictInt,
     StrictStr,
     StringConstraints,
+    computed_field,
     model_validator,
 )
 
@@ -112,9 +113,15 @@ class ContactIn(Body):
     name: Name
 
 
+class TicketContactIn(ContactIn):
+    company_id: UUID | None = Field(
+        default=None, description="Set only when the customer has no company yet."
+    )
+
+
 class TicketIn(Body):
     subject: Subject
-    contact: ContactIn
+    contact: TicketContactIn
     description: Text | None = Field(default=None, description="The customer's first message.")
     priority: Priority = Priority.medium
     channel: Channel = Channel.web
@@ -137,10 +144,14 @@ class TicketPatch(Body):
     fields: dict[str, FieldValue] | None = Field(default=None, max_length=30)
     add_tags: list[Tag] = Field(default=[], max_length=20)
     remove_tags: list[Tag] = Field(default=[], max_length=20)
+    language: str | None = Field(
+        default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$",
+        description="The language replies are written in, e.g. hi or en (set by hand).",
+    )  # fmt: skip
 
     @model_validator(mode="after")
     def no_null_for_required(self) -> Self:
-        for name in ("subject", "status", "priority", "fields"):
+        for name in ("subject", "status", "priority", "fields", "language"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
         return self
@@ -149,11 +160,24 @@ class TicketPatch(Body):
         return self.model_dump(exclude_unset=True, mode="python")
 
 
+class CompanyBrief(BaseModel):
+    id: UUID
+    name: str
+
+
+class CompanyCard(CompanyBrief):
+    member_count: int
+    open_tickets: int
+    total_tickets: int
+
+
 class ContactOut(BaseModel):
     id: UUID
     name: str
     email: str
     vip: bool
+    company_id: UUID | None = None
+    company: CompanyBrief | None = None
 
 
 class ContactCard(ContactOut):
@@ -164,9 +188,14 @@ class ContactCard(ContactOut):
     )
     csat_count: int = 0
     phone: str | None = Field(default=None, description="From an import, when the source had it.")
-    organization: str | None = Field(
-        default=None, description="The customer's company in the old help desk (imports)."
+
+    @computed_field(  # type: ignore[prop-decorator]
+        json_schema_extra={"deprecated": True},
+        description="Deprecated: the company's name, null without one. Use `company`.",
     )
+    @property
+    def organization(self) -> str | None:
+        return self.company.name if self.company is not None else None
 
 
 class CsatOut(BaseModel):
@@ -243,9 +272,10 @@ class SlaClockOut(BaseModel):
     target_minutes: int
     due_at: datetime
     stopped_at: datetime | None = Field(description="The reply or resolution; null while running.")
-    state: Literal["on_track", "close", "breached", "met"] = Field(
+    state: Literal["on_track", "close", "breached", "met", "no_reply"] = Field(
         description="close: under 25% of the target left. breached stays after the reply. "
-        "met: done in time."
+        "met: done in time. no_reply (first-reply clock only): resolved in time without any "
+        "agent reply, so neither met nor breached."
     )
     minutes_left: float = Field(description="Business minutes; negative once overdue.")
 
@@ -296,6 +326,11 @@ class TicketRowOut(BaseModel):
     parent_id: UUID | None
     merged_into_id: UUID | None
     child_count: int
+    waiting_since: datetime | None = Field(
+        default=None,
+        description="Since when the customer has waited for an answer (their first "
+        "message after the last agent or AI reply); null: not waiting on us.",
+    )
     jira_keys: list[str] = Field(
         default_factory=list,
         description="The Jira issues linked to the ticket (ABC-123), by key; [] for none.",
@@ -318,6 +353,13 @@ class MessageFileOut(BaseModel):
     )
 
 
+class MessageTranslationOut(BaseModel):
+    language: str = Field(description="The language it was translated into, e.g. en.")
+    text: str
+    from_: str | None = Field(default=None, alias="from", serialization_alias="from",
+                              description="The language Cevanos found, when it said.")  # fmt: skip
+
+
 class MessageOut(BaseModel):
     id: UUID
     kind: str
@@ -330,6 +372,16 @@ class MessageOut(BaseModel):
         default=None, description="Email messages: from, to, cc, message_id."
     )
     channel_message_id: str | None = None
+    sent_by_ai: bool = Field(
+        default=False,
+        description="Sent by the AI, or an AI draft sent unchanged: show the AI label.",
+    )
+    ai_action_id: UUID | None = Field(default=None, description="Its row in `GET /ai/actions`.")
+    translation: MessageTranslationOut | None = Field(
+        default=None,
+        description="A stored translation (AI), the team's language first. The original "
+        '`body` is never replaced: show the translation under it with "show original".',
+    )
     recipients: dict[str, list[str]] | None = Field(
         default=None,
         description="Imported messages: who the old help desk says it was addressed to "
@@ -338,14 +390,19 @@ class MessageOut(BaseModel):
     attachments: list[MessageFileOut] = Field(
         default=[], description="Files sent with it (by the agent, or in the customer's email)."
     )
-    delivery: Literal["pending", "sent", "failed"] | None = Field(
+    delivery: Literal["pending", "sent", "failed", "bounced"] | None = Field(
         default=None,
         description="Replies on email tickets: whether the email went out. "
-        "pending: queued or retrying; sent; failed: gave up (see the ticket's system line).",
+        "pending: queued or retrying; sent; failed: gave up (see the ticket's system line); "
+        "bounced: the customer's mail server refused it (see `delivery_reason`).",
+    )
+    delivery_reason: str | None = Field(
+        default=None, description="bounced: the mail server's reason, as it wrote it."
     )
 
 
 class TicketOut(TicketRowOut):
+    company: CompanyCard | None = None
     can_edit: bool = Field(
         default=True,
         description="False: show the ticket read-only (notes still allowed), with "
@@ -384,6 +441,9 @@ class Counts(BaseModel):
     pending: int
     resolved: int
     snoozed: int = Field(default=0, description="Of the Pending ones, how many are snoozed.")
+    waiting: int = Field(
+        default=0, description="Unresolved tickets whose customer waits on us (`waiting=true`)."
+    )
 
 
 class TicketListOut(BaseModel):
@@ -400,12 +460,21 @@ class ContactPatch(Body):
 
     name: Name | None = None
     vip: bool | None = None
+    organization: Annotated[str, StringConstraints(max_length=200)] | None = Field(
+        default=None,
+        json_schema_extra={"deprecated": True},
+        description="Deprecated: a company name, the contact moves to the company of that name "
+        "(made when new); null or blank: no company. Can't be sent with `company_id`.",
+    )
+    company_id: UUID | None = None
 
     @model_validator(mode="after")
     def no_nulls(self) -> Self:
         for name in self.model_fields_set:
-            if getattr(self, name) is None:
+            if name not in ("company_id", "organization") and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
+        if "organization" in self.model_fields_set and "company_id" in self.model_fields_set:
+            raise ValueError("organization and company_id can't be changed together")
         return self
 
 

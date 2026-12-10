@@ -65,6 +65,7 @@ async def test_a_rule_replay_counts_keeps_examples_and_changes_nothing(
     assert started.status_code == 202, started.text
     body = started.json()
     assert body["state"] == "queued" and body["kind"] == "rule" and body["name"] == "Refunds"
+    assert body["team_counts"] == {} and body["event"] is None  # sandbox-only fields
     busy = await client.post(f"{R}/{r['id']}/replay", headers=w["h"], json={})
     assert busy.status_code == 409
 

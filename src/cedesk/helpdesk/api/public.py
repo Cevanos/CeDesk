@@ -166,6 +166,9 @@ class VoteIn(Body):
     locale: Annotated[str | None, StringConstraints(max_length=11)] = Field(
         default=None, description="The language of the page voted on."
     )
+    reason: Annotated[str | None, StringConstraints(max_length=300)] = Field(
+        default=None, description='Why it didn\'t help (only with "helpful": false).'
+    )
 
 
 _NO_CENTER: dict[int | str, dict[str, Any]] = {404: {"description": "Unknown workspace"}}
@@ -190,10 +193,20 @@ async def help_center(
     cursor: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     locale: Annotated[str | None, Query(max_length=11, description=LOCALE_HELP)] = None,
+    visitor: Annotated[
+        str | None,
+        Query(
+            min_length=8,
+            max_length=100,
+            description="The page's random visitor id (as "
+            "for votes). A search that finds nothing is kept with it hashed; never an IP.",
+        ),
+    ] = None,
 ) -> HelpCenterOut:
     found = await articles.help_center(
-        sm, workspace, q=q, category_id=category_id, cursor=cursor, limit=limit, locale=locale
-    )
+        sm, workspace, q=q, category_id=category_id, cursor=cursor, limit=limit, locale=locale,
+        visitor=visitor,
+    )  # fmt: skip
     return HelpCenterOut(
         workspace_name=found.workspace_name,
         indexable=found.indexable,
@@ -236,8 +249,9 @@ async def public_article(
 )
 async def vote(workspace: str, article_id: UUID, body: VoteIn, sm: SessionmakerDep) -> None:
     await articles.vote(
-        sm, workspace, article_id, helpful=body.helpful, visitor=body.visitor, locale=body.locale
-    )
+        sm, workspace, article_id, helpful=body.helpful, visitor=body.visitor, locale=body.locale,
+        reason=body.reason,
+    )  # fmt: skip
 
 
 class SitemapEntryOut(BaseModel):

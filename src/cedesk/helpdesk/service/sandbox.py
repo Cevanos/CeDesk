@@ -6,7 +6,7 @@ added, changed or removed item gets its own audit entry), so either every change
 saved or none is. The settings right (`settings`) is needed for all of it.
 """
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -17,13 +17,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import macros as macro_engine
+from cedesk.helpdesk.domain import rule_convert
 from cedesk.helpdesk.domain import rules as rule_engine
 from cedesk.helpdesk.domain import sandbox as rules
 from cedesk.helpdesk.domain import saved_replies as reply_rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
-from cedesk.helpdesk.domain.sandbox import Diff, Section
+from cedesk.helpdesk.domain.sandbox import Candidate, Diff, PlacedItem, Placement, Section
 from cedesk.helpdesk.repo import macros as macro_repo
 from cedesk.helpdesk.repo import rules as rule_repo
 from cedesk.helpdesk.repo import sandbox as repo
@@ -74,6 +75,100 @@ async def create(sm: Sessionmaker, caller: Caller) -> RowMapping:
         row = await repo.get(s)
     assert row is not None
     return row
+
+
+async def add_drafts(
+    sm: Sessionmaker,
+    caller: Caller,
+    candidates: Sequence[Candidate],
+    *,
+    write: bool,
+    on_saved: Callable[[AsyncSession, Placement], Awaitable[None]] | None = None,
+) -> Placement:
+    """Place valid disabled rule drafts, or preview the same placement without writing."""
+    require(caller, Action.settings)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        box = await repo.get(s, lock=write)
+        created = False
+        if box is None:
+            config = await _live(s)
+        else:
+            config = dict(box["config"])
+        items, placed = _place_drafts(config, candidates)
+        added = sum(item.outcome == "placed" for item in placed)
+        if write and added:
+            if box is None:
+                created = await repo.insert(s, caller.workspace_id, config, caller.member_id)
+                if not created:
+                    box = await repo.get(s, lock=True)
+                    assert box is not None
+                    config = dict(box["config"])
+                    items, placed = _place_drafts(config, candidates)
+                    added = sum(item.outcome == "placed" for item in placed)
+            if created:
+                await audit.record(
+                    s,
+                    caller,
+                    Area.sandbox,
+                    "created",
+                    "Sandbox",
+                    detail={str(k): len(v) for k, v in config.items()},
+                )
+            if not added:
+                return Placement(placed)
+            config[Section.rules.value] = items
+            await repo.save(s, config, caller.member_id)
+            await audit.record(
+                s,
+                caller,
+                Area.sandbox,
+                "drafts_added",
+                "Sandbox rules from an import",
+                detail={"items": added},
+            )
+            if on_saved is not None:
+                await on_saved(s, Placement(placed))
+    return Placement(placed)
+
+
+def _place_drafts(
+    config: Mapping[str, Any], candidates: Sequence[Candidate]
+) -> tuple[list[dict[str, Any]], list[PlacedItem]]:
+    items = list(config.get(Section.rules.value, []))
+    existing = {str(item["name"]).lower() for item in items}
+    taken = set(existing)
+    room = max(0, MAX_ITEMS[Section.rules] - len(items))
+    placed: list[PlacedItem] = []
+    for candidate in candidates:
+        base = rule_convert.fit_name(candidate.title, set())
+        if base.lower() in existing:
+            placed.append(PlacedItem(candidate.index, "already_exists", base))
+            continue
+        if room == 0:
+            placed.append(PlacedItem(candidate.index, "no_room"))
+            continue
+        name = rule_convert.fit_name(candidate.title, taken)
+        raw = {
+            "id": None,
+            "name": name,
+            "enabled": False,
+            "event": candidate.event,
+            "conditions": candidate.conditions,
+            "actions": candidate.actions,
+        }
+        try:
+            checked = _checked(Section.rules, raw)
+            problem = rules.check_unique(Section.rules, [*items, checked])
+            if problem:
+                raise Invalid(problem)
+        except (rule_engine.RuleError, Invalid) as exc:
+            taken.discard(name.lower())
+            placed.append(PlacedItem(candidate.index, "cannot_convert", reason=str(exc)))
+            continue
+        items.append(checked)
+        room -= 1
+        placed.append(PlacedItem(candidate.index, "placed", name))
+    return items, placed
 
 
 def _id(raw: Any) -> str | None:
@@ -178,21 +273,6 @@ class Tried:
     sandbox: rules.Outcome
 
 
-def _enabled(items: Sequence[Mapping[str, Any]]) -> list[rule_engine.Rule]:
-    found = []
-    for x in items:
-        if not x["enabled"]:
-            continue
-        try:
-            found.append(
-                rule_engine.parse_rule(UUID(int=0), x["name"], x["event"], x["conditions"],
-                                       x["actions"])
-            )  # fmt: skip
-        except rule_engine.RuleError:
-            continue  # a stored rule that no longer reads doesn't run live either
-    return found
-
-
 @dataclass(frozen=True)
 class Trial:
     results: list[Tried]
@@ -211,8 +291,8 @@ async def try_rules(sm: Sessionmaker, caller: Caller) -> Trial:
         live = (await _live(s))[Section.rules]
         types = await rule_repo.names(s, "hd_ticket_type")
         teams = await rule_repo.names(s, "hd_team")
-    live_rules = _enabled(live)
-    box_rules = _enabled(box["config"].get(Section.rules.value, []))
+    live_rules = rules.enabled_rules(live)
+    box_rules = rules.enabled_rules(box["config"].get(Section.rules.value, []))
     results = [
         Tried(
             sample,

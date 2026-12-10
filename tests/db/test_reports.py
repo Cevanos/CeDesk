@@ -102,6 +102,30 @@ async def setup(client: AsyncClient, sm: Sm) -> dict[str, Any]:
     return w | {"t": t}
 
 
+async def test_resolved_without_a_reply_is_not_counted_as_met(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    """Resolved in time with no reply: left out of the met % and counted on its own. The
+    ticket's own SLA shows the first-reply clock as `no_reply`."""
+    w = await desk(client, app_sessionmaker)
+    quiet = await ticket(client, w, "Quiet", "Billing", "Neha")
+    answered = await ticket(client, w, "Answered", "Billing", "Neha")
+    now = datetime.now(UTC)
+    async with workspace_session(app_sessionmaker, w["ws"]) as s:
+        for tid, replied in ((quiet, None), (answered, now - timedelta(minutes=110))):
+            await s.execute(text(
+                "UPDATE hd_ticket SET created_at = :c, first_reply_at = :f, resolved_at = :r, "
+                "status = 'resolved' WHERE id = :id"),
+                {"c": now - timedelta(hours=2), "f": replied, "r": now - timedelta(minutes=100),
+                 "id": tid})  # fmt: skip
+    summary = ok(await client.get(R, headers=w["h"]))["summary"]
+    assert (summary["first_reply_sla_met_percent"], summary["first_reply_sla_measured"],
+            summary["first_reply_sla_no_reply"]) == (100.0, 1, 1)  # fmt: skip
+    detail = ok(await client.get(f"{T}/{quiet}", headers=w["h"]))
+    assert detail["sla"]["first_reply"]["state"] == "no_reply"
+    assert detail["sla"]["resolve"]["state"] == "met"
+
+
 async def test_the_team_report_numbers(client: AsyncClient, app_sessionmaker: Sm) -> None:
     w = await setup(client, app_sessionmaker)
     report = ok(await client.get(R, headers=w["h"]))
@@ -114,6 +138,7 @@ async def test_the_team_report_numbers(client: AsyncClient, app_sessionmaker: Sm
         "avg_resolution_minutes": 120.0,  # A only (E is imported)
         "first_reply_sla_met_percent": 33.3,  # A met; B and C missed; D, H still running
         "first_reply_sla_measured": 3,
+        "first_reply_sla_no_reply": 0,
         "csat": {"ratings": 3, "average": 3.67, "happy_percent": 66.7,
                  "by_score": {"5": 1, "4": 1, "3": 0, "2": 1, "1": 0}},  # E's counts, D's is old
     }  # fmt: skip

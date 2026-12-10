@@ -21,9 +21,11 @@ _COLUMNS = """
            t.assignee_id, a.name AS assignee_name,
            t.contact_id, c.name AS contact_name, c.email AS contact_email,
            c.vip AS contact_vip, c.customer_since AS contact_since,
+           c.company_id AS contact_company_id, co.name AS contact_company_name,
            t.first_reply_at, t.resolved_at, t.reopen_count, t.created_at, t.updated_at,
            t.accepted, t.conversation_id, t.handover, t.topic, t.sentiment, t.language,
            t.source, t.source_id, t.parent_id, t.merged_into_id, t.snoozed_until,
+           t.waiting_since,
            (SELECT count(*) FROM hd_ticket ch WHERE ch.parent_id = t.id) AS child_count,
            ARRAY(SELECT j.issue_key FROM hd_jira_issue j WHERE j.ticket_id = t.id
                  ORDER BY j.workspace_id, j.ticket_id, j.issue_key) AS jira_keys
@@ -32,6 +34,7 @@ _COLUMNS = """
 _FROM = """
     FROM hd_ticket t
     JOIN hd_contact c ON c.id = t.contact_id
+    LEFT JOIN hd_company co ON co.id = c.company_id
     LEFT JOIN hd_ticket_type ty ON ty.id = t.type_id
     LEFT JOIN hd_team tm ON tm.id = t.team_id
     LEFT JOIN member a ON a.id = t.assignee_id
@@ -44,8 +47,7 @@ _CSAT = """,
            (SELECT round(avg(score), 1) FROM hd_csat WHERE contact_id = t.contact_id)
              AS contact_csat_average,
            (SELECT count(*) FROM hd_csat WHERE contact_id = t.contact_id) AS contact_csat_count,
-           (SELECT phone FROM hd_contact WHERE id = t.contact_id) AS contact_phone,
-           (SELECT organization FROM hd_contact WHERE id = t.contact_id) AS contact_organization
+           (SELECT phone FROM hd_contact WHERE id = t.contact_id) AS contact_phone
 """
 
 _DETAIL = "SELECT " + _COLUMNS + _CSAT + _FROM
@@ -85,6 +87,18 @@ _SLA_KEYS = (
 )
 _CREATED_KEYS = (("(" + _EPOCH.format("t.created_at") + ")", _NUM), ("t.number", _INT))
 _UPDATED_KEYS = (("(" + _EPOCH.format("t.updated_at") + ")", _NUM), ("t.number", _INT))
+# Must match migration 0093's index exactly. Waiting on us (as the `waiting` filter says)
+# first, longest waiting on top; then the rest, most recently updated first.
+_WAITING = "t.waiting_since IS NOT NULL AND t.status <> 'resolved'"
+_WAITING_KEYS = (
+    (f"(CASE WHEN {_WAITING} THEN 0 ELSE 1 END)", _INT),
+    (
+        f"(CASE WHEN {_WAITING} THEN " + _EPOCH.format("t.waiting_since") + " "
+        "ELSE -" + _EPOCH.format("t.updated_at") + " END)",
+        _NUM,
+    ),
+    (f"(CASE WHEN {_WAITING} THEN t.number ELSE -t.number END)", _INT),
+)
 
 # sort -> (keys, ascending)
 SORT_KEYS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
@@ -93,6 +107,7 @@ SORT_KEYS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
     "newest": (_CREATED_KEYS, False),
     "oldest": (_CREATED_KEYS, True),
     "updated": (_UPDATED_KEYS, False),
+    "waiting": (_WAITING_KEYS, True),
 }
 
 # One static query; every filter is "parameter is NULL or matches", so nothing is ever
@@ -105,9 +120,13 @@ _FILTERS = """
       AND (CAST(:team AS uuid) IS NULL OR t.team_id = CAST(:team AS uuid))
       AND (CAST(:vt AS uuid) IS NULL OR t.team_id = CAST(:vt AS uuid))
       AND (CAST(:contact AS uuid) IS NULL OR t.contact_id = CAST(:contact AS uuid))
+      AND (CAST(:company AS uuid) IS NULL OR c.company_id = CAST(:company AS uuid))
       AND (CAST(:imported AS text[]) IS NULL OR t.source = ANY(CAST(:imported AS text[])))
       AND (CAST(:snoozed AS boolean) IS NULL
            OR (t.snoozed_until IS NOT NULL) = CAST(:snoozed AS boolean))
+      AND (CAST(:waiting AS boolean) IS NULL
+           OR (t.waiting_since IS NOT NULL AND t.status <> 'resolved')
+              = CAST(:waiting AS boolean))
       AND (CAST(:scope AS text) = 'everyone'
            OR (CAST(:scope AS text) = 'mine' AND t.assignee_id = CAST(:me AS uuid))
            OR (CAST(:scope AS text) = 'unassigned' AND t.assignee_id IS NULL))
@@ -234,7 +253,7 @@ async def lock_ticket(session: AsyncSession, ticket_id: UUID) -> Row | None:
         text(
             "SELECT id, number, subject, status, priority, channel, type_id, team_id, "
             "assignee_id, fields, tags, resolved_at, reopen_count, updated_at, parent_id, "
-            "merged_into_id, snoozed_until FROM hd_ticket WHERE id = :id FOR UPDATE"
+            "merged_into_id, snoozed_until, language FROM hd_ticket WHERE id = :id FOR UPDATE"
         ),
         {"id": ticket_id},
     )
@@ -253,6 +272,13 @@ async def update_ticket(session: AsyncSession, ticket_id: UUID, values: Mapping[
             "reopen_count = :reopen_count, updated_at = now() WHERE id = :id"
         ),
         {**params, "id": ticket_id},
+    )
+
+
+async def set_language(session: AsyncSession, ticket_id: UUID, language: str) -> None:
+    await session.execute(
+        text("UPDATE hd_ticket SET language = :lang, updated_at = now() WHERE id = :id"),
+        {"id": ticket_id, "lang": language},
     )
 
 
@@ -284,8 +310,10 @@ async def list_tickets(
     priority: str | None,
     team: UUID | None,
     contact: UUID | None = None,
+    company: UUID | None = None,
     imported: Sequence[str] | None = None,
     snoozed: bool | None = None,
+    waiting: bool | None = None,
     visible_team: UUID | None = None,
     scope: str,
     q_like: str | None,
@@ -306,8 +334,10 @@ async def list_tickets(
             "priority": priority,
             "team": team,
             "contact": contact,
+            "company": company,
             "imported": list(imported) if imported else None,
             "snoozed": snoozed,
+            "waiting": waiting,
             "vt": visible_team,
             "scope": scope,
             "q_like": q_like,
@@ -343,6 +373,19 @@ async def snoozed_count(session: AsyncSession, visible_team: UUID | None = None)
     return int(result.scalar_one())
 
 
+async def waiting_count(session: AsyncSession, visible_team: UUID | None = None) -> int:
+    """Unresolved tickets whose customer waits on us (as the `waiting` filter says)."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) FROM hd_ticket t WHERE t.waiting_since IS NOT NULL "
+            "AND t.status <> 'resolved' "
+            "AND (CAST(:vt AS uuid) IS NULL OR t.team_id = CAST(:vt AS uuid))"
+        ),
+        {"vt": visible_team},
+    )
+    return int(result.scalar_one())
+
+
 async def contact_erased(session: AsyncSession, contact_id: UUID) -> bool | None:
     """Whether the customer was erased; None when there is no such customer. Locks the
     row, so an erase can't land between this check and a change."""
@@ -357,7 +400,10 @@ async def contact_erased(session: AsyncSession, contact_id: UUID) -> bool | None
 async def get_contact(session: AsyncSession, contact_id: UUID) -> Row | None:
     result = await session.execute(
         text(
-            "SELECT c.id, c.name, c.email, c.vip, c.customer_since, "
+            "SELECT c.id, c.name, c.email, c.vip, c.customer_since, c.company_id, "
+            "CASE WHEN c.company_id IS NULL THEN NULL ELSE jsonb_build_object("
+            "'id', c.company_id, 'name', (SELECT name FROM hd_company WHERE id = c.company_id)) "
+            "END AS company, "
             "(SELECT count(*) FROM hd_ticket t WHERE t.contact_id = c.id) AS ticket_count, "
             "(SELECT round(avg(score), 1) FROM hd_csat WHERE contact_id = c.id) AS csat_average, "
             "(SELECT count(*) FROM hd_csat WHERE contact_id = c.id) AS csat_count "
@@ -413,12 +459,14 @@ async def insert_message(
     author_name: str | None,
     email: Mapping[str, Any] | None = None,
     channel_message_id: str | None = None,
+    author_contact_id: UUID | None = None,
 ) -> UUID:
     result = await session.execute(
         text(
             "INSERT INTO hd_message (workspace_id, ticket_id, kind, body, author_member_id, "
-            "author_name, email, channel_message_id) VALUES (:ws, :ticket, :kind, :body, "
-            ":author, :name, CAST(:email AS jsonb), :channel_id) RETURNING id"
+            "author_name, email, channel_message_id, author_contact_id) VALUES (:ws, :ticket, "
+            ":kind, :body, :author, :name, CAST(:email AS jsonb), :channel_id, :author_contact) "
+            "RETURNING id"
         ),
         {
             "ws": workspace_id,
@@ -429,6 +477,7 @@ async def insert_message(
             "name": author_name,
             "email": None if email is None else json.dumps(dict(email)),
             "channel_id": channel_message_id,
+            "author_contact": author_contact_id,
         },
     )
     return UUID(str(result.scalar_one()))
@@ -447,13 +496,19 @@ async def messages(
         text(
             # Fixed strings only: MESSAGE_FILES is a constant.
             "SELECT m.id, m.kind, m.body, m.author_member_id, m.author_name, m.created_at, "  # noqa: S608
-            "m.email, m.recipients, m.channel_message_id, "
+            "m.email, m.recipients, m.channel_message_id, m.sent_by_ai, m.ai_action_id, "
             "(SELECT o.status FROM hd_email_out o WHERE o.message_id = m.id "
             " ORDER BY o.created_at DESC LIMIT 1) AS delivery, "
+            "(SELECT o.bounce_reason FROM hd_email_out o WHERE o.message_id = m.id "
+            " ORDER BY o.created_at DESC LIMIT 1) AS delivery_reason, "
             "coalesce((SELECT array_agg(x.member_id ORDER BY x.created_at, x.member_id) "
             "FROM hd_mention x WHERE x.message_id = m.id), '{}') AS mention_ids, "
-            + MESSAGE_FILES
-            + " "
+            # Feature 13: a stored translation, the team's language first.
+            "(SELECT jsonb_build_object('language', tr.language, 'text', tr.text, "
+            " 'from', tr.source_language) FROM hd_message_translation tr "
+            " WHERE tr.message_id = m.id ORDER BY tr.language = coalesce("
+            " (SELECT st.team_language FROM hd_ai_settings st), 'en') DESC, "
+            " tr.created_at DESC LIMIT 1) AS translation, " + MESSAGE_FILES + " "
             "FROM hd_message m WHERE m.ticket_id = :id "
             "AND (CAST(:at AS timestamptz) IS NULL "
             "     OR (m.created_at, m.id) < (CAST(:at AS timestamptz), CAST(:row AS uuid))) "

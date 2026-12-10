@@ -137,13 +137,23 @@ def subject_from(message: str) -> str:
     return cut.rstrip(" ,.;:-") + "…"
 
 
-def author_label(kind: str, author_name: str | None, you: str, workspace_name: str) -> str:
+def author_label(
+    kind: str,
+    author_name: str | None,
+    you: str,
+    workspace_name: str,
+    *,
+    ai_label: str | None = None,
+) -> str:
     """P4: "You", "Acme assistant", "Neha · Acme Support". `you`: the customer's own
-    name, so a reply from someone else in CC shows that person's name."""
+    name, so a reply from someone else in CC shows that person's name. `ai_label`: the
+    message was sent by the AI (or an AI draft unchanged, plan G7): "Neha · Acme Support
+    · Sent by AI"; it can't be hidden (D6)."""
     if kind == "ai":
         return f"{workspace_name} assistant"
     if kind == "agent":
-        return f"{author_name or 'Agent'} · {workspace_name} Support"
+        found = f"{author_name or 'Agent'} · {workspace_name} Support"
+        return f"{found} · {ai_label}" if ai_label else found
     if author_name is None or author_name == you:
         return "You"
     return author_name

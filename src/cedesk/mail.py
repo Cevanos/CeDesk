@@ -54,18 +54,46 @@ class OutgoingEmail:
     html: str | None = None
     # Extra headers (a campaign's List-Unsubscribe); never From, To, Subject or the ids.
     headers: tuple[tuple[str, str], ...] = ()
+    # Where the customer's answer should go, when the email is sent from a system address on
+    # behalf of a support address (Microsoft 365 addresses, md D3); None: the From address.
+    reply_to: str | None = None
+    # How it is sent, decided when it was queued: "smtp" (every email so far) or "microsoft".
+    via: str = "smtp"
 
 
 class SendError(Exception):
-    """`permanent`: trying again will not help (address refused, bad sign-in)."""
+    """`permanent`: trying again will not help (address refused, bad sign-in). `code`: a
+    workspace email provider's error code (`domain.email_providers.ErrorCode`); None for
+    the server's own sender. `retry_after`: seconds the provider asked to wait, if any."""
 
-    def __init__(self, message: str, *, permanent: bool = False) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        permanent: bool = False,
+        code: str | None = None,
+        retry_after: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.permanent = permanent
+        self.code = code
+        self.retry_after = retry_after
+
+
+@dataclass(frozen=True)
+class SendReceipt:
+    """What a provider says about an email it accepted. `provider_message_id`: its own id,
+    which its delivery events name. `delivered_message_ids`: the Message-ID recipients see,
+    when the provider replaced ours (Amazon SES does), so the answer still threads."""
+
+    provider_message_id: str | None = None
+    delivered_message_ids: tuple[str, ...] = ()
 
 
 class Mailer(Protocol):
-    async def send(self, email: OutgoingEmail) -> None: ...
+    """`send` returns None, or a receipt when the service says more than "accepted"."""
+
+    async def send(self, email: OutgoingEmail) -> SendReceipt | None: ...
 
 
 def build(email: OutgoingEmail) -> EmailMessage:
@@ -75,6 +103,8 @@ def build(email: OutgoingEmail) -> EmailMessage:
     if email.cc:
         msg["Cc"] = ", ".join(email.cc)
     msg["Subject"] = email.subject
+    if email.reply_to:
+        msg["Reply-To"] = email.reply_to
     msg["Date"] = format_datetime(datetime.now(UTC))
     if email.message_id:
         msg["Message-ID"] = email.message_id
@@ -153,20 +183,33 @@ class SmtpMailer:
                 if self.username and self.password:
                     smtp.login(self.username, self.password.get_secret_value())
                 refused = smtp.send_message(msg)
-        except smtplib.SMTPAuthenticationError as exc:
-            raise SendError("The mail server refused the sign-in.", permanent=True) from exc
-        except smtplib.SMTPRecipientsRefused as exc:
-            raise SendError("The mail server refused every recipient.", permanent=True) from exc
-        except smtplib.SMTPResponseException as exc:
-            # 5xx: the server will not take it; 4xx: try again later.
-            raise SendError(
-                f"The mail server said {exc.smtp_code}.", permanent=exc.smtp_code >= 500
-            ) from exc
         except (OSError, smtplib.SMTPException) as exc:
-            raise SendError(f"Could not reach the mail server ({type(exc).__name__}).") from exc
+            raise smtp_error(exc) from exc
         if refused:
             # How many were refused, never which addresses (customer data).
             logger.warning("some recipients refused", extra={"count": len(refused)})
+
+
+def smtp_error(exc: OSError | smtplib.SMTPException) -> SendError:
+    """What an SMTP failure means: a refused sign-in or recipients, or any 5xx, is
+    permanent; a 4xx or a network error is worth trying again later."""
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return SendError("The mail server refused the sign-in.", permanent=True,
+                         code="auth_failed")  # fmt: skip
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return SendError("The mail server refused every recipient.", permanent=True,
+                         code="recipient_rejected")  # fmt: skip
+    if isinstance(exc, smtplib.SMTPResponseException):
+        # 5xx: the server will not take it; 4xx: try again later (454: slow down).
+        code = "rate_limited" if exc.smtp_code in (421, 451, 452, 454) else None
+        return SendError(
+            f"The mail server said {exc.smtp_code}.", permanent=exc.smtp_code >= 500,
+            code=code or ("provider_unavailable" if exc.smtp_code < 500 else None),
+        )  # fmt: skip
+    if isinstance(exc, TimeoutError):
+        return SendError("The mail server didn't answer in time.", code="timeout")
+    return SendError(f"Could not reach the mail server ({type(exc).__name__}).",
+                     code="provider_unavailable")  # fmt: skip
 
 
 def make_mailer(settings: Settings) -> Mailer:

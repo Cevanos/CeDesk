@@ -36,6 +36,8 @@ from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.exports import ExportFile, archived_export, export_tickets, when
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.repo import agent as agent_repo
+from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import archive as archive_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import automation as automation_repo
@@ -105,7 +107,7 @@ def build_export(
             "name": contact["name"],
             "vip": contact["vip"],
             "phone": contact.get("phone"),
-            "organization": contact.get("organization"),
+            "company": contact.get("company_name"),
             "customer_since": when(contact["customer_since"]),
             "first_contact": when(contact["created_at"]),
             "erased_at": when(contact["erased_at"]),
@@ -172,6 +174,18 @@ async def export(
         )
         archived = await archive_repo.for_contact(s, contact["id"])
         data["tickets"] += [archived_export(a) for a in archived]  # md O3
+        # What AI agents proposed on their tickets (differentiator plan #8).
+        data["ai_proposals"] = [
+            {
+                "ticket_id": str(p["ticket_id"]),
+                "kind": p["kind"],
+                "body": p["body"],
+                "state": p["state"],
+                "created_at": p["created_at"].isoformat(),
+                "decided_at": p["decided_at"].isoformat() if p["decided_at"] else None,
+            }
+            for p in await agent_repo.proposals_of(s, ids)
+        ]
         # What automation did on their tickets (plan 5.5): names and results only.
         data["automation_runs"] = [
             {
@@ -256,6 +270,7 @@ async def erase(
         for key in keys:  # first: see the module note
             await store.delete(key)
         counts = await repo.erase_tickets(s, ids)
+        counts["ai_actions"] = await ai_repo.erase_actions(s, contact_id, ids)  # Feature A6
         counts |= await repo.erase_messages(s, copies)
         counts["archived_tickets"] = await archive_repo.erase_for_contact(
             s, contact_id, erased=ERASED, name=ERASED_NAME

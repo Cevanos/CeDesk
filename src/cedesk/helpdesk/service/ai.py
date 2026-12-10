@@ -2,11 +2,16 @@
 
 Every call here needs the workspace's Cevanos connection: without one it is a 409
 `cevanos_not_connected`, whatever the edition. The answer is shown to the agent and never
-stored; nothing here writes to the database or the audit log. Card numbers are taken out
+stored (only that a call was made: `hd_ai_action`, `hd_ai_usage`). Card numbers are taken out
 of every text first. A Cevanos that is down or slow is a 503 (try again); a key without
 the needed scope is a 409 `cevanos_scope_missing` that says which scope.
 
-- `available`: whether the AI buttons show (`GET /me` `ai`).
+- Every feature gets its Cevanos client from the AI gate (service/ai_gate.py), the one
+  place that refuses a workspace without a working connection, with AI switched off, or
+  while Cevanos is down, out of credits or past today's cap.
+- Every call is recorded (service/ai_actions.py: who, which ticket, how it went, never
+  the text), counted for the daily cap, and sent with `Idempotency-Key: ai:{action id}`.
+- `features`: every AI feature's state, for `GET /me` (`ai`, `ai_state`, `ai_features`).
 - `summary` (AI1), `improve` (AI2), `translate` (AI3), `draft` (AI4): for people signed
   in, not API keys (they spend the Cevanos workspace's AI credits). A summary or draft
   needs the right to read the ticket (team scope as always); a draft also needs `reply`.
@@ -24,15 +29,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cedesk.cevanos_client import Cevanos, CevanosError
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import ai as rules
+from cedesk.helpdesk.domain import ai_features
 from cedesk.helpdesk.domain import reports as report_rules
+from cedesk.helpdesk.domain.ai_features import AiState, Feature
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
-from cedesk.helpdesk.service import scope
+from cedesk.helpdesk.service import ai_actions, ai_gate, scope
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.cevanos import Link, open_link
+from cedesk.helpdesk.service.cevanos import Link
 from cedesk.helpdesk.service.errors import (
+    AiCreditsExhausted,
     CevanosRefused,
     CevanosScopeMissing,
     Forbidden,
@@ -43,18 +51,23 @@ from cedesk.helpdesk.service.errors import (
 )
 from cedesk.helpdesk.service.members import require
 
-NOT_FOR_KEYS = "AI help is for people signed in, not API keys."
+NOT_FOR_KEYS = ai_features.NOT_FOR_KEYS
 TICKET_NOT_FOUND = "Ticket not found."
 
 
-async def available(sm: Sessionmaker, caller: Caller) -> bool:
-    """True when the workspace has a Cevanos connection (the frontend shows the buttons)."""
+async def features(
+    sm: Sessionmaker, caller: Caller, cevanos: Cevanos | None = None
+) -> tuple[AiState, dict[Feature, ai_features.View]]:
+    """The workspace's AI state and each AI feature's for this person (`GET /me`): the
+    screens show a locked feature with "Available with Cevanos" instead of hiding it."""
     async with workspace_session(sm, caller.workspace_id) as s:
-        return await cevanos_repo.connection(s) is not None
+        return await ai_gate.views(s, cevanos, caller)
 
 
 def failed(exc: CevanosError, needs: str) -> ServiceError:
     """A Cevanos refusal as the agent should see it."""
+    if exc.status == 402 or "credits_exhausted" in str(exc):
+        return AiCreditsExhausted(ai_features.CREDITS)
     if not exc.permanent:
         return Unavailable(f"Cevanos can't answer now ({exc}). Try again in a minute.")
     if exc.status == 403:
@@ -79,14 +92,35 @@ async def ask[T](call: Callable[[], Awaitable[Any]], read: Callable[[Any], T], n
         raise Unavailable(f"{exc} Try again in a minute.") from None
 
 
+async def run[T](
+    sm: Sessionmaker,
+    caller: Caller,
+    feature: Feature,
+    send: Callable[[str], Awaitable[Any]],
+    read: Callable[[Any], T],
+    needs: str,
+    *,
+    ticket_id: UUID | None = None,
+) -> T:
+    """As `ask`, recorded (service/ai_actions.py); `send` gets the Idempotency-Key."""
+
+    async def call() -> Any:
+        return await ai_actions.call(
+            sm, caller.workspace_id, feature, send, member_id=caller.member_id,
+            ticket_id=ticket_id,
+        )  # fmt: skip
+
+    return await ask(call, read, needs)
+
+
 def _person(caller: Caller) -> None:
     if caller.api_key_id is not None:
         raise Forbidden(NOT_FOR_KEYS)
 
 
-async def _link(sm: Sessionmaker, cevanos: Cevanos, caller: Caller) -> Link:
+async def _link(sm: Sessionmaker, cevanos: Cevanos, caller: Caller, feature: Feature) -> Link:
     async with workspace_session(sm, caller.workspace_id) as s:
-        return await open_link(s, cevanos, caller.workspace_id)
+        return await ai_gate.require(s, cevanos, caller, feature)
 
 
 def _checked[T](check: Callable[[], T]) -> T:
@@ -120,8 +154,11 @@ async def summary(sm: Sessionmaker, cevanos: Cevanos, caller: Caller, ticket_id:
     _person(caller)
     async with workspace_session(sm, caller.workspace_id) as s:
         text, _ = await _ticket_text(s, caller, ticket_id, notes=True)
-        link = await open_link(s, cevanos, caller.workspace_id)
-    return await ask(lambda: link.api.summarize(text=text), rules.summary, rules.AI_ASSIST)
+        link = await ai_gate.require(s, cevanos, caller, Feature.summary)
+    return await run(
+        sm, caller, Feature.summary, lambda key: link.api.summarize(text=text, key=key),
+        rules.summary, rules.AI_ASSIST, ticket_id=ticket_id,
+    )  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -139,8 +176,11 @@ async def improve(
     _person(caller)
     text = rules.clean(_checked(lambda: rules.check_text(text)))
     tone = _checked(lambda: rules.check_tone(tone))
-    link = await _link(sm, cevanos, caller)
-    found = await ask(lambda: link.api.rewrite(text=text, tone=tone), rules.text, rules.AI_ASSIST)
+    link = await _link(sm, cevanos, caller, Feature.improve)
+    found = await run(
+        sm, caller, Feature.improve, lambda key: link.api.rewrite(text=text, tone=tone, key=key),
+        rules.text, rules.AI_ASSIST,
+    )  # fmt: skip
     return Improved(found, rules.NO_CHANGES if rules.unchanged(text, found) else None)
 
 
@@ -159,10 +199,11 @@ async def translate(
     _person(caller)
     text = rules.clean(_checked(lambda: rules.check_text(text)))
     to = _checked(lambda: rules.check_language(to))
-    link = await _link(sm, cevanos, caller)
-    found, source = await ask(
-        lambda: link.api.translate(text=text, to=to), rules.translation, rules.AI_ASSIST
-    )
+    link = await _link(sm, cevanos, caller, Feature.translation)
+    found, source = await run(
+        sm, caller, Feature.translation, lambda key: link.api.translate(text=text, to=to, key=key),
+        rules.translation, rules.AI_ASSIST,
+    )  # fmt: skip
     try:
         note = rules.untranslated(text, found, source, to)
     except rules.BadAnswer as exc:  # another language, sent back untranslated
@@ -179,10 +220,14 @@ async def draft(sm: Sessionmaker, cevanos: Cevanos, caller: Caller, ticket_id: U
     async with workspace_session(sm, caller.workspace_id) as s:
         text, _ = await _ticket_text(s, caller, ticket_id, notes=False)
         chat = await cevanos_repo.chat_by_ticket(s, ticket_id)
-        link = await open_link(s, cevanos, caller.workspace_id)
+        link = await ai_gate.require(s, cevanos, caller, Feature.draft)
     agent_id = str(chat["agent_id"]) if chat and chat["agent_id"] else None
-    return await ask(
-        lambda: link.api.draft(text=text, agent_id=agent_id), rules.text, rules.AI_ASSIST
+
+    async def send(key: str) -> Any:
+        return await link.api.draft(text=text, agent_id=agent_id, key=key)
+
+    return await run(
+        sm, caller, Feature.draft, send, rules.text, rules.AI_ASSIST, ticket_id=ticket_id
     )
 
 
@@ -208,10 +253,10 @@ async def numbers(
         start, end = report_rules.period(start, end, datetime.now(UTC))
     except report_rules.BadPeriod as exc:
         raise Invalid(str(exc)) from exc
-    link = await _link(sm, cevanos, caller)
-    found = await ask(
-        lambda: link.api.analytics(start=start.isoformat(), end=end.isoformat()),
-        rules.analytics,
-        rules.ANALYTICS_READ,
-    )
+    link = await _link(sm, cevanos, caller, Feature.ai_report)
+    found = await run(
+        sm, caller, Feature.ai_report,
+        lambda _key: link.api.analytics(start=start.isoformat(), end=end.isoformat()),
+        rules.analytics, rules.ANALYTICS_READ,
+    )  # fmt: skip
     return AiReport(start, end, found)

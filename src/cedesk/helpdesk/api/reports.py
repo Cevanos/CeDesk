@@ -86,9 +86,14 @@ class SummaryOut(BaseModel):
     )
     first_reply_sla_met_percent: float | None = Field(
         description="Of the tickets created in the period whose first-reply clock stopped "
-        "or ran out, the share answered in time (business hours, as the SLA pill)."
+        "or ran out, the share answered in time (business hours, as the SLA pill). Tickets "
+        "resolved in time without any reply are not counted (see first_reply_sla_no_reply)."
     )
     first_reply_sla_measured: int = Field(description="How many tickets that % is out of.")
+    first_reply_sla_no_reply: int = Field(
+        description="Tickets created in the period and resolved within the first-reply target "
+        "without any agent reply: left out of the %, neither met nor missed."
+    )
     csat: CsatSummaryOut
 
 
@@ -145,6 +150,7 @@ def _team_tables(found: reports.TeamReport) -> list[Table]:
             ("Average resolution (minutes)", s.avg_resolution_minutes),
             ("First-reply SLA met (%)", s.first_reply_sla_met_percent),
             ("First-reply SLA measured (tickets)", s.first_reply_sla_measured),
+            ("Resolved in time without a reply (not counted)", s.first_reply_sla_no_reply),
             ("CSAT ratings", s.csat.ratings),
             ("CSAT average", s.csat.average),
             ("CSAT happy (%)", s.csat.happy_percent),

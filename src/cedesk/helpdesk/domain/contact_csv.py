@@ -1,7 +1,7 @@
 """Contact CSV import and export (feature-gap plan 2.5), the rules that need no database.
 
 Import: the file's columns are mapped to contact properties (`email`, `name`, `phone`,
-`organization`, `vip`) and contact fields (`attributes`). Without a mapping, the headers
+`company`, `vip`) and contact fields (`attributes`). Without a mapping, the headers
 are matched by name (ignoring case, spaces, `-` and `_`). `email` is the key: a row with
 no valid address is an error, and a second row with an address already seen in the file
 is an error naming the first line. A row that can't be read is reported with its line
@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cedesk.helpdesk.domain import report_csv
+from cedesk.helpdesk.domain import companies, report_csv
 from cedesk.helpdesk.domain.contact_fields import (
     AttrValue,
     ContactField,
@@ -27,18 +27,18 @@ from cedesk.helpdesk.domain.contact_fields import (
     from_text,
     to_text,
 )
-from cedesk.helpdesk.domain.contacts import NAME_MAX, ORGANIZATION_MAX, PHONE_MAX
+from cedesk.helpdesk.domain.contacts import NAME_MAX, PHONE_MAX
 from cedesk.helpdesk.domain.portal import normalise_email
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 5000
 MAX_ERRORS_SHOWN = 200
-PROPERTIES = ("email", "name", "phone", "organization", "vip")
+PROPERTIES = ("email", "name", "phone", "company", "vip")
 _ALIASES = {
     "email": ("email", "emailaddress", "mail", "e-mail"),
     "name": ("name", "fullname", "contactname", "customername"),
     "phone": ("phone", "phonenumber", "mobile", "telephone"),
-    "organization": ("organization", "organisation", "company", "companyname"),
+    "company": ("company", "companyname", "organization", "organisation"),
     "vip": ("vip",),
 }
 _TRUE = ("true", "yes", "1", "y")
@@ -70,7 +70,7 @@ class Row:
     email: str
     name: str | None
     phone: str | None
-    organization: str | None
+    company: str | None
     vip: bool | None
     attributes: dict[str, AttrValue]
 
@@ -208,9 +208,7 @@ def read_rows(
                 raise ValueError(f"The same email as line {seen[email]}.")
             name = _short(" ".join(_cell(values, index, p.get("name")).split()), "Name", NAME_MAX)
             phone = _short(_cell(values, index, p.get("phone")), "Phone", PHONE_MAX)
-            org = _short(
-                _cell(values, index, p.get("organization")), "Organization", ORGANIZATION_MAX
-            )
+            company = _short(_cell(values, index, p.get("company")), "Company", companies.NAME_MAX)
             vip: bool | None = None
             if "vip" in p:
                 flag = _cell(values, index, p["vip"]).lower()
@@ -229,7 +227,7 @@ def read_rows(
             errors.append(RowError(line, str(exc)))
             continue
         seen[email] = line
-        good.append(Row(line, email, name, phone, org, vip, attrs))
+        good.append(Row(line, email, name, phone, company, vip, attrs))
     return Parsed(list(headers), good, errors, len(rows))
 
 
@@ -240,7 +238,7 @@ EXPORT_COLUMNS = (
     "email",
     "name",
     "phone",
-    "organization",
+    "company",
     "vip",
     "customer_since",
     "created_at",
@@ -265,7 +263,7 @@ def export_row(contact: Mapping[Any, Any], fields: Sequence[ContactField]) -> li
         contact["email"],
         contact["name"],
         contact.get("phone"),
-        contact.get("organization"),
+        (contact.get("company") or {}).get("name"),
         "true" if contact["vip"] else "false",
         _when(contact.get("customer_since")),
         _when(contact.get("created_at")),

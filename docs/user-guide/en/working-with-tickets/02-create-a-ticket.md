@@ -23,7 +23,7 @@ Most tickets arrive by themselves from email, chat or the portal. Create one by 
 
 1. Select **New** on the Tickets page.
 2. Under **The request**, type the **Subject** and the **First message**, which is what the customer said.
-3. Under **The customer**, type their **Name** and **Email**.
+3. Under **The customer**, search by name, email or company and pick them. If they are new, select **Add new customer** and type their **Name** and **Email**. You can also choose or create their **Company**.
 4. On the right, under **Properties**, choose a **Priority** (Urgent, High, Medium or Low), the **Channel** (Email, Web, Portal, Api, Chat or Phone), a **Type** and any **Tags**. Separate tags with commas, up to 20.
 5. Under **Routing**, choose a **Team** and an **Assignee**. If you pick a team and leave the assignee, CeDesk routes it for you. With neither, it stays unassigned until someone picks it up.
 6. Select **Create ticket**.

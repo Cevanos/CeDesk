@@ -202,3 +202,26 @@ def test_the_address_is_a_deployment_setting() -> None:
     assert cevanos.base_url == "https://cevanos.example"
     problems = Settings(env="production", cevanos_url="http://cevanos.example").unsafe()
     assert "CEDESK_CEVANOS_URL: use https" in problems
+
+
+async def test_ai_calls_send_their_idempotency_key_and_a_402_is_permanent() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path.endswith("/drafts"):
+            return httpx.Response(
+                402, json={"error": {"code": "credits_exhausted", "message": "No credits."}}
+            )
+        return httpx.Response(200, json={"data": {"summary": "s"}, "meta": {"credits_used": 1}})
+
+    api = _client(handler)
+    found = await api.summarize(text="hi", key="ai:1")
+    assert found["meta"] == {"credits_used": 1}
+    await api.rewrite(text="hi", tone="friendly")  # no key: none sent, as before
+    with pytest.raises(CevanosError) as exc:
+        await api.draft(text="hi", agent_id=None, key="ai:2")
+    assert exc.value.status == 402 and exc.value.permanent
+    assert "credits_exhausted" in str(exc.value)
+    keys = [r.headers.get("idempotency-key") for r in seen]
+    assert keys == ["ai:1", None, "ai:2"]

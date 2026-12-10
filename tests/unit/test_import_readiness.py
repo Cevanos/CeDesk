@@ -53,7 +53,8 @@ def test_unmatched_groups_need_setup_and_are_named() -> None:
 GOOD = r.CutoverFacts(
     source="zendesk", state="done", sync_on=True, last_sync_at=NOW - timedelta(minutes=4),
     open_failures=0, missing=0, unknown_agent_messages=0, open_without_team=0,
-    verified_addresses=1,
+    verified_addresses=1, signed_off_at=NOW - timedelta(hours=1), signed_off_by="Ada",
+    accepted_exceptions=0,
 )  # fmt: skip
 
 
@@ -65,7 +66,7 @@ def test_a_clean_syncing_import_is_ready() -> None:
     checks = r.cutover_checks(GOOD, NOW)
     assert [c.key for c in checks] == [
         "import_finished", "counts_match", "no_open_failures", "sync_fresh",
-        "agents_matched", "teams_set", "email_ready",
+        "agents_matched", "teams_set", "email_ready", "signed_off",
     ]  # fmt: skip
     assert all(c.status == "ok" for c in checks) and r.ready(checks)
 
@@ -74,6 +75,7 @@ def test_each_problem_is_found_and_blocks_go_live() -> None:
     bad = replace(
         GOOD, state="failed", missing=3, open_failures=1, unknown_agent_messages=2,
         open_without_team=5, verified_addresses=0, last_sync_at=NOW - timedelta(minutes=16),
+        signed_off_at=None, open_checks=4,
     )  # fmt: skip
     found = statuses(bad)
     assert set(found.values()) == {"problem"}
@@ -96,3 +98,17 @@ def test_sync_is_skipped_when_off_or_for_a_csv_file_but_never_blocks() -> None:
     assert r.ready(r.cutover_checks(off, NOW))
     assert statuses(replace(off, source="csv"))["sync_fresh"] == "skipped"
     assert statuses(replace(GOOD, last_sync_at=None))["sync_fresh"] == "problem"
+
+
+def test_sign_off_is_the_eighth_check() -> None:
+    detail = {c.key: c.detail for c in r.cutover_checks(GOOD, NOW)}
+    assert detail["signed_off"] == "Signed off by Ada on 2026-11-24."
+    accepted = replace(GOOD, accepted_exceptions=2)
+    found = {c.key: c.detail for c in r.cutover_checks(accepted, NOW)}["signed_off"]
+    assert found.endswith("accepting 2 exceptions.")
+    unsigned = replace(GOOD, signed_off_at=None, signed_off_by=None, accepted_exceptions=None)
+    assert statuses(unsigned)["signed_off"] == "problem"
+    assert not r.ready(r.cutover_checks(unsigned, NOW))
+    open_checks = replace(unsigned, open_checks=1)
+    found = {c.key: c.detail for c in r.cutover_checks(open_checks, NOW)}["signed_off"]
+    assert "1 imported ticket doesn't match the source" in found

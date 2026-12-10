@@ -18,8 +18,9 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
+from cedesk.helpdesk.domain import companies as company_rules
 from cedesk.helpdesk.domain import imports as rules
-from cedesk.helpdesk.domain.imports import Counts, Csat, Message
+from cedesk.helpdesk.domain.imports import Contact, Counts, Csat, Message
 from tests.db.helpers import Sm, ok
 from tests.db.test_import_failures import Flaky, flaky_desk, im, pass_
 from tests.db.test_imports import Fake, I, end_runs, run_state, sql, start
@@ -191,4 +192,23 @@ async def test_a_warning_found_during_the_run_reaches_the_report(
         "Spam isn't imported.",
         "Ratings were refused (403): resolved tickets have none.",
     ]  # each once, though said on two pages
+    await end_runs(sm, w["ws"])
+
+
+async def test_an_organisation_past_the_company_limit_is_reported(
+    im: AsyncClient, app_sessionmaker: Sm, monkeypatch: Any
+) -> None:
+    monkeypatch.setattr(company_rules, "MAX_COMPANIES", 1)
+    sm = app_sessionmaker
+    src = Flaky()
+    src.tickets = [
+        replace(Fake.ticket(1), requester=Contact("u1", "a@x.test", "A", organization="One")),
+        replace(Fake.ticket(2), requester=Contact("u2", "b@x.test", "B", organization="Two")),
+        replace(Fake.ticket(3), requester=Contact("u3", "c@x.test", "C", organization=" ")),
+    ]
+    w, run = await run_once(im, sm, src)
+    made = await sql(sm, w["ws"], "SELECT name FROM hd_company")
+    assert [x["name"] for x in made] == ["One"]
+    assert run["outcome"] == "complete_with_exceptions"
+    assert [(x["key"], x["count"]) for x in run["report"]["losses"]] == [("company_over_limit", 1)]
     await end_runs(sm, w["ws"])
