@@ -3,6 +3,18 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-10: A customer's chat files reach the ticket
+
+Files a customer sends in a Cevanos chat are copied onto the ticket: the chat's history at
+handover, and each new message after it. They show in the message's `attachments`, like an
+email's files. A message with only files is no longer dropped: its body says what was sent
+("Sent a file: invoice.pdf"). Files Cevanos doesn't send (too large, gone, or Cevanos down)
+are named in a system line. No route changes.
+
+The Cevanos side this needs: a customer message in `GET /v1/conversations/{id}/messages`
+may carry `files: [{id, name, mime, size}]`, and
+`GET /v1/conversations/{id}/messages/{message_id}/files/{file_id}` returns one file's bytes.
+
 ## 2026-12-07: Company replaces a contact's organisation text
 
 Migration 0124 moves `hd_contact.organization` into companies, then drops the column: a
