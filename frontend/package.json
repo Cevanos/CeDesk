@@ -23,9 +23,9 @@
     "prepare": "husky"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.107.1",
-    "@tanstack/react-query-devtools": "^5.107.1",
-    "@tanstack/react-virtual": "^3.14.26",
+    "@tanstack/react-query": "^5.108.6",
+    "@tanstack/react-query-devtools": "^5.108.6",
+    "@tanstack/react-virtual": "^3.14.32",
     "@xyflow/react": "^12.12.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
