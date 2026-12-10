@@ -63,7 +63,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
 
         <div className="relative mx-auto w-full max-w-[34rem]">
           <span className="mb-6 inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/10 px-3 py-1 text-[11px] font-semibold tracking-[0.12em] text-white/80 uppercase backdrop-blur">
-            <Sparkles className="size-3.5 text-[#c4b9ff]" /> CeDesk AI inside
+            <Sparkles className="size-3.5 text-[#c4b9ff]" /> Cevanos AI inside
           </span>
           <Illustration />
           <h2 className="mt-12 text-[2rem] leading-[1.15] font-semibold tracking-[-0.02em] text-balance xl:text-[2.4rem]">

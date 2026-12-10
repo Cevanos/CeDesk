@@ -139,7 +139,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <span className="absolute inline-flex size-full animate-ping rounded-full bg-success/60" />
           <span className="relative inline-flex size-2 rounded-full bg-success" />
         </span>
-        CeDesk AI is active
+        Cevanos AI is active
       </div>
       <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
         Summaries, suggested replies and handover context are on for new tickets.

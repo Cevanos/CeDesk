@@ -39,7 +39,7 @@
     "goMacros": "Settings: macros",
     "goRules": "Settings: rules",
     "goEmail": "Settings: email",
-    "goCevanos": "Settings: CeDesk",
+    "goCevanos": "Settings: Cevanos",
     "goFailed": "Settings: failed emails and events",
     "theme": "Toggle light / dark theme"
   },

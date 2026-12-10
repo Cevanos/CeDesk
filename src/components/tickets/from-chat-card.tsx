@@ -32,7 +32,7 @@ export function FromChatCard() {
       >
         <div className="min-w-0 flex-1 basis-64">
           <Field
-            label="Start from a CeDesk chat"
+            label="Start from a Cevanos chat"
             htmlFor="conv-id"
             hint="Paste the chat's conversation ID."
             error={

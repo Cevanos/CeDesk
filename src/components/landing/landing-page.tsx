@@ -240,7 +240,7 @@ const STEPS = [
   {
     icon: Sparkles,
     title: "AI resolves, people take over",
-    body: "CeDesk AI answers what it can. When it can’t, the ticket arrives with context.",
+    body: "Cevanos AI answers what it can. When it can’t, the ticket arrives with context.",
   },
   {
     icon: Timer,
@@ -310,7 +310,7 @@ export const FAQ: { q: string; a: string; link?: { href: string; label: string }
   },
   {
     q: "How does the AI hand over to a person?",
-    a: "CeDesk AI can answer customers first. When it needs a human, it creates a ticket that carries a summary, the reason for the handover and the customer’s sentiment, so nobody asks the customer to repeat themselves.",
+    a: "Cevanos AI can answer customers first. When it needs a human, it creates a ticket that carries a summary, the reason for the handover and the customer’s sentiment, so nobody asks the customer to repeat themselves.",
   },
   {
     q: "Can customers use it without an account?",
@@ -322,7 +322,7 @@ export const FAQ: { q: string; a: string; link?: { href: string; label: string }
   },
   {
     q: "Is it open source?",
-    a: "The CeDesk frontend is MIT licensed, so you can run and change it yourself. The CeDesk name and logo are trademarks of Cogninest AI, and CeDesk AI and managed cloud hosting are separate commercial products.",
+    a: "The CeDesk frontend is MIT licensed, so you can run and change it yourself. The CeDesk name and logo are trademarks of Cogninest AI, and Cevanos AI and managed cloud hosting are separate commercial products.",
   },
   {
     q: "What features does the CeDesk ticketing system include?",
@@ -330,7 +330,7 @@ export const FAQ: { q: string; a: string; link?: { href: string; label: string }
   },
   {
     q: "Can I self-host this help desk software?",
-    a: "Yes. The whole product runs on one server of your own with Docker: the API, worker, database and frontend, with Caddy for HTTPS. It has every feature and no plan limits, and CeDesk AI is optional.",
+    a: "Yes. The whole product runs on one server of your own with Docker: the API, worker, database and frontend, with Caddy for HTTPS. It has every feature and no plan limits, and Cevanos AI is optional.",
     link: { href: SELF_HOSTING_URL, label: "Read the self-hosting guide" },
   },
   {
@@ -615,7 +615,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
                     AI to human handover with the <span className={GRADIENT_TEXT}>whole story</span>
                   </>
                 }
-                lead="CeDesk AI handles what it can. When a person is needed, the conversation arrives ready to work."
+                lead="Cevanos AI handles what it can. When a person is needed, the conversation arrives ready to work."
               />
               <dl className="mt-7 space-y-4">
                 {AI_POINTS.map(([k, v]) => (
@@ -814,7 +814,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
             <SectionHead
               eyebrow="Your way to run it"
               title="A help desk you can run yourself"
-              lead="Run the whole product on a server of your own, or let us host it. CeDesk AI is optional either way."
+              lead="Run the whole product on a server of your own, or let us host it. Cevanos AI is optional either way."
             />
             <div className="mx-auto mt-8 grid max-w-4xl gap-5 md:grid-cols-2">
               <article className="flex flex-col rounded-3xl border border-border bg-surface p-6 shadow-card">
@@ -831,7 +831,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
                   {[
                     "Every feature, no plan limits",
                     "One server, one compose file",
-                    "CeDesk AI is optional",
+                    "Cevanos AI is optional",
                   ].map((t) => (
                     <li key={t} className="flex items-center gap-2.5">
                       <Check className="size-4 text-success" aria-hidden /> {t}
@@ -853,7 +853,7 @@ export function LandingPage({ signedIn = false }: { signedIn?: boolean }) {
                   <Sparkles className="size-6" aria-hidden />
                 </span>
                 <h3 className="relative mt-4 text-xl font-semibold tracking-tight">
-                  CeDesk AI and managed cloud
+                  Cevanos AI and managed cloud
                 </h3>
                 <p className="relative mt-2 text-sm leading-relaxed text-muted-foreground">
                   The AI channel that answers customers first, plus hosting we look after for you.
