@@ -58,6 +58,18 @@ def member_access(row: Mapping[Any, Any]) -> Access:
     return access_of(role, row if role is Role.custom else None)
 
 
+def caller_for_member(workspace_id: UUID, member: Mapping[Any, Any]) -> Caller:
+    """A worker acting as `member` (no browser session, no address): scheduled sends, leave."""
+    return Caller(
+        workspace_id=workspace_id,
+        member_id=member["id"],
+        role=Role(member["role"]),
+        session_id=UUID(int=0),
+        access=member_access(member),
+        ip=None,
+    )
+
+
 async def sign_in(
     sm: Sessionmaker, *, workspace: str, email: str, password: str, ip: str | None = None
 ) -> SignedIn:

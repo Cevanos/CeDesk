@@ -5,9 +5,11 @@ class ServiceError(Exception):
     status = 400
     code: str | None = None  # the answer's error code; None: the class name
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, details: list[dict[str, str]] | None = None) -> None:
         super().__init__(message)
         self.message = message
+        # Extra facts for the caller (e.g. the existing record's id on a 409); no customer data.
+        self.details = details
 
 
 class NotSignedIn(ServiceError):
@@ -118,6 +120,41 @@ class CevanosScopeMissing(Conflict):
     """409 `cevanos_scope_missing`: the workspace's Cevanos key lacks the scope this needs."""
 
     code = "cevanos_scope_missing"
+
+
+class AiOff(Conflict):
+    """409 `ai_off`: an Admin switched AI off for this workspace."""
+
+    code = "ai_off"
+
+
+class AiUnavailable(Unavailable):
+    """503 `ai_unavailable`: Cevanos failed several times just now; AI is paused until it
+    answers again (checked every minute)."""
+
+    code = "ai_unavailable"
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class AiCreditsExhausted(ServiceError):
+    """402 `ai_credits_exhausted`: the Cevanos workspace has no AI credits left."""
+
+    status = 402
+    code = "ai_credits_exhausted"
+
+
+class AiDailyCap(ServiceError):
+    """429 `ai_daily_cap`: today's AI calls for this workspace are used up (midnight UTC)."""
+
+    status = 429
+    code = "ai_daily_cap"
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class CevanosRefused(Conflict):

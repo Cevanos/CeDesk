@@ -159,6 +159,7 @@ async def test_search_follows_every_edit(client: AsyncClient, app_sessionmaker: 
         ("oldest", "hd_ticket_sort_created"),
         ("updated", "hd_ticket_sort_updated"),
         ("sla", "hd_ticket_sort_sla"),
+        ("waiting", "hd_ticket_sort_waiting"),
     ],
 )
 async def test_each_sort_is_served_by_its_index(
@@ -170,10 +171,15 @@ async def test_each_sort_is_served_by_its_index(
     caller, _ = await admin_caller(client, app_sessionmaker)
     params: dict[str, Any] = {
         "me": caller.member_id, "status": None, "priority": None, "team": None,
-        "contact": None, "imported": None, "vt": None, "scope": "everyone", "q_like": None,
-        "q_number": None, "snoozed": None, "limit": 51,
+        "contact": None, "company": None, "imported": None, "vt": None,
+        "scope": "everyone", "q_like": None,
+        "q_number": None, "snoozed": None, "waiting": None, "limit": 51,
     }  # fmt: skip
-    after = {"priority": [0, 1, "1700000000.5", 7], "sla": [0, "1700000000.5", 7]}
+    after = {
+        "priority": [0, 1, "1700000000.5", 7],
+        "sla": [0, "1700000000.5", 7],
+        "waiting": [0, "1700000000.5", 7],
+    }
     for first_page in (True, False):
         cursor = after.get(sort, ["1700000000.5", 7])
         cursor = [None] * len(cursor) if first_page else cursor

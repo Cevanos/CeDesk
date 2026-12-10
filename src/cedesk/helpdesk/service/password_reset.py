@@ -22,6 +22,7 @@ from cedesk.helpdesk.repo import email as email_repo
 from cedesk.helpdesk.repo import security as security_repo
 from cedesk.helpdesk.service import passwords
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email_route import system_route
 from cedesk.helpdesk.service.errors import Gone, Invalid
 
 logger = logging.getLogger("cedesk.auth")
@@ -56,12 +57,8 @@ async def forgot_password(
         ):
             logger.info("reset link not sent: too many", extra={"member_id": member["id"]})
             return
-        default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-        if default is not None:
-            sender = Sender(str(default["address"]), str(default["name"]))
-        elif fallback is not None:
-            sender = fallback
-        else:
+        sender = await system_route(s, fallback)
+        if sender is None:
             logger.warning(
                 "reset link not sent: no support address and no CEDESK_MAIL_FROM_ADDRESS",
                 extra={"workspace_id": workspace_id},
@@ -83,6 +80,9 @@ async def forgot_password(
             message_id=None,
             from_address=sender.address,
             from_name=sender.name,
+            reply_to=sender.reply_to,
+            via=sender.via,
+            provider_id=sender.provider_id,
             to=[str(member["email"])],
             cc=[],
             subject=SUBJECT,

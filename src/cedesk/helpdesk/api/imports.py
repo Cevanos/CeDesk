@@ -23,7 +23,7 @@ from cedesk.helpdesk.api.deps import (
     mark_replayed,
 )
 from cedesk.helpdesk.service.errors import TooLarge
-from cedesk.helpdesk.service.imports import framework
+from cedesk.helpdesk.service.imports import ai_map, framework, rule_import
 from cedesk.helpdesk.service.imports.csv_source import MAX_BYTES
 
 router = APIRouter(tags=["imports"])
@@ -74,6 +74,16 @@ class OptionsIn(BaseModel):
         default_factory=dict,
         description="A source group's id -> the CeDesk team its tickets go to (null: no team).",
     )
+    tag_map: dict[str, str | None] = Field(
+        default_factory=dict,
+        description="A source tag -> the CeDesk tag it becomes (null: drop it). Tags not "
+        "here are kept as they are.",
+    )
+    field_map: dict[str, str | None] = Field(
+        default_factory=dict,
+        description="A source field (as discover lists it) -> the CeDesk field key it fills "
+        "(null: drop it). Fields not here keep their own key.",
+    )
     sync: bool = Field(
         default=False,
         description="Keep syncing until go-live: after the import, the worker asks the source "
@@ -97,18 +107,71 @@ class CountsOut(BaseModel):
     groups: int
 
 
+class AiSuggestionsOut(BaseModel):
+    made_at: datetime
+    groups: list[dict[str, Any]] = Field(
+        description="`{source_id, team_id, confidence, reason, check}`; `check`: under 0.7."
+    )
+    tags: list[dict[str, Any]] = Field(
+        description="`{source, cedesk, confidence, reason, check}` (`cedesk` null: drop it)."
+    )
+    fields: list[dict[str, Any]] = Field(
+        description="`{source, cedesk, confidence, reason, check}` (`cedesk`: a field key)."
+    )
+
+
+class DiscoveryAiOut(BaseModel):
+    state: str = Field(
+        description="AI import mapping for you: available, locked (no Cevanos), off, paused, "
+        "no_access or not_built. Everything else in discover works in every state."
+    )
+    reason: str | None
+    suggestions: AiSuggestionsOut | None = Field(
+        description="The last ones (POST .../ai-suggest). Never applied by themselves."
+    )
+
+
 class DiscoveryOut(BaseModel):
     counts: CountsOut
     group_name: str = Field(description='What the source calls groups: "Groups", "Mailboxes".')
     groups: list[GroupOut]
     status_map: dict[str, str] = Field(description="The source's status -> open/pending/resolved.")
     warnings: list[str]
+    ai: DiscoveryAiOut
 
 
 class DryRunOut(BaseModel):
     will_create: dict[str, int] = Field(description="Per kind, what a run would add.")
     already_imported: dict[str, int] = Field(description="What this source brought before.")
     warnings: list[str] = Field(description='For example "No team picked for Billing."')
+
+
+class RuleImportItemOut(BaseModel):
+    kind: Literal["trigger", "automation", "sla_policy"]
+    source_id: str
+    title: str
+    outcome: Literal[
+        "would_create",
+        "draft_created",
+        "already_exists",
+        "cannot_convert",
+        "no_room",
+        "report_only",
+    ]
+    name: str | None
+    active: bool
+    reasons: list[str]
+    notes: list[str]
+    lines: list[str]
+    hint: str | None
+    can_replay: bool
+
+
+class RuleImportOut(BaseModel):
+    items: list[RuleImportItemOut]
+    totals: dict[str, int]
+    sla_note: str | None
+    preview: bool
 
 
 class RunOut(BaseModel):
@@ -142,6 +205,21 @@ class RunOut(BaseModel):
         "(a failed run can be resumed).",
     )
     report: "RunReportOut" = Field(default_factory=lambda: RunReportOut())
+    open_checks: int = Field(
+        default=0,
+        description="Imported tickets whose record check has an open problem (listed by "
+        "GET /imports/runs/{id}/checks).",
+    )
+    signed_off_at: datetime | None = Field(default=None, description="When it was signed off.")
+    signed_off_by_id: UUID | None = None
+    signed_off_by: str | None = Field(
+        default=None, description="The Admin who signed it off (null if removed)."
+    )
+    sign_off_note: str | None = None
+    accepted_exceptions: int | None = Field(
+        default=None,
+        description="Open record checks and failures accepted at sign-off (null: not signed off).",
+    )
 
 
 class LossOut(BaseModel):
@@ -220,6 +298,11 @@ class HistoryRunOut(BaseModel):
     sync_on: bool
     last_sync_at: datetime | None
     last_error: str | None = Field(description="Why it failed or last paused, in words.")
+    signed_off_at: datetime | None = None
+    signed_off_by_id: UUID | None = None
+    signed_off_by: str | None = Field(
+        default=None, description="The Admin who signed it off (null if removed or not yet)."
+    )
 
 
 class HistoryOut(BaseModel):
@@ -336,6 +419,7 @@ async def discover(
     connection_id: UUID, request: Request, caller: CallerDep, sm: SessionmakerDep
 ) -> DiscoveryOut:
     found = await framework.discover(sm, _importers(request), caller, connection_id)
+    shown = await ai_map.view(sm, request.app.state.cevanos, caller, connection_id)
     return DiscoveryOut(
         counts=CountsOut(
             contacts=found.counts.contacts,
@@ -348,13 +432,41 @@ async def discover(
         groups=[GroupOut(**g.__dict__) for g in found.groups],
         status_map=dict(found.status_map),
         warnings=found.warnings,
+        ai=DiscoveryAiOut(
+            state=shown.state,
+            reason=shown.reason,
+            suggestions=AiSuggestionsOut.model_validate(shown.suggestions)
+            if shown.suggestions
+            else None,
+        ),
     )
+
+
+@router.post(
+    "/imports/connections/{connection_id}/ai-suggest",
+    response_model=AiSuggestionsOut,
+    summary="Ask the AI how the source's groups, tags and fields map to CeDesk (Admin)",
+    description="Locked without Cevanos (409 `cevanos_not_connected`); the AI gate applies. "
+    "Only names and types go to Cevanos: the source's group names, the tag and custom field "
+    "names on its first page of tickets, and CeDesk's team names, most used tags and ticket "
+    "fields; never ticket content. Kept on the connection and shown in discover. Nothing is "
+    "applied: send the mapping you want as `team_map`, `tag_map`, `field_map`.",
+)
+async def ai_suggest(
+    connection_id: UUID, request: Request, caller: CallerDep, sm: SessionmakerDep
+) -> AiSuggestionsOut:
+    found = await ai_map.suggest(
+        sm, request.app.state.cevanos, _importers(request), caller, connection_id
+    )
+    return AiSuggestionsOut.model_validate(found)
 
 
 def _options(body: OptionsIn) -> Mapping[str, Any]:
     return {
         "kinds": body.kinds,
         "team_map": {k: None if v is None else str(v) for k, v in body.team_map.items()},
+        "tag_map": body.tag_map,
+        "field_map": body.field_map,
     }
 
 
@@ -375,6 +487,34 @@ async def dry_run(
         will_create=found.will_create,
         already_imported=found.already_imported,
         warnings=found.warnings,
+    )
+
+
+@router.post(
+    "/imports/connections/{connection_id}/rules",
+    response_model=RuleImportOut,
+    summary="Bring a source's rules over as sandbox drafts (Admin)",
+    description="Previews the conversion by default. With `preview=false`, convertible triggers "
+    "are saved disabled in the Sandbox, never in live rules. Automations and SLA policies are "
+    "described only, so an Admin can rebuild them by hand. A preview is a snapshot. If the "
+    "Sandbox changes before you save, the saved names or outcomes can differ from the preview. "
+    "422 when the source can't bring rules over or its rules can't be listed.",
+)
+async def bring_rules_over(
+    connection_id: UUID,
+    request: Request,
+    caller: CallerDep,
+    sm: SessionmakerDep,
+    preview: bool = True,
+) -> RuleImportOut:
+    found = await rule_import.import_rules(
+        sm, _importers(request), caller, connection_id, preview=preview
+    )
+    return RuleImportOut(
+        items=[RuleImportItemOut(**item.__dict__) for item in found.items],
+        totals=found.totals,
+        sla_note=found.sla_note,
+        preview=found.preview,
     )
 
 
@@ -570,9 +710,9 @@ async def dismiss_failure(
 class CheckOut(BaseModel):
     key: Literal[
         "import_finished", "counts_match", "no_open_failures", "sync_fresh",
-        "agents_matched", "teams_set", "email_ready",
+        "agents_matched", "teams_set", "email_ready", "signed_off",
     ]  # fmt: skip
-    status: Literal["ok", "problem", "skipped"]
+    status: Literal["ok", "warning", "problem", "skipped"]
     detail: str = Field(description="What was found, and what to do when it's a problem.")
 
 
@@ -590,8 +730,9 @@ class CutoverOut(BaseModel):
     description="Read from what CeDesk holds; the source isn't asked. Checks that the import "
     "finished, that nothing the source counted is missing, that no record waits to be read "
     "again, that the sync looked in the last 15 minutes (when syncing), that every agent "
-    "matched a member, that every open imported ticket has a team, and that a support "
-    "address has verified forwarding. 404 for an unknown run.",
+    "matched a member, that every open imported ticket has a team, that a support "
+    "address has verified forwarding, and that an Admin signed the import off. 404 for an "
+    "unknown run.",
 )
 async def cutover(run_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> CutoverOut:
     found = await framework.cutover(sm, caller, run_id)
@@ -601,6 +742,120 @@ async def cutover(run_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> Cutov
         ready=found.ready,
         checks=[CheckOut(**c.__dict__) for c in found.checks],
     )
+
+
+ProblemKind = Literal["messages", "attachments", "tags", "status", "priority", "fields", "csat"]
+
+
+class ProblemOut(BaseModel):
+    kind: ProblemKind
+    expected: Any = Field(
+        description="What the source had, as CeDesk maps it: a count (messages, attachments), "
+        "a value (status, priority), a list (tags, field keys) or true/false (csat)."
+    )
+    saved: Any = Field(description="What CeDesk holds, in the same shape.")
+    changed_since_import: bool = Field(
+        description="Fine when it was imported, different at the last recheck: it was "
+        "changed in CeDesk since."
+    )
+    note: str | None = Field(description='"changed in CeDesk since import", or null.')
+
+
+class RecordCheckOut(BaseModel):
+    id: UUID
+    ticket_id: UUID
+    ticket_number: int
+    ticket_subject: str
+    external_id: str = Field(description="The ticket's id in the source.")
+    state: Literal["open", "accepted"] = Field(
+        description="accepted: the import was signed off with this exception."
+    )
+    checked_at: datetime
+    problems: list[ProblemOut]
+
+
+class RecordChecksOut(BaseModel):
+    checks: list[RecordCheckOut]
+    next_cursor: str | None
+
+
+class RecheckOut(BaseModel):
+    run_id: UUID
+    checked: int = Field(description="Tickets read again.")
+    with_problems: int
+    open: int
+    changed_since_import: int = Field(description="Tickets with a problem that is new since.")
+
+
+class SignOffIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=2000)
+    accept_exceptions: bool = Field(
+        default=False,
+        description="Sign off although record checks or failures are open; needs a note.",
+    )
+
+
+@router.get(
+    "/imports/runs/{run_id}/checks",
+    response_model=RecordChecksOut,
+    summary="Imported tickets that don't match what the source said (Admin)",
+    description="Each imported ticket is checked when it is written: its messages (the "
+    "importer's own system lines left out), files (copied or kept as a link), tags (with "
+    "`more_tags`), status, priority, field keys and rating, against what the source gave. "
+    "Only tickets with a problem are listed, last checked first, cursor pages; `state` "
+    "filters open or accepted ones. 404 for an unknown run.",
+)
+async def record_checks(
+    run_id: UUID,
+    caller: CallerDep,
+    sm: SessionmakerDep,
+    state: Literal["open", "accepted"] | None = None,
+    cursor: Cursor = None,
+    limit: Limit = 50,
+) -> RecordChecksOut:
+    page = await framework.record_checks(
+        sm, caller, run_id, state=state, cursor=cursor, limit=limit
+    )
+    return RecordChecksOut(
+        checks=[
+            RecordCheckOut(
+                **{**c.__dict__, "problems": [ProblemOut(**p.__dict__) for p in c.problems]}
+            )
+            for c in page.checks
+        ],
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.post(
+    "/imports/runs/{run_id}/checks/recheck",
+    response_model=RecheckOut,
+    summary="Check the run's imported tickets again, against what CeDesk holds now (Admin)",
+    description="Every ticket the run last wrote is read again. A problem that wasn't there at "
+    'import is labelled "changed in CeDesk since import"; a ticket that is fine now leaves '
+    "the list. 404 for an unknown run.",
+)
+async def recheck(run_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> RecheckOut:
+    return RecheckOut(**(await framework.recheck(sm, caller, run_id)).__dict__)
+
+
+@router.post(
+    "/imports/runs/{run_id}/sign-off",
+    response_model=RunOut,
+    summary="Sign the import off (Admin)",
+    description="Once per run, for a finished import (409 otherwise, and for the second of two "
+    "Admins signing at once). 409 while record checks or failures are open, unless "
+    "`accept_exceptions` is true with a note: the open checks are then accepted and their "
+    "number kept. Audited. Going live (sync-stop) doesn't need it; the cutover checklist "
+    "shows it.",
+)
+async def sign_off(run_id: UUID, body: SignOffIn, caller: CallerDep, sm: SessionmakerDep) -> RunOut:
+    view = await framework.sign_off(
+        sm, caller, run_id, note=body.note, accept_exceptions=body.accept_exceptions
+    )
+    return _run_out(view)
 
 
 @router.post(
@@ -662,4 +917,10 @@ def _run_out(view: framework.RunView) -> RunOut:
         retry_attempts=view.retry_attempts,
         outcome=view.outcome,
         report=RunReportOut.model_validate(view.report),
+        open_checks=view.open_checks,
+        signed_off_at=view.signed_off_at,
+        signed_off_by_id=view.signed_off_by_id,
+        signed_off_by=view.signed_off_by,
+        sign_off_note=view.sign_off_note,
+        accepted_exceptions=view.accepted_exceptions,
     )

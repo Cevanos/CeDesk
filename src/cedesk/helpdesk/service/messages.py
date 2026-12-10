@@ -22,6 +22,7 @@ from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.placeholders import render
 from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import label
+from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import catalog, outbox, tickets
 from cedesk.helpdesk.repo import messages as repo
 from cedesk.helpdesk.repo.messages import Row
@@ -36,6 +37,15 @@ MAX_MENTIONS = 20
 WEB_FORM_SOURCE = "web_form"  # web tickets from the public form (agents' own are `web` too)
 NOT_ACCEPTED = "Accept the chat first. Notes are allowed before that."
 NO_FILES_ON_CHAT = "Files can't be sent into a Cevanos chat. Add them to a note instead."
+
+
+@dataclass(frozen=True)
+class AiSent:
+    """A message from an AI draft or proposal: its action, and the label to show (None:
+    a person changed the text, so it is theirs)."""
+
+    action_id: UUID
+    label: str | None
 
 
 class MessageKind(StrEnum):
@@ -69,11 +79,13 @@ async def add_message(
     who: str,
     mentions: Sequence[UUID] = (),
     attachment_ids: Sequence[UUID] = (),
+    ai: AiSent | None = None,
 ) -> UUID:
     """Saves a reply or note inside the caller's transaction, with the ticket locked:
     fills a reply's placeholders, sends the uploaded files with it, notifies the
     @mentioned and writes `message.created`. Permissions and the mention list are the
-    caller's job (`post_message`, macros)."""
+    caller's job (`post_message`, macros). `ai`: it came from an AI draft or proposal
+    (plan G7): linked to its action, and labelled when sent as the AI wrote it."""
     ticket_id = detail["id"]
     if kind is MessageKind.reply and not detail["accepted"]:
         raise Conflict(NOT_ACCEPTED)  # md 7.1 point 3: a handover waits for Accept
@@ -98,6 +110,8 @@ async def add_message(
         author_member_id=caller.member_id,
         author_name=who,
     )
+    if ai is not None:
+        await ai_repo.link_message(s, message_id, ai.action_id, sent_by_ai=ai.label is not None)
     # Email and web form customers hear back by email (a web form ticket has no other way).
     # Tickets agents make themselves are `web` too, but not from the form: not emailed.
     # Demo tickets (md D1) never are: their customers don't exist.
@@ -114,7 +128,10 @@ async def add_message(
         await repo.ticket_replied(s, ticket_id)
         await sla.refresh(s, ticket_ids=[ticket_id])  # the first-reply clock may stop
         if emailed:
-            await email.queue_reply(s, caller.workspace_id, detail, message_id, body, who)
+            await email.queue_reply(
+                s, caller.workspace_id, detail, message_id, body, who,
+                ai_label=ai.label if ai is not None else None,
+            )  # fmt: skip
         # Followers hear of every public reply (plan 1.5), not the one who wrote it.
         await followers.tell(
             s, caller.workspace_id, ticket_id,
@@ -162,6 +179,64 @@ def _after(cursor: str | None, kind: str) -> tuple[datetime, UUID] | None:
         raise Invalid(str(exc)) from exc
 
 
+def check_input(
+    caller: Caller,
+    kind: MessageKind,
+    body: str,
+    mention_ids: Sequence[UUID],
+    attachment_ids: Sequence[UUID],
+) -> tuple[str, list[UUID]]:
+    """The rights and the text, checked before anything is opened: the body and mentions."""
+    require(caller, Action.reply if kind is MessageKind.reply else Action.private_note)
+    body = body.strip()
+    if not body and not attachment_ids:
+        raise Invalid("Write something or add a file first.")
+    mentions = list(dict.fromkeys(mention_ids))
+    if mentions and kind is not MessageKind.note:
+        raise Invalid("@mentions go in private notes, so the customer never sees them.")
+    if len(mentions) > MAX_MENTIONS:
+        raise Invalid(f"Mention at most {MAX_MENTIONS} people.")
+    return body, mentions
+
+
+async def post_in(
+    s: AsyncSession,
+    caller: Caller,
+    ticket_id: UUID,
+    *,
+    kind: MessageKind,
+    body: str,
+    mentions: Sequence[UUID],
+    attachment_ids: Sequence[UUID],
+    ai: AiSent | None = None,
+) -> Row:
+    """The message, inside the caller's transaction (`check_input` and the scope check done
+    already): a reply sent from an AI draft commits with the draft's outcome, or not at all."""
+    ticket = await tickets.lock_ticket(s, ticket_id)
+    detail = await tickets.ticket_detail(s, ticket_id)
+    if ticket is None or detail is None:
+        raise NotFound("Ticket not found.")
+    me = await tickets.member_brief(s, caller.member_id)
+    who = str(me["name"]) if me else "someone"
+    if mentions and set(mentions) - await catalog.active_members(s, list(mentions)):
+        raise Invalid("You can only mention active members of this workspace.")
+    message_id = await add_message(
+        s, caller, detail, kind=kind, body=body, who=who, mentions=list(mentions),
+        attachment_ids=attachment_ids, ai=ai,
+    )  # fmt: skip
+    row = await repo.get_message(s, message_id)
+    assert row is not None
+    return row
+
+
+async def earlier_message(s: AsyncSession, message_id: UUID) -> Row:
+    """The message an earlier request with the same Idempotency-Key made."""
+    earlier = await repo.get_message(s, message_id)
+    if earlier is None:
+        raise NotFound("Message not found.")
+    return earlier
+
+
 async def post_message(
     sm: Sessionmaker,
     caller: Caller,
@@ -172,43 +247,19 @@ async def post_message(
     mention_ids: Sequence[UUID] = (),
     attachment_ids: Sequence[UUID] = (),
     idem: Idempotency | None = None,
+    ai: AiSent | None = None,
 ) -> Row:
     """`idem`: with an Idempotency-Key, a repeat returns the message the first one made
     (and sends nothing again)."""
-    require(caller, Action.reply if kind is MessageKind.reply else Action.private_note)
-    body = body.strip()
-    if not body and not attachment_ids:
-        raise Invalid("Write something or add a file first.")
-    mentions = list(dict.fromkeys(mention_ids))
-    if mentions and kind is not MessageKind.note:
-        raise Invalid("@mentions go in private notes, so the customer never sees them.")
-    if len(mentions) > MAX_MENTIONS:
-        raise Invalid(f"Mention at most {MAX_MENTIONS} people.")
-
+    body, mentions = check_input(caller, kind, body, mention_ids, attachment_ids)
     async with workspace_session(sm, caller.workspace_id) as s:
         await scope.check(s, caller, ticket_id, edit=kind is MessageKind.reply)
         made = await idempotency.begin(s, caller, idem)
         if made is not None:
-            earlier = await repo.get_message(s, made)
-            if earlier is None:
-                raise NotFound("Message not found.")
-            return earlier
-        ticket = await tickets.lock_ticket(s, ticket_id)
-        detail = await tickets.ticket_detail(s, ticket_id)
-        if ticket is None or detail is None:
-            raise NotFound("Ticket not found.")
-        me = await tickets.member_brief(s, caller.member_id)
-        who = str(me["name"]) if me else "someone"
-        if mentions and set(mentions) - await catalog.active_members(s, mentions):
-            raise Invalid("You can only mention active members of this workspace.")
-
-        message_id = await add_message(
-            s, caller, detail, kind=kind, body=body, who=who, mentions=mentions,
-            attachment_ids=attachment_ids,
-        )  # fmt: skip
-        await idempotency.remember(s, caller, idem, message_id)
-        row = await repo.get_message(s, message_id)
-    assert row is not None
+            return await earlier_message(s, made)
+        row = await post_in(s, caller, ticket_id, kind=kind, body=body, mentions=mentions,
+                            attachment_ids=attachment_ids, ai=ai)  # fmt: skip
+        await idempotency.remember(s, caller, idem, row["id"])
     return row
 
 

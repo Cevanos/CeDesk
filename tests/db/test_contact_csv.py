@@ -49,7 +49,7 @@ async def test_a_dry_run_then_the_import(client: AsyncClient, app_sessionmaker: 
         "email": "E-mail",
         "name": "Full name",
         "phone": "Phone",
-        "organization": "Company",
+        "company": "Company",
         "vip": "VIP",
         "attributes": {"plan": "Plan"},
     }
@@ -124,6 +124,29 @@ async def test_mapping_limits_and_who_may_import(client: AsyncClient, app_sessio
     r = ok(await upload(client, w["h"], "Email,Name\ngone@x.test,Back\n", dry_run="false"))
     assert (r["created"], r["error_count"]) == (0, 1)
     assert r["errors"][0]["reason"] == "This customer was erased."
+
+
+async def test_the_company_column(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    w = await desk(client, app_sessionmaker)
+    ana, _ = await customer(client, w, "Ana", "ana@co.test")
+
+    async def of_ana() -> str:
+        return str(ok(await client.get(f"{C}/{ana}", headers=w["h"]))["company"]["name"])
+
+    data = "Email,Organisation\nana@co.test,Acme\nbo@co.test,ACME\n"
+    dry = ok(await upload(client, w["h"], data))
+    assert (dry["created"], dry["updated"]) == (1, 1)
+    assert ok(await client.get("/api/v1/companies", headers=w["h"]))["items"] == []
+    ok(await upload(client, w["h"], data, dry_run="false"))
+    [made] = ok(await client.get("/api/v1/companies", headers=w["h"]))["items"]
+    assert (made["name"], made["member_count"]) == ("Acme", 2)
+    other = "Email,Company\nana@co.test,Beta\n"
+    assert ok(await upload(client, w["h"], other, dry_run="false"))["unchanged"] == 1
+    assert await of_ana() == "Acme"
+    ok(await upload(client, w["h"], other, dry_run="false", on_existing="overwrite"))
+    assert await of_ana() == "Beta"
+    got = rows((await client.get(f"{C}/export", headers=w["h"])).content)
+    assert next(x for x in got if x["id"] == ana)["company"] == "Beta"
 
 
 def rows(body: bytes) -> list[dict[str, str]]:

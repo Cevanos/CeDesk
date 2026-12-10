@@ -28,6 +28,7 @@ from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import campaigns as campaign_repo
 from cedesk.helpdesk.repo import contacts as repo
+from cedesk.helpdesk.repo import ticket_share as share_repo
 from cedesk.helpdesk.repo.contacts import Row
 from cedesk.helpdesk.service import audit, sla
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -124,7 +125,7 @@ async def merge(
             s,
             survivor_id,
             phone=p.phone,
-            organization=p.organization,
+            company_id=p.company_id,
             vip=p.vip,
             customer_since=p.customer_since,
             attributes=p.attributes,
@@ -138,6 +139,7 @@ async def merge(
             moved=moved,
         )
         await campaign_repo.skip_merged(s, duplicate_id)
+        await share_repo.move_contact(s, duplicate_id, survivor_id)  # before the row goes
         await repo.delete_contact(s, duplicate_id)
         # Moved tickets now belong to the survivor, whose VIP flag picks their SLA policy.
         if moved["tickets"] or p.vip != survivor["vip"]:

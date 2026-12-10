@@ -19,6 +19,8 @@ DEFAULT_CALENDAR = Calendar(DEFAULT_TIMEZONE)  # Mon-Sat 9:00-19:00, no holidays
 PRIORITIES = ("urgent", "high", "medium", "low")
 MAX_MINUTES = 30 * 24 * 60
 MAX_POLICIES = 20
+MAX_CALENDARS = 10  # extra calendars, besides the default one
+DEFAULT_CALENDAR_NAME = "Default"  # the built-in calendar's label; no extra one may use it
 NAME_MAX = 80
 # Today's channels, and the live ones the default policy already names (WhatsApp and
 # Slack come with their channels), so the default list can be saved back as it is.
@@ -73,8 +75,9 @@ def matches_everything(policy: Policy) -> bool:
     return not (policy.vip_only or policy.channels or policy.priorities)
 
 
-def check_policies(policies: Sequence[Policy]) -> None:
-    """The ordered list an Admin saves (W10). First enabled match wins, so:
+def check_policies(policies: Sequence[Policy], calendar_ids: frozenset[str] = frozenset()) -> None:
+    """The ordered list an Admin saves (W10). `calendar_ids`: the extra calendars that
+    exist; a policy may name one of them. First enabled match wins, so:
     - the last one is on and has no conditions: every ticket gets an SLA ("Default");
     - no other one matches every ticket, or the ones after it could never apply.
     Raises SettingsError."""
@@ -96,6 +99,8 @@ def check_policies(policies: Sequence[Policy]) -> None:
         problem = _minutes_problem(p.first_reply_minutes, p.resolve_minutes)
         if problem:
             raise SettingsError(f"{p.name}: {problem}")
+        if p.calendar is not None and p.calendar not in calendar_ids:
+            raise SettingsError(f"{p.name}: that calendar doesn't exist.")
     *before, last = policies
     if not (last.enabled and matches_everything(last)):
         raise SettingsError(
@@ -121,6 +126,16 @@ def check_calendar(
         return Calendar(timezone, frozenset(days), opens, closes, always_open=always_open)
     except ValueError as exc:
         raise SettingsError(str(exc)) from exc
+
+
+def check_calendar_name(name: str) -> str:
+    """A calendar's name, trimmed. Raises SettingsError."""
+    value = name.strip()
+    if not 1 <= len(value) <= NAME_MAX:
+        raise SettingsError(f"A calendar name is 1 to {NAME_MAX} characters.")
+    if value.lower() == DEFAULT_CALENDAR_NAME.lower():
+        raise SettingsError(f"“{DEFAULT_CALENDAR_NAME}” is the built-in calendar's name.")
+    return value
 
 
 def check_holiday(day: date, name: str) -> None:

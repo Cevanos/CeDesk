@@ -22,6 +22,7 @@ from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import reports as rules
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.sla import SlaState
 from cedesk.helpdesk.domain.tickets import Channel, Sentiment
 from cedesk.helpdesk.domain.triage import GENERAL, TOPICS
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
@@ -52,6 +53,7 @@ class Summary:
     avg_resolution_minutes: float | None
     first_reply_sla_met_percent: float | None
     first_reply_sla_measured: int
+    first_reply_sla_no_reply: int  # resolved in time without any reply: left out of the %
     csat: Csat
 
 
@@ -173,13 +175,17 @@ async def team_report(
     t = total or _EMPTY
     c = rated or _NO_RATINGS
 
-    met = missed = 0
+    met = missed = no_reply = 0
     team_met: dict[UUID | None, int] = {}
     team_missed: dict[UUID | None, int] = {}
     for row in facts:
-        answer = sla.first_reply_met(row, cfg, now)
-        if answer is None:
+        outcome = sla.first_reply_outcome(row, cfg, now)
+        if outcome is None:
             continue  # its first-reply clock is still running
+        if outcome is SlaState.no_reply:
+            no_reply += 1  # resolved in time but nobody answered: neither met nor missed
+            continue
+        answer = outcome is SlaState.met
         tally = team_met if answer else team_missed
         tally[row["team_id"]] = tally.get(row["team_id"], 0) + 1
         met += answer
@@ -194,6 +200,7 @@ async def team_report(
         avg_resolution_minutes=rules.minutes(t["resolution_seconds"]),
         first_reply_sla_met_percent=rules.percent(met, met + missed),
         first_reply_sla_measured=met + missed,
+        first_reply_sla_no_reply=no_reply,
         csat=Csat(
             ratings=int(c["ratings"]),
             average=_avg(c["average"]),

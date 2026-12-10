@@ -12,10 +12,10 @@
 
 import logging
 import time
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -25,8 +25,9 @@ from cedesk.db import workspace_session
 from cedesk.dnscheck import LookupFailed, TxtLookup
 from cedesk.helpdesk.domain import audit as audit_rules
 from cedesk.helpdesk.domain import email as rules
+from cedesk.helpdesk.domain import email_providers as provider_rules
 from cedesk.helpdesk.domain import email_verify as verify
-from cedesk.helpdesk.domain import paging
+from cedesk.helpdesk.domain import inbound, paging
 from cedesk.helpdesk.domain.attachments import BLOCKED, ready
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
@@ -40,9 +41,10 @@ from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.email import Row
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email_route import address_of, route_for
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
-from cedesk.mail import Mailer, MailFile, OutgoingEmail, SendError
+from cedesk.mail import Mailer, MailFile, OutgoingEmail, SendError, SendReceipt
 from cedesk.storage import ObjectMissing, ObjectStore
 
 ADDRESS_FIELDS = ("name", "signature", "is_default", "dkim_selector")
@@ -54,6 +56,13 @@ TAKEN = "That address is already used, in this workspace or another one."
 NO_ADDRESS_LINE = "Not emailed: add a support email address in Settings first."
 LEASE_SECONDS = 300  # longer than one SMTP attempt can take
 BATCH = 20
+# A Microsoft send can take up to 90 s (microsoft_mail.MicrosoftMailer) and the worker sends one
+# email at a time, so a slow Graph would hold every other job for up to BATCH x 90 s. A pass
+# starts no more Microsoft sends this long after its first one. (What keeps a row's claim alive
+# is renew_send_claim, just before each send; the time between the claim and that renew is
+# spent on the rows before it in the batch, which the budget does not cover.)
+MICROSOFT_SEND_BUDGET_SECONDS = 60.0
+MicrosoftSend = Callable[[UUID, OutgoingEmail], Awaitable[str | None]]
 
 
 # Support addresses (Admin settings)
@@ -213,13 +222,20 @@ async def send_test(sm: Sessionmaker, caller: Caller, address_id: UUID) -> str:
         # Filled as if the Admin replied to themselves, so they see the real signature.
         name = str(brief["name"])
         signature = render(str(row["signature"]), customer_name=name, agent_name=name, fields={})
+        # The test proves the address can send, so a Microsoft address sends it through
+        # Microsoft (a conversation email).
+        route = route_for(_stored(row), conversation=True, fallback=None)
+        assert route is not None  # an address was given
         await repo.enqueue(
             s,
             caller.workspace_id,
             ticket_id=None,
             message_id=None,
-            from_address=str(row["address"]),
-            from_name=str(row["name"]),
+            from_address=route.address,
+            from_name=route.name,
+            reply_to=route.reply_to,
+            via=route.via,
+            provider_id=route.provider_id,
             to=[me],
             cc=[],
             subject="CeDesk test email",
@@ -260,10 +276,13 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
         row = await repo.get_address(s, address_id)
         if row is None:
             raise NotFound("Email address not found.")
+        if row["microsoft_status"] is not None:
+            raise Conflict("Not needed: CeDesk reads this mailbox directly.")
         sent = row["verify_sent_at"]
         if sent is not None and datetime.now(UTC) - sent < CHECK_WAIT:
             raise Conflict("A check was sent less than a minute ago. Wait for it first.")
         address = str(row["address"])
+        route = route_for(address_of(row), conversation=True, fallback=None)
         email_id = await repo.enqueue(
             s,
             caller.workspace_id,
@@ -282,6 +301,8 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
             header_message_id=rules.new_message_id(address),
             in_reply_to=None,
             references=[],
+            via=route.via if route else "smtp",
+            provider_id=route.provider_id if route else None,
         )
         await repo.set_verify_code(s, address_id, verify.code_hash(code), email_id)
         found = await repo.get_address(s, address_id)
@@ -376,12 +397,7 @@ async def check_dns(
 
 
 def _stored(row: Row) -> rules.Address:
-    return rules.Address(
-        address=str(row["address"]),
-        name=str(row["name"]),
-        signature=str(row["signature"]),
-        is_default=bool(row["is_default"]),
-    )
+    return address_of(row)
 
 
 async def reply_cc(s: AsyncSession, ticket_id: UUID, customer: str) -> list[str]:
@@ -401,10 +417,13 @@ async def queue_reply(
     message_id: UUID,
     body: str,
     who: str,
+    *,
+    ai_label: str | None = None,
 ) -> None:
     """Inside the reply's transaction: queues the email for a reply on an email ticket, and
     records its headers on the message so the customer's answer threads back. With no
-    support address yet, the ticket gets a system line instead."""
+    support address yet, the ticket gets a system line instead. `ai_label`: the reply was
+    sent by the AI (plan G7): the email says so above the signature."""
     ticket_id = detail["id"]
     addresses = [_stored(r) for r in await repo.list_addresses(s)]
     first, first_cc, last = await repo.customer_emails(s, ticket_id)
@@ -433,6 +452,8 @@ async def queue_reply(
         str((last_email or {}).get("subject") or detail["subject"]), label(detail["number"])
     )
     in_reply_to, references = rules.thread(last_email)
+    route = route_for(sender, conversation=True, fallback=None)
+    assert route is not None  # `sender` is an address
     header_id = rules.new_message_id(sender.address)
     signature = render(
         sender.signature,
@@ -445,12 +466,15 @@ async def queue_reply(
         workspace_id,
         ticket_id=ticket_id,
         message_id=message_id,
-        from_address=sender.address,
-        from_name=sender.name,
+        from_address=route.address,
+        from_name=route.name,
+        reply_to=route.reply_to,
+        via=route.via,
+        provider_id=route.provider_id,
         to=[customer],
         cc=cc,
         subject=subject,
-        body=rules.with_signature(body, signature),
+        body=rules.with_signature(f"{body}\n\n({ai_label})" if ai_label else body, signature),
         header_message_id=header_id,
         in_reply_to=in_reply_to,
         references=references,
@@ -478,6 +502,32 @@ class SendResult:
     sent: int = 0
     retrying: int = 0
     failed: int = 0
+    # Microsoft emails left for the next pass because this pass's send time was used up. A
+    # workspace that finds the time already spent counts at most one batch.
+    deferred: int = 0
+    next_start: int = 0  # where the next pass should start in the workspace list
+    # Through email providers, for the worker's log (metrics): "sent", or the error code.
+    by_provider: dict[str, int] = field(default_factory=dict)
+
+    def provider_outcome(self, outcome: str) -> None:
+        self.by_provider[outcome] = self.by_provider.get(outcome, 0) + 1
+
+
+@dataclass
+class _Budget:
+    """How long one pass may spend on Microsoft sends. It starts at the first one, so time spent
+    on other mail never uses it up; at least one Microsoft email is sent per pass. Which
+    workspace gets that time is passed on from pass to pass (`SendResult.next_start`)."""
+
+    seconds: float
+    started: float | None = None
+
+    def exhausted(self) -> bool:
+        return self.started is not None and time.monotonic() - self.started >= self.seconds
+
+    def start(self) -> None:
+        if self.started is None:
+            self.started = time.monotonic()
 
 
 async def _files(
@@ -515,11 +565,26 @@ def _outgoing(row: Row, files: Sequence[MailFile] = ()) -> OutgoingEmail:
         references=list(row["references_ids"]),
         attachments=list(files),
         html=row.get("body_html"),
+        reply_to=row.get("reply_to"),
+        via=str(row.get("via") or "smtp"),
     )
 
 
-async def _give_up(s: AsyncSession, row: Row, error: str) -> None:
-    await repo.mark_failed(s, row["id"], error)
+class ProviderSenders(Protocol):
+    """A workspace's email providers, for the worker (`service.email_providers`)."""
+
+    async def sender(self, workspace_id: UUID, provider_id: UUID | None) -> Mailer: ...
+
+    async def sent(self, workspace_id: UUID, provider_id: UUID) -> None: ...
+
+    async def failed(
+        self, workspace_id: UUID, provider_id: UUID | None, code: str | None,
+        retry_after: int | None = None,
+    ) -> None: ...  # fmt: skip
+
+
+async def _give_up(s: AsyncSession, row: Row, error: str, code: str | None = None) -> None:
+    await repo.mark_failed(s, row["id"], error, code=code)
     if row["ticket_id"] is not None:
         to = ", ".join(row["to_addresses"])
         await ticket_repo.insert_message(
@@ -541,41 +606,117 @@ async def _send_workspace(
     result: SendResult,
     batch: int,
     scanning: bool,
-) -> None:
+    microsoft_send: MicrosoftSend | None,
+    budget: _Budget,
+    providers: ProviderSenders | None = None,
+) -> bool:
+    """Sends what is due. True when Microsoft emails were left unsent for lack of time and none
+    of this workspace's went out: it was starved, so the next pass should start with it."""
+    held = 0
     async with workspace_session(sm, workspace_id) as s:
         if not await repo.has_due(s):
-            return
-        rows = await repo.claim_due(s, batch, LEASE_SECONDS)
+            return False
+        if microsoft_send is not None and budget.exhausted():
+            # No time left: don't claim the Microsoft emails at all (only to give them back).
+            held = await repo.count_due_microsoft(s, batch)
+            rows = await repo.claim_due(s, batch, LEASE_SECONDS, microsoft=False)
+        else:
+            rows = await repo.claim_due(s, batch, LEASE_SECONDS)
         message_ids = [r["message_id"] for r in rows if r["message_id"] is not None]
         file_rows = await file_repo.for_messages(s, message_ids) if message_ids else []
     files_of: dict[UUID, list[Row]] = {}
     for f in file_rows:
         files_of.setdefault(f["message_id"], []).append(f)
+    given_back: list[Row] = []
+    tried = 0  # Microsoft emails this workspace sent (or tried to) in this pass
     # Sent outside any transaction: a slow mail server never holds a database lock.
-    for row in rows:
-        error: SendError | None = None
-        try:
-            files = await _files(store, files_of.get(row["message_id"], []), scanning=scanning)
-            await mailer.send(_outgoing(row, files))
-        except SendError as exc:
-            error = exc
-        async with workspace_session(sm, workspace_id) as s:
-            if error is None:
-                await repo.mark_sent(s, row["id"])
-                result.sent += 1
+    try:
+        for row in rows:
+            error: SendError | None = None
+            receipt: SendReceipt | None = None
+            microsoft_id: str | None = None
+            by_provider = row["via"] == "provider"
+            if row["via"] == "microsoft" and microsoft_send is not None and budget.exhausted():
+                given_back.append(row)  # not tried, so not counted: released below
                 continue
-            wait = None if error.permanent else rules.retry_after(int(row["attempts"]))
-            logger.warning(
-                "email not sent",
-                extra={"workspace_id": workspace_id, "error": str(error), "event": "email"},
-            )
-            if wait is None:
-                await _give_up(s, row, str(error))
-                result.failed += 1
-            else:
-                at = datetime.now(UTC) + timedelta(seconds=wait)
-                await repo.mark_retry(s, row["id"], str(error), at)
-                result.retrying += 1
+            try:
+                if row["via"] == "microsoft" and microsoft_send is None:
+                    raise SendError("Microsoft 365 is not set up on this worker.")
+                sender = mailer
+                if by_provider:
+                    # Only through its own provider: never another sender (when the provider
+                    # can't send it, it waits and then fails, and the ticket says so).
+                    if providers is None:
+                        # At once, not after hours of retries: an Admin can send it again from
+                        # Failed emails once the server turns providers back on.
+                        raise SendError(provider_rules.ErrorCode.providers_off.value,
+                                        permanent=True,
+                                        code=provider_rules.ErrorCode.providers_off)  # fmt: skip
+                    sender = await providers.sender(workspace_id, row["provider_id"])
+                files = await _files(store, files_of.get(row["message_id"], []), scanning=scanning)
+                email = _outgoing(row, files)
+                if row["via"] == "microsoft" and microsoft_send is not None:
+                    async with workspace_session(sm, workspace_id) as s:
+                        if not await repo.renew_send_claim(s, row, LEASE_SECONDS):
+                            continue
+                    budget.start()
+                    tried += 1
+                    microsoft_id = await microsoft_send(workspace_id, email)
+                else:
+                    receipt = await sender.send(email)
+            except SendError as exc:
+                error = exc
+            if by_provider:
+                result.provider_outcome("sent" if error is None else str(error.code or "other"))
+            if by_provider and providers is not None and row["provider_id"] is not None:
+                if error is None:
+                    await providers.sent(workspace_id, row["provider_id"])
+                else:
+                    await providers.failed(workspace_id, row["provider_id"], error.code,
+                                           error.retry_after)  # fmt: skip
+            async with workspace_session(sm, workspace_id) as s:
+                if error is None:
+                    if microsoft_id and (ids := inbound.ids_in(microsoft_id)):
+                        await repo.record_provider_message_id(s, row, ids[0])
+                    delivered = receipt.delivered_message_ids if receipt else ()
+                    await repo.mark_sent(
+                        s, row["id"],
+                        provider_message_id=receipt.provider_message_id if receipt else None,
+                        delivered_message_ids=delivered,
+                    )  # fmt: skip
+                    if delivered and row["message_id"] is not None:
+                        await repo.add_delivered_ids(s, row["message_id"], delivered)
+                    result.sent += 1
+                    continue
+                wait = None if error.permanent else rules.retry_after(int(row["attempts"]))
+                if wait is not None and error.retry_after:
+                    wait = max(wait, min(error.retry_after, 86400))
+                # A provider's failure is told in plain words (never the provider's own text).
+                text = provider_rules.message(error.code) if by_provider else str(error)
+                logger.warning(
+                    "email not sent",
+                    extra={"workspace_id": workspace_id, "error": str(error), "event": "email",
+                           "code": error.code, "provider_id": row["provider_id"]},
+                )  # fmt: skip
+                if wait is None:
+                    await _give_up(s, row, text, error.code)
+                    result.failed += 1
+                else:
+                    at = datetime.now(UTC) + timedelta(seconds=wait)
+                    await repo.mark_retry(s, row["id"], text, at, code=error.code)
+                    result.retrying += 1
+    finally:
+        # Also when the loop stops early (an unexpected error, a shutdown): the emails given
+        # back must not wait out their lease with a try counted that never happened.
+        if given_back:
+            try:
+                async with workspace_session(sm, workspace_id) as s:
+                    await repo.release_claims(s, given_back)
+            except Exception:
+                # They are tried again when their lease runs out.
+                logger.exception("email release failed", extra={"workspace_id": workspace_id})
+    result.deferred += held + len(given_back)
+    return held + len(given_back) > 0 and tried == 0
 
 
 async def send_due(
@@ -585,16 +726,45 @@ async def send_due(
     store: ObjectStore | None = None,
     scanning: bool = False,
     batch: int = BATCH,
+    microsoft_send: MicrosoftSend | None = None,
+    microsoft_budget: float = MICROSOFT_SEND_BUDGET_SECONDS,
+    start: int = 0,
+    providers: ProviderSenders | None = None,
 ) -> SendResult:
     """One pass over every workspace: sends what is due, each workspace under its own RLS.
     `store`: where the files sent with replies are read from. `scanning`: virus scan is
-    on, so only files found clean are sent."""
+    on, so only files found clean are sent. `microsoft_budget`: seconds after which the pass
+    starts no more Microsoft sends (the rest wait for the next pass). `start`: the position in
+    the workspace list to begin at, `SendResult.next_start` of the last pass: the first workspace
+    left without any Microsoft send goes first next time, so a busy one can't keep the others'
+    Microsoft mail waiting every pass."""
     async with sm() as s, s.begin():
-        workspace_ids = await auth_repo.all_workspace_ids(s)
+        # Sorted: the directory has no order of its own, and `start` is a position in the list.
+        workspace_ids = sorted(await auth_repo.all_workspace_ids(s))
     result = SendResult()
-    for workspace_id in workspace_ids:
+    budget = _Budget(microsoft_budget)
+    first = start % len(workspace_ids) if workspace_ids else 0
+    result.next_start = first
+    starved = False
+    for at, workspace_id in enumerate(workspace_ids[first:] + workspace_ids[:first]):
         try:
-            await _send_workspace(sm, mailer, store, workspace_id, result, batch, scanning)
+            if (
+                await _send_workspace(
+                    sm,
+                    mailer,
+                    store,
+                    workspace_id,
+                    result,
+                    batch,
+                    scanning,
+                    microsoft_send,
+                    budget,
+                    providers,
+                )
+                and not starved
+            ):
+                starved = True
+                result.next_start = (first + at) % len(workspace_ids)
         except Exception:
             # One workspace's trouble must not stop the others; its claimed emails are
             # tried again when their lease runs out.
@@ -625,6 +795,39 @@ async def failed_emails(
         rows = await repo.failed(s, before=before, limit=limit + 1)
     page, next_cursor = paging.time_page(rows, limit, "failed_email")
     return FailedEmails(emails=page, next_cursor=next_cursor)
+
+
+@dataclass(frozen=True)
+class Retried:
+    count: int
+    moved: int  # sent through another provider now (`reroute`)
+    more: bool  # more failed emails are left: call again
+
+
+async def retry_provider_emails(
+    sm: Sessionmaker, caller: Caller, provider_id: UUID, *, reroute: bool = False
+) -> Retried:
+    """Every failed email of one email provider back in the queue, once the Admin has fixed
+    it (or, with `reroute`, through the provider each one's address uses now). Each ticket
+    gets a line saying who did it; the audit log one entry."""
+    require(caller, Action.settings)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        rows = await repo.retry_failed_by_provider(s, provider_id, reroute=reroute)
+        if not rows:
+            return Retried(0, 0, False)
+        brief = await ticket_repo.member_brief(s, caller.member_id)
+        who = str(brief["name"]) if brief else "An Admin"
+        for ticket_id in sorted({r["ticket_id"] for r in rows if r["ticket_id"] is not None}):
+            await ticket_repo.insert_message(
+                s, workspace_id=caller.workspace_id, ticket_id=ticket_id, kind="system",
+                body=f"{who} sent the failed email again."[:500],
+                author_member_id=None, author_name=None,
+            )  # fmt: skip
+        moved = sum(1 for r in rows if r["provider_id"] != provider_id)
+        await audit.record(s, caller, Area.email, "email_provider_failed_retried",
+                           "Failed emails", target_id=provider_id,
+                           detail={"count": len(rows), "rerouted": moved})  # fmt: skip
+    return Retried(len(rows), moved, len(rows) >= repo.RETRY_MANY_LIMIT)
 
 
 async def retry_email(sm: Sessionmaker, caller: Caller, email_id: UUID) -> None:

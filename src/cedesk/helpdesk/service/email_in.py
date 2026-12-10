@@ -21,7 +21,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from cedesk.db import workspace_session
@@ -33,7 +33,7 @@ from cedesk.helpdesk.domain.email import normalise_address
 from cedesk.helpdesk.domain.tickets import Channel, label
 from cedesk.helpdesk.repo import archive as archive_repo
 from cedesk.helpdesk.repo import email as repo
-from cedesk.helpdesk.service import campaigns, side_conversations
+from cedesk.helpdesk.service import campaigns, reply_bounces, side_conversations
 from cedesk.helpdesk.service.attachments import IncomingFiles
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.customer_replies import customer_reply
@@ -55,7 +55,7 @@ class Outcome(StrEnum):
     thanked = "thanked"  # a thank-you on a resolved ticket; it stays resolved
     duplicate = "duplicate"  # this email was already received
     automatic = "automatic"  # an auto-reply, bounce or list email: ignored
-    bounce = "bounce"  # a campaign email's bounce or spam report (plan 6.4): no ticket
+    bounce = "bounce"  # a bounce or spam report about a campaign email or a reply: no ticket
     from_us = "from_us"  # sent from one of our support addresses: ignored
     no_workspace = "no_workspace"  # not sent to any support address
     verification = "verification"  # a forwarding check (md C10): never a ticket
@@ -103,6 +103,13 @@ async def _find_ticket(sm: Sessionmaker, workspace_id: UUID, email: rules.Inboun
         return _Found(ticket_id)
 
 
+def _only(found: Any, workspace_id: UUID | None) -> Any:
+    """`found` (workspace, address), unless it is another workspace than the one allowed."""
+    if found is None or workspace_id is None or found[0] == workspace_id:
+        return found
+    return None
+
+
 async def receive(
     sm: Sessionmaker,
     raw: bytes,
@@ -110,24 +117,29 @@ async def receive(
     recipients: Sequence[str] = (),
     store: ObjectStore | None = None,
     file_max_bytes: int = 0,
+    connected_mailbox: tuple[UUID, str] | None = None,
+    only_workspace: UUID | None = None,
 ) -> Received:
     """Handles one email. `recipients`: the delivery addresses the mail service reports
     (envelope To), tried after the To and CC headers; a forwarded email often needs it.
     The email's files are kept in `store`, each up to `file_max_bytes` (the API and the
-    worker always pass one)."""
+    worker always pass one). `only_workspace`: the email came through one workspace's own
+    email provider (its mailbox or its webhook), so it may only land in that workspace: an
+    email there addressed to another workspace's support address is dropped."""
     try:
         email = rules.parse(raw)
     except rules.InboundError as exc:
         logger.warning("email dropped", extra={"error": str(exc), "event": "email_in"})
         return Received(Outcome.unreadable)
     extra = [a for a in (normalise_address(r) for r in recipients) if a is not None]
+    addresses = [*email.to, *email.cc, *extra]
 
     # Our own forwarding check coming back (before the "from us" and auto-reply checks:
     # it is from the address itself, and a forwarder may mark it automatic).
     code = verify.code_in(email.subject)
-    if code is not None:
+    if code is not None and connected_mailbox is None:
         async with sm() as s, s.begin():
-            found = await repo.workspace_for_addresses(s, [*email.to, *email.cc, *extra])
+            found = _only(await repo.workspace_for_addresses(s, addresses), only_workspace)
         if found is None:
             return Received(Outcome.no_workspace)
         await verify_forwarding(sm, found[0], code)
@@ -137,8 +149,14 @@ async def receive(
     report = bounce_rules.read(raw)
     if report is not None:
         async with sm() as s, s.begin():
-            found = await repo.workspace_for_addresses(s, [*email.to, *email.cc, *extra])
+            found = connected_mailbox or _only(
+                await repo.workspace_for_addresses(s, addresses), only_workspace
+            )
         if found is not None and await campaigns.handle_report(sm, found[0], report):
+            return Received(Outcome.bounce, workspace_id=found[0])
+        # A ticket reply that bounced (batch 3, item 13): the ticket says so, and is back
+        # in front of the team.
+        if found is not None and await reply_bounces.handle(sm, found[0], report):
             return Received(Outcome.bounce, workspace_id=found[0])
     if email.auto:
         return Received(Outcome.automatic)
@@ -146,7 +164,9 @@ async def receive(
     async with sm() as s, s.begin():
         if await repo.is_support_address(s, email.from_address):
             return Received(Outcome.from_us)
-        found = await repo.workspace_for_addresses(s, [*email.to, *email.cc, *extra])
+        found = connected_mailbox or _only(
+            await repo.workspace_for_addresses(s, addresses), only_workspace
+        )
     if found is None:
         return Received(Outcome.no_workspace)
     workspace_id, written_to = found

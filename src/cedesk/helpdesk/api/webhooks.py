@@ -18,7 +18,17 @@ from cedesk.webhook_client import WebhookClient
 
 router = APIRouter(tags=["webhooks"])
 
-EventName = Literal["ticket.created", "ticket.updated", "ticket.resolved", "message.created"]
+EventName = Literal[
+    "ticket.created",
+    "ticket.updated",
+    "ticket.resolved",
+    "message.created",
+    "incident.created",
+    "incident.updated",
+    "incident.resolved",
+    "proposal.decided",
+    "approval.decided",
+]
 
 _SIGNED = (
     "Each delivery is a POST with the JSON event as body and the headers X-CeDesk-Event, "

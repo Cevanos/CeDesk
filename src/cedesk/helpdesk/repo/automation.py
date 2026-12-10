@@ -390,6 +390,63 @@ async def prune(session: AsyncSession, days: int) -> int:
     return len(result.all())
 
 
+# Rule checks: what every enabled rule did on a ticket for one event
+
+
+async def insert_check(
+    session: AsyncSession,
+    workspace_id: UUID,
+    ticket_id: UUID,
+    event: str,
+    entries: Sequence[Mapping[str, Any]],
+) -> None:
+    await session.execute(
+        text(
+            "INSERT INTO hd_rule_check (workspace_id, ticket_id, event, entries) "
+            "VALUES (:ws, :ticket, :event, CAST(:entries AS jsonb))"
+        ),
+        {
+            "ws": workspace_id,
+            "ticket": ticket_id,
+            "event": event,
+            "entries": json.dumps(list(entries)),
+        },
+    )
+
+
+async def ticket_checks(session: AsyncSession, ticket_id: UUID, limit: int) -> Sequence[Row]:
+    """A ticket's rule checks, newest first."""
+    result = await session.execute(
+        text(
+            "SELECT id, event, checked_at, entries FROM hd_rule_check WHERE ticket_id = :id "
+            "ORDER BY checked_at DESC, id DESC LIMIT :n"
+        ),
+        {"id": ticket_id, "n": limit},
+    )
+    return result.mappings().all()
+
+
+async def rule_names(session: AsyncSession, rule_ids: Sequence[UUID]) -> dict[str, str]:
+    """The current names of the rules that still exist, by id."""
+    if not rule_ids:
+        return {}
+    result = await session.execute(
+        text("SELECT id, name FROM hd_rule WHERE id = ANY(:ids)"), {"ids": list(rule_ids)}
+    )
+    return {str(r["id"]): str(r["name"]) for r in result.mappings()}
+
+
+async def prune_checks(session: AsyncSession, days: int) -> int:
+    result = await session.execute(
+        text(
+            "DELETE FROM hd_rule_check WHERE checked_at < now() - make_interval(days => :d) "
+            "RETURNING id"
+        ),
+        {"d": days},
+    )
+    return len(result.all())
+
+
 # Flows
 
 _FLOW = (

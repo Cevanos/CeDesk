@@ -65,7 +65,10 @@ class Area(StrEnum):
     # export; the contact fields; segments.
     contacts = "contacts"
     contact_fields = "contact_fields"
+    # Cevanos AI (AI-native plan G3): caps, autonomy, guardrails, the off switch, undo.
+    ai = "ai"
     segments = "segments"
+    companies = "companies"
     # Reporting (feature-gap plan phase 3): saved reports, dashboards, scheduled emails.
     reports = "reports"
     dashboards = "dashboards"
@@ -81,6 +84,12 @@ class Area(StrEnum):
     # Resolution receipts (differentiator plan #5): the setting, and receipts replaced or
     # changed. Field names and the verified kind only: never the receipt's text.
     resolutions = "resolutions"
+    # Incidents (differentiator plan #6): created, changed, updates sent, resolved, and
+    # the detection setting. Ids and counts only: never the update's text.
+    incidents = "incidents"
+    # The AI agent interface (differentiator plan #8): every call of an ai_agent key, with
+    # the key's id. Ids only: never what it read or proposed.
+    ai_agent = "ai_agent"
 
 
 @dataclass(frozen=True)

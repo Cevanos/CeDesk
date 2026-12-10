@@ -33,6 +33,7 @@ from cedesk.helpdesk.repo import inbox as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import audit, scope
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email_route import default_address, route_for
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 from cedesk.helpdesk.service.password_reset import Sender
@@ -80,8 +81,13 @@ async def send(
                 )
         elif await email_repo.is_support_address(s, address):
             raise Invalid("That's a help desk support address. Send it to a person's address.")
-        default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-        sender = Sender(str(default["address"]), str(default["name"])) if default else fallback
+        # A transcript is agent-initiated, goes to a person and may be answered: a Microsoft
+        # address sends it through Microsoft, from the support address (as it always did).
+        sender = route_for(
+            default_address(await email_repo.list_addresses(s)),
+            conversation=True,
+            fallback=fallback,
+        )
         if sender is None:
             raise Conflict(NO_SENDER)
         public = await repo.public_messages(s, ticket_id)
@@ -103,6 +109,9 @@ async def send(
             message_id=None,
             from_address=sender.address,
             from_name=sender.name,
+            reply_to=sender.reply_to,
+            via=sender.via,
+            provider_id=sender.provider_id,
             to=[address],
             cc=[],
             subject=rules.subject(ticket_label, str(ticket["subject"])),

@@ -46,8 +46,9 @@ from cedesk.helpdesk.repo import email as email_repo
 from cedesk.helpdesk.repo import report_schedules as repo
 from cedesk.helpdesk.repo import saved_reports as reports_repo
 from cedesk.helpdesk.repo.report_schedules import Row
-from cedesk.helpdesk.service import audit, report_engine, sla
+from cedesk.helpdesk.service import ai_summary, audit, report_engine, sla
 from cedesk.helpdesk.service.auth import Sessionmaker, member_access
+from cedesk.helpdesk.service.email_route import Route, system_route
 from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 from cedesk.helpdesk.service.password_reset import Sender
@@ -57,7 +58,7 @@ logger = logging.getLogger("cedesk.report_schedules")
 NOT_FOUND = "Schedule not found."
 NO_SENDER = "No sender address: set a support email address (or CEDESK_MAIL_FROM_ADDRESS)."
 FIELDS = ("name", "report_id", "preset", "range_preset", "cadence", "weekday", "day_of_month",
-          "hour", "enabled")  # fmt: skip
+          "hour", "enabled", "include_ai_summary")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,7 @@ async def change_schedule(
     recipient_ids: Sequence[UUID] | None,
 ) -> Schedule:
     """`changes` holds only what was sent (name, report_id, preset, range, cadence, weekday,
-    day_of_month, hour, enabled)."""
+    day_of_month, hour, enabled, include_ai_summary)."""
     require(caller, Action.reports)
     async with workspace_session(sm, caller.workspace_id) as s:
         before = await _visible(s, caller, schedule_id)
@@ -267,6 +268,8 @@ async def change_schedule(
             day_of_month=row["day_of_month"], hour=row["hour"], enabled=row["enabled"],
             next_run_at=next_run,
         )  # fmt: skip
+        if "include_ai_summary" in changes:
+            await repo.set_include_ai_summary(s, schedule_id, bool(changes["include_ai_summary"]))
         if recipient_ids is not None:
             owner_row = (await repo.members_with_access(s, [owner]))[0]
             ids = await _check_recipients(s, member_access(owner_row), recipient_ids)
@@ -315,11 +318,8 @@ async def leave_schedule(sm: Sessionmaker, caller: Caller, schedule_id: UUID) ->
 # The worker ----------------------------------------------------------------------------------
 
 
-async def _sender(s: AsyncSession, fallback: Sender | None) -> Sender | None:
-    default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-    if default is not None:
-        return Sender(str(default["address"]), str(default["name"]))
-    return fallback
+async def _sender(s: AsyncSession, fallback: Sender | None) -> Route | None:
+    return await system_route(s, fallback)
 
 
 def _report_name(row: Row, result: report_engine.Result) -> str:
@@ -418,7 +418,13 @@ async def _send_one(
     workspace = await auth_repo.workspace_row(s)
     workspace_name = str(workspace["name"]) if workspace else ""
     lines, more = _lines(result)
-    body = rules.email_body(
+    # Feature 7: the weekly summary, when the schedule opted in and the owner sees every
+    # team (it is the whole workspace's); missing, the email goes out as before.
+    summary = (
+        await ai_summary.email_text(s, now)
+        if row["include_ai_summary"] and scope_team is None else None
+    )  # fmt: skip
+    body = rules.email_body(summary=summary, 
         schedule=str(row["name"]), report=_report_name(row, result), period=_period(result),
         total=rules.format_value(result.total, result.unit), rows=lines, more=more,
         notes=result.notes, link=base_url.rstrip("/") + "/reports",
@@ -429,7 +435,8 @@ async def _send_one(
             s, workspace_id, ticket_id=None, message_id=None,
             from_address=sender.address, from_name=sender.name, to=[address], cc=[],
             subject=subject, body=body, header_message_id=new_message_id(sender.address),
-            in_reply_to=None, references=[],
+            in_reply_to=None, references=[], reply_to=sender.reply_to, via=sender.via,
+            provider_id=sender.provider_id,
         )  # fmt: skip
     await repo.finish(s, row["id"], next_run_at=upcoming, sent_at=now, error=None)
     return len(eligible)

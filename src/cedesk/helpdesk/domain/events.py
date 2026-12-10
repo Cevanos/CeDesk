@@ -21,6 +21,11 @@ class Event(StrEnum):
     handover_accepted = "handover.accepted"  # Accept on a Cevanos chat: take it over there
     security_alert = "security.alert"  # emails the Admins (S6); not a ticket event
     approval_decided = "approval.decided"  # a Governance hold's decision, to Cevanos (X7)
+    # Incidents (differentiator plan #6): not about one ticket, so no ticket id.
+    incident_created = "incident.created"
+    incident_updated = "incident.updated"
+    incident_resolved = "incident.resolved"
+    proposal_decided = "proposal.decided"  # an AI agent's proposal decided (plan #8)
 
 
 # Changes that make a `ticket.updated` (PL4): status (other than resolving), priority,

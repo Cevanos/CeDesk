@@ -25,7 +25,17 @@ from datetime import timedelta
 from urllib.parse import urlsplit
 
 SECRET_PREFIX = "whsec_"  # noqa: S105 - a prefix, not a secret
-EVENTS: tuple[str, ...] = ("ticket.created", "ticket.updated", "ticket.resolved", "message.created")
+EVENTS: tuple[str, ...] = (
+    "ticket.created",
+    "ticket.updated",
+    "ticket.resolved",
+    "message.created",
+    "incident.created",
+    "incident.updated",
+    "incident.resolved",
+    "proposal.decided",
+    "approval.decided",
+)
 """What a webhook can listen to. `message.created` is only for messages a customer would
 see (customer and agent replies), never notes or system lines."""
 MESSAGE_KINDS = frozenset({"customer", "agent"})

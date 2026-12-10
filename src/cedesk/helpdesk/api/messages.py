@@ -14,12 +14,13 @@ from cedesk.helpdesk.api.deps import (
     idempotency,
     mark_replayed,
 )
-from cedesk.helpdesk.api.schemas import Body
+from cedesk.helpdesk.api.schemas import Body, Email
 from cedesk.helpdesk.api.ticket_schemas import MessageOut
 from cedesk.helpdesk.domain.attachments import PER_MESSAGE_MAX
 from cedesk.helpdesk.domain.paging import DEFAULT_LIMIT, MAX_LIMIT
 from cedesk.helpdesk.domain.tickets import label
-from cedesk.helpdesk.service import messages
+from cedesk.helpdesk.service import ai_drafts, messages, reply_bounces
+from cedesk.helpdesk.service.errors import Invalid
 from cedesk.helpdesk.service.messages import MessageKind
 
 router = APIRouter()
@@ -43,6 +44,12 @@ class MessageIn(Body):
         description="Files to send with it: upload each to the ticket first "
         "(POST /tickets/{id}/attachments), then list their ids here. Only your own files "
         "not sent yet. With files, `body` may be empty.",
+    )
+    ai_draft_id: UUID | None = Field(
+        default=None,
+        description="Replies only: the AI draft (GET /tickets/{id}/ai-draft) this reply comes "
+        'from. Sent as drafted (at most 2 % changed): labelled "Sent by AI"; changed: yours, '
+        "no label. Either way the draft's outcome is recorded.",
     )
 
 
@@ -90,6 +97,15 @@ async def post_message(
 ) -> MessageOut:
     scope = f"POST /tickets/{ticket_id}/messages"
     idem = idempotency(idempotency_key, scope, body.model_dump_json().encode())
+    if body.ai_draft_id is not None:
+        if body.kind is not MessageKind.reply:
+            raise Invalid("`ai_draft_id` goes with a reply.")
+        row = await ai_drafts.send(
+            sm, caller, ticket_id, body.ai_draft_id, body=body.body,
+            mention_ids=body.mention_ids, attachment_ids=body.attachment_ids, idem=idem,
+        )  # fmt: skip
+        mark_replayed(idem, response)
+        return MessageOut.model_validate(dict(row))
     row = await messages.post_message(
         sm,
         caller,
@@ -171,3 +187,45 @@ async def read_all(caller: CallerDep, sm: SessionmakerDep) -> None:
 )
 async def read_one(notification_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> None:
     await messages.mark_read(sm, caller, notification_id)
+
+
+# Bounced replies (whitespace batch 3, PDF item 13)
+
+
+class ResendIn(Body):
+    to: Email | None = Field(
+        default=None,
+        description="A corrected address, in place of the one that bounced (or the first To "
+        "address of a failed reply). The customer's saved email is not changed.",
+    )
+
+
+class ResendOut(BaseModel):
+    to: list[str] = Field(
+        description="Who it is being sent to: after a bounce, only the address that bounced "
+        "(or the corrected one); after a failure, everyone it was for."
+    )
+
+
+@router.post(
+    "/tickets/{ticket_id}/messages/{message_id}/resend",
+    response_model=ResendOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["tickets"],
+    summary="Send a bounced or failed reply again",
+    description="A copy of the email as it was sent, with a new Message-ID. After a bounce "
+    "it goes only to the address that bounced, or `to` in its place: the others on the "
+    "reply have it already. After a failure (never sent) it goes to everyone it was for, "
+    "with `to` in place of the first To address. Needs the reply right and edit access to "
+    "the ticket. A line on the ticket says who sent it again, and to whom.",
+    responses={
+        404: {"description": "No such reply on this ticket"},
+        409: {"description": "The reply didn't bounce or fail"},
+    },
+)
+async def resend_reply(
+    ticket_id: UUID, message_id: UUID, caller: CallerDep, sm: SessionmakerDep,
+    body: ResendIn | None = None,
+) -> ResendOut:  # fmt: skip
+    to = await reply_bounces.resend(sm, caller, ticket_id, message_id, body.to if body else None)
+    return ResendOut(to=to)

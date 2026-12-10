@@ -14,7 +14,7 @@ Row = RowMapping
 _COLUMNS = (
     "s.id, s.name, s.owner_id, s.report_id, s.preset, s.range_preset, s.cadence, s.weekday, "
     "s.day_of_month, s.hour, s.enabled, s.next_run_at, s.last_sent_at, s.last_error, "
-    "s.created_at, s.updated_at"
+    "s.created_at, s.updated_at, s.include_ai_summary"
 )
 _SELECT = (
     f"SELECT {_COLUMNS}, m.name AS owner_name, r.name AS report_name "  # noqa: S608
@@ -235,3 +235,10 @@ async def recipient_ids(session: AsyncSession, schedule_id: UUID) -> list[UUID]:
         {"s": schedule_id},
     )
     return [UUID(str(v)) for v in result.scalars().all()]
+
+
+async def set_include_ai_summary(session: AsyncSession, schedule_id: UUID, include: bool) -> None:
+    await session.execute(
+        text("UPDATE hd_report_schedule SET include_ai_summary = :i WHERE id = :id"),
+        {"id": schedule_id, "i": include},
+    )

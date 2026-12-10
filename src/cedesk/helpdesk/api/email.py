@@ -8,7 +8,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from cedesk.helpdesk.api.deps import CallerDep, DnsDep, SessionmakerDep, SettingsDep
 from cedesk.helpdesk.api.schemas import Body
@@ -74,6 +74,16 @@ class DnsOut(BaseModel):
     dmarc: DnsCheckOut
 
 
+class MicrosoftOut(BaseModel):
+    status: Literal["connected", "needs_reconnect", "error"]
+    status_detail: str | None = Field(
+        description="Why it needs attention, in a sentence (no customer data)."
+    )
+    connected_since: datetime = Field(description="Only email that arrived after this is read.")
+    last_received_at: datetime | None
+    last_polled_at: datetime | None
+
+
 class EmailAddressOut(BaseModel):
     id: UUID
     address: str
@@ -104,10 +114,40 @@ class EmailAddressOut(BaseModel):
     )
     dkim_selector: str | None
     dns: DnsOut | None = Field(description="The last DNS check; null: never checked.")
+    microsoft: MicrosoftOut | None = Field(
+        default=None,
+        description="Set when the address is connected to Microsoft 365: CeDesk then reads "
+        "and sends the mailbox itself (no forwarding). null: a normal address.",
+    )
+    provider_id: UUID | None = Field(
+        default=None,
+        description="The email provider this address chose; null: the workspace default.",
+    )
+    sends_through: Literal["server", "provider", "microsoft"] = Field(
+        default="server",
+        description="How its emails go now: the server's own sender, an email provider "
+        "(`effective_provider_id`), or Microsoft 365.",
+    )
+    effective_provider_id: UUID | None = Field(
+        default=None, description="The provider it sends through: its own, else the default."
+    )
+
+
+def _microsoft(row: Any) -> MicrosoftOut | None:
+    if row["microsoft_status"] is None:
+        return None
+    return MicrosoftOut(
+        status=row["microsoft_status"],
+        status_detail=row["microsoft_status_detail"],
+        connected_since=row["microsoft_connected_since"],
+        last_received_at=row["microsoft_last_received_at"],
+        last_polled_at=row["microsoft_last_polled_at"],
+    )
 
 
 def _out(row: Any, settings: Settings) -> EmailAddressOut:
     found = row["dns_result"]
+    microsoft = _microsoft(row)
     return EmailAddressOut(
         id=row["id"],
         address=row["address"],
@@ -121,9 +161,15 @@ def _out(row: Any, settings: Settings) -> EmailAddressOut:
         forwarding_check_sent_at=row["verify_sent_at"],
         forwarding_check_email=row["verify_email_status"],
         forwarding_check_error=row["verify_email_error"],
-        forward_to=settings.mail_forward_to or None,
+        forward_to=None if microsoft else (settings.mail_forward_to or None),
         dkim_selector=row["dkim_selector"],
         dns=DnsOut(checked_at=row["dns_checked_at"], **found) if found else None,
+        microsoft=microsoft,
+        provider_id=row["provider_id"],
+        sends_through="microsoft"
+        if microsoft
+        else ("provider" if row["effective_provider_id"] else "server"),
+        effective_provider_id=None if microsoft else row["effective_provider_id"],
     )
 
 
@@ -259,6 +305,15 @@ class FailedEmailOut(BaseModel):
         "The person asks for a new link instead."
     )
     created_at: datetime
+    via: str = Field(description="smtp (the server's sender), microsoft, or provider.")
+    provider_id: UUID | None = Field(
+        description="With via provider: the one it was sent "
+        "through (null if that provider was deleted)."
+    )
+    error_code: str | None = Field(
+        description="With via provider: why, as a code (e.g. "
+        "auth_failed, sandbox); last_error says it in words."
+    )
 
 
 class FailedEmailPageOut(BaseModel):
@@ -291,11 +346,47 @@ async def failed_emails(
                 last_error=r["last_error"],
                 can_retry=not r["sensitive"],
                 created_at=r["created_at"],
+                via=str(r["via"]),
+                provider_id=r["provider_id"],
+                error_code=r["error_code"],
             )
             for r in page.emails
         ],
         next_cursor=page.next_cursor,
     )
+
+
+class RetryProviderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    provider_id: UUID
+    reroute: bool = Field(
+        default=False,
+        description="true: each email goes through the provider its From address uses now "
+        "(after moving the address to another provider). An email whose address uses no "
+        "provider now stays on this one.",
+    )
+
+
+class RetriedOut(BaseModel):
+    count: int = Field(description="Emails put back in the queue.")
+    rerouted: int = Field(description="Of those, sent through another provider now.")
+    more: bool = Field(description="More failed emails are left (500 at a time): call again.")
+
+
+@router.post(
+    "/email/failed/retry",
+    response_model=RetriedOut,
+    summary="Admin: send every failed email of one email provider again",
+    description="After fixing the provider (or moving its addresses to another one, with "
+    "reroute): its failed emails go back in the queue, 500 at a time, oldest first. Each "
+    "ticket gets a line saying who did it; the audit log one entry. Account emails (their "
+    "text is removed) are left out.",
+)
+async def retry_provider_emails(
+    body: RetryProviderIn, caller: CallerDep, sm: SessionmakerDep
+) -> RetriedOut:
+    done = await email.retry_provider_emails(sm, caller, body.provider_id, reroute=body.reroute)
+    return RetriedOut(count=done.count, rerouted=done.moved, more=done.more)
 
 
 @router.post(

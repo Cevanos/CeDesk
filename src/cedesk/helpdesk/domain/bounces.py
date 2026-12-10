@@ -17,7 +17,7 @@ ignored automatic email, as before.
 
 import contextlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email import policy
 from email.message import EmailMessage, Message
 from email.parser import BytesParser, HeaderParser
@@ -36,10 +36,36 @@ class Kind(StrEnum):
 
 
 @dataclass(frozen=True)
+class Detail:
+    """One recipient's line in a delivery report: the status code (5.1.1) and the mail
+    server's reason, as it wrote it (cut to REASON_MAX)."""
+
+    address: str
+    status: str
+    reason: str
+
+
+REASON_MAX = 300
+
+
+@dataclass(frozen=True)
 class Report:
     kind: Kind
     recipients: tuple[str, ...]
     message_ids: tuple[str, ...]
+    # Extra facts for ticket replies; not part of what makes two reports the same.
+    details: tuple[Detail, ...] = field(default=(), compare=False)
+
+    def detail(self, address: str) -> Detail | None:
+        return next((d for d in self.details if d.address == address), None)
+
+
+def _reason(value: str | None) -> str:
+    """`smtp; 550 5.1.1 <jane@example.com>: user unknown` -> the text after the type."""
+    text = " ".join(str(value or "").split())
+    if ";" in text and text.split(";", 1)[0].strip().lower() in ("smtp", "x-postfix", "x-unix"):
+        text = text.split(";", 1)[1].strip()
+    return text[:REASON_MAX]
 
 
 def _address(value: str | None) -> str | None:
@@ -87,6 +113,7 @@ def _delivery(report: EmailMessage) -> Report | None:
             continue
         hard: list[str] = []
         soft: list[str] = []
+        details: list[Detail] = []
         for block in _status_blocks(part):
             action = str(block.get("Action", "")).strip().lower()
             status = str(block.get("Status", "")).strip()
@@ -95,15 +122,17 @@ def _delivery(report: EmailMessage) -> Report | None:
             )
             if who is None:
                 continue
+            details.append(Detail(who, status[:20], _reason(block.get("Diagnostic-Code"))))
             if action == "failed" and status.startswith("5"):
                 hard.append(who)
             elif action in ("failed", "delayed"):
                 soft.append(who)
         ids = tuple(_original_ids(report))
+        kept = tuple(details[:MAX_RECIPIENTS])
         if hard:
-            return Report(Kind.hard, tuple(hard[:MAX_RECIPIENTS]), ids)
+            return Report(Kind.hard, tuple(hard[:MAX_RECIPIENTS]), ids, kept)
         if soft:
-            return Report(Kind.soft, tuple(soft[:MAX_RECIPIENTS]), ids)
+            return Report(Kind.soft, tuple(soft[:MAX_RECIPIENTS]), ids, kept)
         return None
     return None
 

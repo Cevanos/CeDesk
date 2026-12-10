@@ -207,6 +207,18 @@ def test_a_bad_event_is_refused() -> None:
                           [{"kind": "add_tag", "tag": "x"}])  # fmt: skip
 
 
+def test_a_rule_cannot_test_for_no_reply() -> None:
+    """`no_reply` only describes resolved tickets; rules run on open ones."""
+    with pytest.raises(RuleError, match="no_reply"):
+        engine.parse_rule(uuid4(), "Bad", "sla_breached",
+                          [{"kind": "sla_in", "states": ["no_reply"]}],
+                          [{"kind": "add_tag", "tag": "x"}])  # fmt: skip
+    ok = engine.parse_rule(uuid4(), "Ok", "sla_breached",
+                           [{"kind": "sla_in", "states": ["breached", "close"]}],
+                           [{"kind": "add_tag", "tag": "x"}])  # fmt: skip
+    assert ok.conditions
+
+
 def test_tags_may_repeat_in_one_rule() -> None:
     r = rule(
         "Two tags",

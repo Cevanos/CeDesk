@@ -57,8 +57,9 @@ SETUP_ITEMS: tuple[tuple[str, str, str], ...] = (
     (
         "automation",
         "Triggers, automations and SLA policies",
-        "Not imported. Rebuild them in CeDesk (Rules, Workflows, SLA policies); test each "
-        "rule in test mode before switching it on.",
+        "Zendesk triggers can be brought over as disabled sandbox drafts with the Admin "
+        "action on its import connection. Automations and SLA policies are listed in a "
+        "report to rebuild by hand; for other sources, rebuild all three in CeDesk.",
     ),
     (
         "views",
@@ -155,7 +156,7 @@ SYNC_FRESH = timedelta(minutes=15)  # three missed looks (one every 5 minutes) i
 @dataclass(frozen=True)
 class Check:
     key: str
-    status: str  # ok | problem | skipped
+    status: str  # ok | warning | problem | skipped (only `problem` blocks go-live)
     detail: str
 
 
@@ -170,6 +171,10 @@ class CutoverFacts:
     unknown_agent_messages: int
     open_without_team: int  # open imported tickets with no team
     verified_addresses: int  # support addresses with forwarding verified
+    open_checks: int = 0  # imported tickets whose record check has an open problem (PDF 04)
+    signed_off_at: datetime | None = None
+    signed_off_by: str | None = None  # the Admin's name (None once removed)
+    accepted_exceptions: int | None = None
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -245,6 +250,37 @@ def cutover_checks(f: CutoverFacts, now: datetime) -> list[Check]:
             Check("email_ready", "problem",
                   "No support address has verified forwarding. Add one in Settings > Email, "
                   "so new customer emails reach CeDesk after go-live.")
+        )  # fmt: skip
+
+    if f.signed_off_at is not None and f.open_checks:
+        # A sync after the sign-off found new mismatches: shown, but signed off is signed off.
+        out.append(
+            Check("signed_off", "warning",
+                  f"Signed off by {f.signed_off_by or 'a removed member'} on "
+                  f"{f.signed_off_at:%Y-%m-%d}, but "
+                  f"{_plural(f.open_checks, 'imported ticket', 'imported tickets')} no longer "
+                  "match the source since (a sync): see the record checks.")
+        )  # fmt: skip
+    elif f.signed_off_at is not None:
+        accepted = f.accepted_exceptions or 0
+        out.append(
+            Check("signed_off", "ok",
+                  f"Signed off by {f.signed_off_by or 'a removed member'} on "
+                  f"{f.signed_off_at:%Y-%m-%d}"
+                  + (f", accepting {_plural(accepted, 'exception', 'exceptions')}." if accepted
+                     else "."))
+        )  # fmt: skip
+    elif f.open_checks:
+        out.append(
+            Check("signed_off", "problem",
+                  f"Not signed off. {_plural(f.open_checks, 'imported ticket doesn', 'imported tickets don')}"  # noqa: E501
+                  "'t match the source: see the record checks, then sign off (accepting them "
+                  "with a note if they are fine).")
+        )  # fmt: skip
+    else:
+        out.append(
+            Check("signed_off", "problem",
+                  "Not signed off. An Admin reviews the record checks and signs the import off.")
         )  # fmt: skip
     return out
 

@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 NAME_MAX = 80
 SIGNATURE_MAX = 2_000
@@ -40,6 +40,12 @@ class Address:
     name: str
     signature: str
     is_default: bool
+    # Connected to Microsoft 365 (CeDesk reads and sends this mailbox itself); the default
+    # keeps every existing positional use valid.
+    microsoft: bool = False
+    # The workspace email provider it sends through (its own, else the workspace's
+    # default); None: the server's own sender.
+    provider: UUID | None = None
 
 
 def reply_subject(subject: str, label: str) -> str:

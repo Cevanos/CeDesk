@@ -444,10 +444,13 @@ async def run_event(
     state = await start_state(s, before, actions, conditions)
     depth: int | None = None  # worked out once, when something first matches
     pending = Pending()
+    checks: list[dict[str, Any]] = []  # what every enabled rule did here (rule checks)
+    Check = engine.CheckOutcome
 
-    for loaded in rules:
+    for order, loaded in enumerate(rules, start=1):
         rule = loaded.rule
         if not engine.matched(rule, facts, state):
+            checks.append(engine.check_entry(rule, order, Check.no_match, facts=facts, state=state))
             continue
         if depth is None:
             depth = await event_depth(s, ticket_id, event, now)
@@ -457,11 +460,14 @@ async def run_event(
         )  # fmt: skip
         if reason:
             await _log_blocked(s, workspace_id, ticket_id, event, depth, reason, rule=rule)
+            checks.append(engine.check_entry(rule, order, Check.blocked, reason=reason))
             continue
         first = len(state.effects)
         state, done = engine.apply_actions(rule.actions, state, targets)
         if not done:  # a rule that matched but found nothing to change: no line, no log
+            checks.append(engine.check_entry(rule, order, Check.no_change))
             continue
+        checks.append(engine.check_entry(rule, order, Check.ran))
         new_effects = state.effects[first:]
         run_id = await repo.insert_run(
             s, workspace_id, rule_id=rule.id, flow_id=None, flow_version=None, name=rule.name,
@@ -500,6 +506,8 @@ async def run_event(
             (e, Who(run_id, "flow", flow.id, flow.name, i)) for i, e in enumerate(new_effects)
         ]
 
+    if checks:  # before the early return: "no rule ran" is the case worth keeping most
+        await repo.insert_check(s, workspace_id, ticket_id, event.value, checks)
     if not pending.lines:
         return None
     return await save(s, workspace_id, before, detail, state, pending, now)
@@ -675,7 +683,13 @@ async def _send_email(
 
 
 async def post_workspace_reply(
-    s: AsyncSession, workspace_id: UUID, detail: Mapping[Any, Any], text: str, sender_name: str
+    s: AsyncSession,
+    workspace_id: UUID,
+    detail: Mapping[Any, Any],
+    text: str,
+    sender_name: str,
+    *,
+    ai_label: str | None = None,
 ) -> UUID:
     """A reply from the workspace (an automation, auto-close's notice), sent the way an
     agent's reply is: emailed on email and web-form tickets (never demo ones), and through
@@ -695,7 +709,9 @@ async def post_workspace_reply(
         "source"
     ] != DEMO_SOURCE
     if emailed:
-        await email_service.queue_reply(s, workspace_id, detail, message_id, body, sender_name)
+        await email_service.queue_reply(
+            s, workspace_id, detail, message_id, body, sender_name, ai_label=ai_label
+        )
     await outbox.add(
         s,
         workspace_id,
@@ -886,4 +902,5 @@ async def prune_everywhere(sm: Sessionmaker) -> int:
     for workspace_id in workspace_ids:
         async with workspace_session(sm, workspace_id) as s:
             gone += await repo.prune(s, guard.KEEP_DAYS)
+            gone += await repo.prune_checks(s, guard.KEEP_DAYS)  # rule checks, same age
     return gone

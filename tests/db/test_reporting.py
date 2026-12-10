@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -36,7 +37,6 @@ ADMIN_URL = os.environ.get(
     "CEDESK_TEST_ADMIN_URL",
     "postgresql+asyncpg://postgres:postgres_dev@127.0.0.1:5447/cedesk_test",
 )
-LOGIN_URL = "postgresql+asyncpg://{name}:{password}@127.0.0.1:5447/cedesk_test"
 PASSWORD = "a-long-test-password-1234"
 
 # Columns no view may have: text people typed, and who people are.
@@ -67,7 +67,9 @@ def login_name() -> str:
 
 
 async def as_login(name: str, query: str) -> list[Any]:
-    engine = make_engine(LOGIN_URL.format(name=name, password=PASSWORD))
+    # The same server and database as the admin URL, as the reporting login.
+    url = make_url(ADMIN_URL).set(username=name, password=PASSWORD)
+    engine = make_engine(url.render_as_string(hide_password=False))
     try:
         async with engine.connect() as conn:
             return list((await conn.execute(text(query))).all())

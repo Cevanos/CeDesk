@@ -15,9 +15,10 @@ Row = RowMapping
 _SELECT = (
     "SELECT "
     "r.id, r.kind, r.target_id, r.target_version, r.name, r.draft, r.ticket_limit, r.state, "
+    "COALESCE((r.draft->>'include_resolved')::boolean, true) AS include_resolved, "
     "r.checked, r.matched, r.would_change, r.would_wait, r.conflicts, r.samples, "
-    "r.conflict_samples, r.cursor_at, r.cursor_id, r.error, r.created_at, r.started_at, "
-    "r.finished_at, m.name AS requested_by_name"
+    "r.conflict_samples, r.team_counts, r.cursor_at, r.cursor_id, r.error, r.created_at, "
+    "r.started_at, r.finished_at, m.name AS requested_by_name"
     " FROM hd_rule_replay r LEFT JOIN member m ON m.id = r.requested_by "
 )
 
@@ -127,13 +128,14 @@ async def save_page(
     cursor_id: UUID | None,
     lease_seconds: int,
     done: bool,
+    team_counts: Mapping[str, Mapping[str, int]] | None = None,
 ) -> None:
     await session.execute(
         text(
             "UPDATE hd_rule_replay SET checked = :checked, matched = :matched, "
             "would_change = :would_change, would_wait = :would_wait, conflicts = :conflicts, "
             "samples = CAST(:samples AS jsonb), conflict_samples = CAST(:clashes AS jsonb), "
-            "cursor_at = :cursor_at, cursor_id = :cursor_id, "
+            "team_counts = CAST(:teams AS jsonb), cursor_at = :cursor_at, cursor_id = :cursor_id, "
             "lease_until = CASE WHEN :done THEN NULL "
             "ELSE now() + make_interval(secs => :s) END, "
             "state = CASE WHEN :done THEN 'done' ELSE state END, "
@@ -144,6 +146,7 @@ async def save_page(
             "id": replay_id,
             "samples": json.dumps(list(samples)),
             "clashes": json.dumps(list(conflict_samples)),
+            "teams": json.dumps(team_counts or {}),
             "cursor_at": cursor_at,
             "cursor_id": cursor_id,
             "s": lease_seconds,
@@ -170,23 +173,30 @@ async def fail(session: AsyncSession, replay_id: UUID, error: str) -> None:
     )
 
 
-_NEWEST = (
+_TICKET_SCOPE = (
     "SELECT id, created_at FROM hd_ticket WHERE merged_into_id IS NULL "
-    "ORDER BY created_at DESC, id DESC LIMIT :n"
+    "AND (:include_resolved OR status <> 'resolved') "
 )
-_NEWEST_AFTER = (
-    "SELECT id, created_at FROM hd_ticket WHERE merged_into_id IS NULL "
-    "AND (created_at, id) < (:at, :id) ORDER BY created_at DESC, id DESC LIMIT :n"
-)
+_ORDER_PAGE = "ORDER BY created_at DESC, id DESC LIMIT :n"
+_NEWEST = _TICKET_SCOPE + _ORDER_PAGE
+_NEWEST_AFTER = _TICKET_SCOPE + "AND (created_at, id) < (:at, :id) " + _ORDER_PAGE
 
 
 async def ticket_page(
-    session: AsyncSession, after_at: datetime | None, after_id: UUID | None, size: int
+    session: AsyncSession,
+    after_at: datetime | None,
+    after_id: UUID | None,
+    size: int,
+    *,
+    include_resolved: bool,
 ) -> Sequence[Row]:
     """The next tickets, newest first, after the cursor. Merged tickets are left out (they
     live on in the ticket they were merged into)."""
     query = _NEWEST_AFTER if after_at is not None else _NEWEST
-    result = await session.execute(text(query), {"at": after_at, "id": after_id, "n": size})
+    result = await session.execute(
+        text(query),
+        {"at": after_at, "id": after_id, "n": size, "include_resolved": include_resolved},
+    )
     return result.mappings().all()
 
 

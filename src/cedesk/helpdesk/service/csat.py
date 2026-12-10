@@ -33,6 +33,7 @@ from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import triage
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.delivery import Event
+from cedesk.helpdesk.service.email_route import Route, system_route
 from cedesk.helpdesk.service.errors import Conflict, Gone, Invalid, NotFound
 from cedesk.helpdesk.service.password_reset import Sender
 from cedesk.helpdesk.service.portal import Customer
@@ -231,6 +232,9 @@ class CsatHandler:
                 message_id=None,
                 from_address=sender.address,
                 from_name=sender.name,
+                reply_to=sender.reply_to,
+                via=sender.via,
+                provider_id=sender.provider_id,
                 to=[email],
                 cc=[],
                 subject=rules.survey_subject(ticket_label),
@@ -249,8 +253,5 @@ class CsatHandler:
             )
         logger.info("csat survey queued", extra={"workspace_id": ws})
 
-    async def _sender(self, s: AsyncSession) -> Sender | None:
-        default = next((a for a in await email_repo.list_addresses(s) if a["is_default"]), None)
-        if default is not None:
-            return Sender(str(default["address"]), str(default["name"]))
-        return self._fallback
+    async def _sender(self, s: AsyncSession) -> Route | None:
+        return await system_route(s, self._fallback)

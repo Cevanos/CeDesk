@@ -22,7 +22,7 @@ Use this to add customers you already have in a spreadsheet. To bring in tickets
 
 - A CSV file saved as UTF-8, with a header row.
 - At most 2 MB and 5,000 rows.
-- One column for the email. It is the only required column. You can also have name, phone, organization, VIP (true or false, yes or no, 1 or 0) and one column for each contact field.
+- One column for the email. It is the only required column. You can also have name, phone, company, VIP (true or false, yes or no, 1 or 0) and one column for each contact field.
 
 ## Import
 

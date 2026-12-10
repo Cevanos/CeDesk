@@ -6,12 +6,14 @@ the entry has the name and level, never the key). Keys themselves can't reach th
 routes (domain/api_keys.ROUTES), so a key never makes or revokes another.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import agent as agent_rules
 from cedesk.helpdesk.domain import api_keys as rules
 from cedesk.helpdesk.domain import security as security_rules
 from cedesk.helpdesk.domain.api_keys import KeyAccess
@@ -40,6 +42,7 @@ class KeyView:
     last_used_at: datetime | None
     revoked_at: datetime | None
     revoked_by_name: str | None
+    team_ids: tuple[UUID, ...] = ()  # an ai_agent key's teams; empty: every team
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ def _view(row: Any) -> KeyView:
         last_used_at=row["last_used_at"],
         revoked_at=row["revoked_at"],
         revoked_by_name=row["revoked_by_name"],
+        team_ids=tuple(row["team_ids"] or ()),
     )
 
 
@@ -69,7 +73,15 @@ def _person(caller: Caller) -> None:
         raise Forbidden("An API key can't manage API keys.")
 
 
-async def create_key(sm: Sessionmaker, caller: Caller, *, name: str, access: KeyAccess) -> NewKey:
+async def create_key(
+    sm: Sessionmaker,
+    caller: Caller,
+    *,
+    name: str,
+    access: KeyAccess,
+    team_ids: Sequence[UUID] = (),
+) -> NewKey:
+    """`team_ids`: an ai_agent key's teams (differentiator plan #8); empty: every team."""
     require(caller, Action.manage_access)
     _person(caller)
     name = name.strip()
@@ -77,11 +89,19 @@ async def create_key(sm: Sessionmaker, caller: Caller, *, name: str, access: Key
         raise Invalid(f"Give the key a name of 1 to {rules.NAME_MAX} characters.")
     if not rules.can_make(access, caller.access.actions):
         raise Forbidden("Your role can't make a key with this access.")
+    teams = list(dict.fromkeys(team_ids))
+    if teams and access is not KeyAccess.ai_agent:
+        raise Invalid("Only an AI agent key is limited to teams.")
+    if len(teams) > agent_rules.TEAMS_MAX:
+        raise Invalid(f"At most {agent_rules.TEAMS_MAX} teams.")
     key = rules.new_key(caller.workspace_id)
     async with workspace_session(sm, caller.workspace_id) as s:
+        if teams and await repo.known_teams(s, teams) != len(teams):
+            raise Invalid("One of the teams doesn't exist.")
         key_id = await repo.insert(
             s, caller.workspace_id, name=name, access=access.value,
             key_hash=rules.key_hash(key), last4=rules.last4(key), created_by=caller.member_id,
+            team_ids=teams,
         )  # fmt: skip
         await audit.record(
             s, caller, Area.api_keys, "created", name, target_id=key_id,
