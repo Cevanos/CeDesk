@@ -252,6 +252,9 @@ def handover(event: WebhookEvent) -> dict[str, Any]:
     return {k: event.data.get(k) for k in keep if event.data.get(k) is not None}
 
 
+END_RETRY_SECONDS = 600  # a chat that couldn't be ended is tried again after this
+
+
 def poll_wait(failures: int) -> int:
     return POLL_BACKOFF_SECONDS[min(failures, len(POLL_BACKOFF_SECONDS) - 1)]
 

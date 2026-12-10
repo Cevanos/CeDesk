@@ -6,6 +6,7 @@ priority, status and tags. A ticket that lands in a team with nobody assigned is
 auto-assigned (W8): on create, and when it moves to another team without a chosen assignee.
 """
 
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -55,6 +56,8 @@ from cedesk.helpdesk.service import (
     followers,
     idempotency,
     limits,
+    messages,
+    resolved_chats,
     routing,
     sla,
     triage,
@@ -70,6 +73,7 @@ from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.idempotency import Idempotency
 from cedesk.helpdesk.service.members import require
 
+logger = logging.getLogger("cedesk.tickets")
 SCOPES = rules.SCOPES
 REDACTED_KINDS = ("customer", "ai")  # card numbers are removed from these chat lines
 
@@ -924,6 +928,7 @@ async def resolve_ticket(
     *,
     if_match: str | None = None,
     resolution: Mapping[str, Any] | None = None,
+    tell_customer: bool = False,
 ) -> TicketView:
     """Resolves the ticket (T15), the same flow as setting the status to Resolved (T16).
     Resolving a ticket that is already resolved changes nothing.
@@ -934,7 +939,7 @@ async def resolve_ticket(
     require(caller, Action.reply)
     return await change_ticket(
         sm, caller, ticket_id, {"status": Status.resolved.value}, if_match=if_match,
-        resolution=resolution,
+        resolution=resolution, tell_customer=tell_customer,
     )  # fmt: skip
 
 
@@ -951,6 +956,7 @@ async def change_ticket(
     handover: str | None = None,
     quiet: bool = False,
     on_done: Callable[[AsyncSession], Awaitable[None]] | None = None,
+    tell_customer: bool = False,
 ) -> TicketView:
     """Applies only the keys present in `changes`:
     subject, status, priority, type_id, team_id, assignee_id,
@@ -1203,6 +1209,8 @@ async def change_ticket(
             await children.child_resolved(s, caller.workspace_id, current, who, caller.member_id)
         if on_done is not None:
             await on_done(s)
+        if resolving and tell_customer:
+            await _tell_resolved(s, caller, ticket_id, who)
         view = await _view(s, ticket_id, scope_rules.visible_team(caller))
         if trace is not None:
             trace["before"] = {k: current[k] for k in bulk_rules.TRACED}
@@ -1216,6 +1224,24 @@ async def change_ticket(
                     extra = {**extra, "resolution": part}
                 await _emit(s, caller, view.ticket, event, extra)
         return view
+
+
+async def _tell_resolved(s: AsyncSession, caller: Caller, ticket_id: UUID, who: str) -> None:
+    """The workspace's resolve message into a widget chat, as a reply from the person who
+    resolved it. Never for an API key or the AI, or someone who may not reply."""
+    if caller.api_key_id is not None or caller.ai_action_id is not None:
+        return
+    if not caller.can(Action.reply):
+        return
+    body = await resolved_chats.resolve_message(s, ticket_id)
+    detail = await repo.ticket_detail(s, ticket_id)
+    if body is None or detail is None or not detail["accepted"]:
+        return
+    try:
+        async with s.begin_nested():
+            await messages.add_chat_notice(s, caller, detail, body=body, who=who)
+    except Exception:
+        logger.exception("resolve message not sent", extra={"ticket_id": ticket_id})
 
 
 NOT_WAITING = "This ticket isn't waiting to be accepted."
