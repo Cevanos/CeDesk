@@ -32,3 +32,7 @@ d85491f8ffd3bd954ec144454ed032be93b84a4f:frontend/src/components/auth/sso-callba
 dc3794bf271d7fa303a3b05135e8f6777d2ed49b:tests/unit/test_slack_side_rules.py:generic-api-key:12
 fe539cbff22f7b5c021b2f158ea5841f9c71b5f3:tests/db/test_import_failures.py:generic-api-key:180
 fe539cbff22f7b5c021b2f158ea5841f9c71b5f3:tests/db/test_import_failures.py:generic-api-key:376
+396082e92c59055178c25c21cd773381c30c9ae0:tests/db/test_email_providers.py:aws-access-token:128
+396082e92c59055178c25c21cd773381c30c9ae0:tests/db/test_rule_import.py:generic-api-key:146
+396082e92c59055178c25c21cd773381c30c9ae0:tests/unit/test_email_providers.py:aws-access-token:141
+396082e92c59055178c25c21cd773381c30c9ae0:tests/unit/test_email_providers.py:aws-access-token:80
