@@ -52,7 +52,13 @@ describe("ScheduledReplies", () => {
   });
 
   it("reschedules a returned reply with a new time", async () => {
-    serveList([item({ status: "returned", reason: "The ticket was resolved." })]);
+    serveList([
+      item({
+        status: "returned",
+        reason: "The ticket was resolved.",
+        send_at: new Date(Date.now() - 3_600_000).toISOString(),
+      }),
+    ]);
     let sent: Record<string, unknown> | null = null;
     server.use(
       http.patch(`${API}/tickets/t1/messages/scheduled/s1`, async ({ request }) => {

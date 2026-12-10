@@ -43,9 +43,9 @@ describe("WeeklySummaryCard", () => {
     renderWithProviders(<WeeklySummaryCard />);
     expect(await screen.findByText("A quiet week.")).toBeInTheDocument();
     expect(screen.getByText("Add a billing article.")).toBeInTheDocument();
-    expect(screen.getByText("27.8")).toBeInTheDocument();
+    expect(screen.getByText("27.8%")).toBeInTheDocument();
     expect(screen.getByText("18")).toBeInTheDocument();
-    expect(screen.getByText(/2026-11-23 to 2026-11-29/)).toBeInTheDocument();
+    expect(screen.getByText(/2026-11-23 – 2026-11-29/)).toBeInTheDocument();
   });
 
   it("ignores objects, arrays and empty objects", async () => {
