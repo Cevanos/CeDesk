@@ -23,6 +23,11 @@ export const ROLE_RIGHTS = [
     hint: "Teams, ticket types, rules, macros, SLA, email. Never members, roles or security.",
   },
   { key: "approve", label: "Approve requests" },
+  {
+    key: "ai",
+    label: "Manage AI",
+    hint: "AI settings, autonomy, guardrails and the AI action log.",
+  },
 ] as const;
 
 export type RoleRightKey = (typeof ROLE_RIGHTS)[number]["key"];
@@ -35,6 +40,7 @@ export const DEFAULT_ROLE_RIGHTS: RoleRights = {
   reports: false,
   settings: false,
   approve: false,
+  ai: false,
 };
 
 export const ROLE_SCOPES = [

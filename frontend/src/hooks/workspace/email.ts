@@ -130,3 +130,31 @@ export function useSaveDkimSelector() {
     onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.emailAddresses.all }),
   });
 }
+
+/** Whether the server has a Microsoft app set up. `reason` says why not. */
+export function useMicrosoftAvailability(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.microsoft.availability,
+    queryFn: () => api.get<{ available: boolean; reason?: string | null }>("email/microsoft"),
+    enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** Starts the Microsoft sign-in: a full page navigation, so the page is left on success. */
+export function useConnectMicrosoft() {
+  return useMutation({
+    mutationFn: (id: string) =>
+      api.post<{ authorize_url: string }>(`email-addresses/${id}/microsoft/connect`),
+    onSuccess: (r) => window.location.assign(r.authorize_url),
+  });
+}
+
+export function useDisconnectMicrosoft() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.delete<void>(`email-addresses/${id}/microsoft`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.emailAddresses.all }),
+  });
+}

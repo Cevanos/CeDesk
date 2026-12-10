@@ -9,6 +9,7 @@ import { DatePicker } from "@/components/ui/date-picker";
 import { Dialog } from "@/components/ui/overlay";
 import { Badge, Button, EmptyState, Field, Input } from "@/components/ui/primitives";
 import { FormError, fieldErrors } from "@/components/workspace/list-shared";
+import { useAffectedConfirm } from "@/components/workspace/sla-preview";
 import { useDeleteHoliday, useSaveHoliday } from "@/hooks/use-workspace";
 import type { Holiday } from "@/lib/api/types";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
@@ -33,7 +34,16 @@ function dayLabel(day: string) {
       });
 }
 
-export function SlaHolidays({ holidays, canEdit }: { holidays: Holiday[]; canEdit: boolean }) {
+export function SlaHolidays({
+  holidays,
+  canEdit,
+  calendarId,
+}: {
+  holidays: Holiday[];
+  canEdit: boolean;
+  /** An extra calendar's id; unset = the Default calendar. */
+  calendarId?: string;
+}) {
   const del = useDeleteHoliday();
   const { ask, dialog } = useConfirm();
   const [today] = useState(() => {
@@ -117,6 +127,7 @@ export function SlaHolidays({ holidays, canEdit }: { holidays: Holiday[]; canEdi
           <HolidayForm
             key={editing === "new" ? "new" : editing.id}
             holiday={editing === "new" ? null : editing}
+            calendarId={calendarId}
             onClose={() => setEditing(null)}
           />
         )}
@@ -125,8 +136,17 @@ export function SlaHolidays({ holidays, canEdit }: { holidays: Holiday[]; canEdi
   );
 }
 
-function HolidayForm({ holiday, onClose }: { holiday: Holiday | null; onClose: () => void }) {
+function HolidayForm({
+  holiday,
+  calendarId,
+  onClose,
+}: {
+  holiday: Holiday | null;
+  calendarId?: string;
+  onClose: () => void;
+}) {
   const save = useSaveHoliday();
+  const { check, dialog } = useAffectedConfirm();
   const [srv, setSrv] = useState<Record<string, string>>({});
   const form = useFormik({
     initialValues: { day: holiday?.day ?? "", name: holiday?.name ?? "" },
@@ -139,41 +159,50 @@ function HolidayForm({ holiday, onClose }: { holiday: Holiday | null; onClose: (
     }),
     onSubmit: (v) => {
       setSrv({});
-      save.mutate(
-        { id: holiday?.id, day: v.day, name: v.name.trim() },
-        {
-          onSuccess: () => {
+      const body = {
+        id: holiday?.id,
+        day: v.day,
+        name: v.name.trim(),
+        ...(!holiday && calendarId ? { calendar_id: calendarId } : {}),
+      };
+      const onError = (err: unknown) => setSrv(fieldErrors(err));
+      check(
+        () => save.mutateAsync({ ...body, preview: true }),
+        () =>
+          save.mutateAsync(body).then(() => {
             toast.success("Holiday saved");
             onClose();
-          },
-          onError: (err) => setSrv(fieldErrors(err)),
-        },
+          }, onError),
+        onError,
       );
     },
   });
 
   return (
-    <form noValidate className="space-y-4" onSubmit={form.handleSubmit}>
-      <Field label="Date" htmlFor="h-day" error={fieldError(form, "day") ?? srv.day}>
-        <DatePicker
-          id="h-day"
-          type="date"
-          value={form.values.day}
-          onChange={(v) => form.setFieldValue("day", v)}
-        />
-      </Field>
-      <Field label="Name" htmlFor="h-name" error={fieldError(form, "name") ?? srv.name}>
-        <Input id="h-name" maxLength={80} {...bind(form, "name")} />
-      </Field>
-      <FormError message={srv._form} />
-      <div className="flex justify-end gap-2">
-        <Button variant="ghost" onClick={onClose}>
-          Cancel
-        </Button>
-        <Button type="submit" loading={save.isPending}>
-          Save
-        </Button>
-      </div>
-    </form>
+    <>
+      {dialog}
+      <form noValidate className="space-y-4" onSubmit={form.handleSubmit}>
+        <Field label="Date" htmlFor="h-day" error={fieldError(form, "day") ?? srv.day}>
+          <DatePicker
+            id="h-day"
+            type="date"
+            value={form.values.day}
+            onChange={(v) => form.setFieldValue("day", v)}
+          />
+        </Field>
+        <Field label="Name" htmlFor="h-name" error={fieldError(form, "name") ?? srv.name}>
+          <Input id="h-name" maxLength={80} {...bind(form, "name")} />
+        </Field>
+        <FormError message={srv._form} />
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={save.isPending}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </>
   );
 }

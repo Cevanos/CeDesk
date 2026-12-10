@@ -144,6 +144,34 @@ export function useDeleteNote(id: string) {
   });
 }
 
+export interface NewContact {
+  email: string;
+  name?: string;
+  phone?: string;
+  company_id?: string;
+  vip: boolean;
+  attributes: Attributes;
+  note?: string;
+}
+
+/**
+ * Add a customer without a ticket. A 409 names the customer who already has the address
+ * (`details[0].contact_id`); the dialog shows it, so the global toast is silenced.
+ */
+export function useCreateContact() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (body: NewContact) => api.post<ContactDetail>("contacts", body),
+    onSuccess: (data) => {
+      qc.setQueryData(queryKeys.contacts.detail(data.id), data);
+      qc.invalidateQueries({ queryKey: ["contacts", "list"] });
+      qc.invalidateQueries({ queryKey: ["contacts", "search"] });
+      qc.invalidateQueries({ queryKey: ["segments"] });
+    },
+  });
+}
+
 /** Send only the keys that change; `null` clears one. The answer is the whole customer. */
 export function useSetAttributes(id: string) {
   const qc = useQueryClient();

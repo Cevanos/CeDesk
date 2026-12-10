@@ -46,7 +46,7 @@ function structuredData() {
       {
         "@type": "Organization",
         "@id": `${url}/#organization`,
-        name: "Cevanos",
+        name: "Cogninest AI",
         url,
         logo: `${url}/logo-mark.png`,
         brand: { "@type": "Brand", name: SITE_NAME },

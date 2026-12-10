@@ -15,12 +15,14 @@ import { LoadError } from "@/components/workspace/list-shared";
 import { EVENT_LABEL } from "@/components/workspace/rules-view";
 import {
   useAutomationCatalog,
+  useAutomationAccess,
   useAutomationRuns,
   useCancelRun,
   useFlows,
   useRules,
+  useTicketRuleChecks,
 } from "@/hooks/use-workspace";
-import type { AutomationRun, RunFilters, RunState } from "@/lib/api/automation-types";
+import type { AutomationRun, RuleCheck, RunFilters, RunState } from "@/lib/api/automation-types";
 import { ApiError } from "@/lib/api/client";
 import type { TicketSummary } from "@/lib/api/types";
 
@@ -44,6 +46,28 @@ const STATE_OPTIONS = [
 ];
 
 const KEYS = ["rule_id", "flow_id", "ticket_id", "state", "trigger"] as const;
+
+const RULE_CHECK_OUTCOME = {
+  ran: { label: "Ran", tone: "success" },
+  no_change: { label: "No change", tone: "neutral" },
+  blocked: { label: "Blocked", tone: "warning" },
+  no_match: { label: "Didn't match", tone: "neutral" },
+} as const;
+
+const CONDITION_LABEL: Record<string, string> = {
+  text_contains_any: "Message words",
+  channel_in: "Channel",
+  to_address_contains: "Written to",
+  status_in: "Status",
+  sentiment_in: "Sentiment",
+  sla_in: "SLA",
+  contact_field: "Customer field",
+  contact_vip: "VIP",
+  contact_in_segment: "Segment",
+  time_since: "Time since reply",
+  snoozed: "Snoozed",
+  has_followers: "Followers",
+};
 
 /** Filters live in the URL, so a rule's or ticket's "Run log" link arrives pre-filtered. */
 function useRunFilters() {
@@ -70,6 +94,7 @@ function useRunFilters() {
 export function AutomationLogView() {
   const { filters, set } = useRunFilters();
   const runs = useAutomationRuns(filters);
+  const access = useAutomationAccess();
   const catalog = useAutomationCatalog();
   const rules = useRules();
   const flows = useFlows();
@@ -94,6 +119,10 @@ export function AutomationLogView() {
     ...(flows.data ?? []).map((f) => ({ value: f.id, label: f.name })),
   ];
   const all = runs.data?.pages.flatMap((p) => p.runs) ?? [];
+  const conditionLabel = useMemo(() => {
+    const labels = new Map(catalog.data?.conditions.map((c) => [c.kind, c.label]));
+    return (kind: string) => labels.get(kind) ?? CONDITION_LABEL[kind] ?? kind;
+  }, [catalog.data]);
 
   return (
     <div>
@@ -159,6 +188,14 @@ export function AutomationLogView() {
         </div>
       )}
 
+      {filters.ticket_id && access.settings && (
+        <RuleChecksCard
+          ticketId={filters.ticket_id}
+          triggerLabel={triggerLabel}
+          conditionLabel={conditionLabel}
+        />
+      )}
+
       {runs.isPending ? (
         <Skeleton className="h-40" />
       ) : runs.isError ? (
@@ -215,6 +252,110 @@ export function AutomationLogView() {
         />
       )}
     </div>
+  );
+}
+
+export function RuleChecksCard({
+  ticketId,
+  triggerLabel,
+  conditionLabel,
+}: {
+  ticketId: string;
+  triggerLabel: (event: string) => string;
+  conditionLabel: (kind: string) => string;
+}) {
+  const q = useTicketRuleChecks(ticketId);
+
+  if (q.isPending) return <Skeleton className="mb-4 h-32" />;
+  if (q.isError) {
+    return (
+      <Card className="mb-4 p-4">
+        {q.error instanceof ApiError && q.error.status === 404 ? (
+          <p className="text-sm text-muted-foreground">Ticket not found.</p>
+        ) : (
+          <LoadError error={q.error} />
+        )}
+      </Card>
+    );
+  }
+
+  return (
+    <Card className="mb-4 overflow-hidden">
+      <h2 className="border-b border-border px-4 py-3 text-sm font-semibold">Rule checks</h2>
+      {q.data.length === 0 ? (
+        <p className="p-4 text-sm text-muted-foreground">
+          No rule checks for this ticket yet. They&apos;re kept for 30 days and recorded each time
+          rules run.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {q.data.map((check) => (
+            <RuleCheckItem
+              key={check.id}
+              check={check}
+              triggerLabel={triggerLabel}
+              conditionLabel={conditionLabel}
+            />
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+function RuleCheckItem({
+  check,
+  triggerLabel,
+  conditionLabel,
+}: {
+  check: RuleCheck;
+  triggerLabel: (event: string) => string;
+  conditionLabel: (kind: string) => string;
+}) {
+  return (
+    <li className="space-y-2 px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">{triggerLabel(check.event)}</span>
+        <span>{formatWhen(check.checked_at)}</span>
+      </div>
+      <ul className="space-y-2">
+        {[...check.entries]
+          .sort((a, b) => a.order - b.order)
+          .map((entry) => {
+            const outcome = RULE_CHECK_OUTCOME[entry.outcome] ?? {
+              label: entry.outcome,
+              tone: "neutral" as const,
+            };
+            return (
+              <li key={entry.rule_id} className="rounded-lg bg-surface-2 px-3 py-2 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">
+                    {entry.current_name && entry.current_name !== entry.name
+                      ? `${entry.current_name} (was ${entry.name})`
+                      : entry.name}
+                  </span>
+                  {entry.current_name === null && (
+                    <span className="text-xs text-muted-foreground">deleted</span>
+                  )}
+                  <Badge tone={outcome.tone}>{outcome.label}</Badge>
+                </div>
+                {entry.outcome === "blocked" && entry.reason && (
+                  <p className="mt-1 text-xs text-muted-foreground">{entry.reason}</p>
+                )}
+                {entry.failed.length > 0 && (
+                  <ul className="mt-1 space-y-0.5 text-xs text-muted-foreground">
+                    {entry.failed.map((failed, index) => (
+                      <li key={`${failed.condition}-${index}`}>
+                        {conditionLabel(failed.condition)}: {failed.why}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+      </ul>
+    </li>
   );
 }
 

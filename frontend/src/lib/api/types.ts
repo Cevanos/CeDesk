@@ -1,5 +1,6 @@
 /** Domain types for the CeDesk API. Source: CEDESK_FRONTEND_GUIDE.md */
 
+import type { AiFeatureKey, AiFeatureState, AiState } from "./ai-types";
 import type { Resolution } from "./differentiator-types";
 export type Role = "light_agent" | "agent" | "supervisor" | "admin";
 export type TicketStatus = "open" | "pending" | "resolved";
@@ -8,9 +9,10 @@ export type AgentStatus = "available" | "on_break" | "transfers_only" | "offline
 export type ChannelGroup = "email" | "chat" | "messaging";
 /** `reply` is what you send; a sent reply comes back as `agent`. `ai` is Cevanos's AI. */
 export type MessageKind = "customer" | "agent" | "ai" | "note" | "system" | "reply";
-export type SlaState = "on_track" | "close" | "breached" | "met";
+/** `no_reply`: first-reply clock only; resolved in time without any agent reply (not "met"). */
+export type SlaState = "on_track" | "close" | "breached" | "met" | "no_reply";
 export type SlaKind = "first_reply" | "resolve";
-export type Delivery = "pending" | "sent" | "failed";
+export type Delivery = "pending" | "sent" | "failed" | "bounced";
 export type ScanStatus =
   "not_scanned" | "clean" | "infected" | "scan_failed" | "erased" | (string & {});
 
@@ -52,6 +54,10 @@ export interface Me {
   access?: Access;
   /** Cevanos is connected: show the AI buttons and cards only when this is true. */
   ai?: boolean;
+  /** Overall AI state for the workspace (one banner when it is not `ok`). */
+  ai_state?: AiState;
+  /** Per-feature state: draw it available, disabled with a reason, hidden or not at all. */
+  ai_features?: Partial<Record<AiFeatureKey, AiFeatureState>>;
 }
 
 export interface Contact {
@@ -65,7 +71,6 @@ export interface Contact {
   csat_average?: number | null;
   csat_count?: number;
   phone?: string | null;
-  organization?: string | null;
 }
 
 /** A customer's satisfaction rating of a resolved ticket. */
@@ -102,6 +107,15 @@ export interface Handover {
   [k: string]: unknown;
 }
 
+export interface TicketCompany {
+  id: string;
+  name: string;
+  /** Detail only. The ticket counts are the ones the signed-in agent may see. */
+  member_count?: number;
+  open_tickets?: number;
+  total_tickets?: number;
+}
+
 export interface TicketSummary {
   id: string;
   label: string;
@@ -113,6 +127,9 @@ export interface TicketSummary {
   team_name: string | null;
   assignee_name: string | null;
   contact: Contact;
+  company_id?: string | null;
+  /** The customer's company. On the ticket detail it also carries the counts. */
+  company?: TicketCompany | null;
   tags: string[];
   created_at: string;
   updated_at: string;
@@ -127,15 +144,22 @@ export interface TicketSummary {
   parent_id?: string | null;
   child_count?: number;
   merged_into_id?: string | null;
+  /** Label (T-1042) of the ticket this one was merged into. */
+  merged_into_label?: string | null;
   jira_keys?: string[];
   /** Agent inbox tools: when a snoozed ticket wakes up (ISO, with zone), null when not snoozed. */
   snoozed_until?: string | null;
+  /**
+   * Since when the customer waits for our answer (their first message after the last agent
+   * or AI reply, ISO); null when the last word was ours.
+   */
+  waiting_since?: string | null;
 }
 
 export interface TicketList {
   items: TicketSummary[];
   next_cursor: string | null;
-  counts: Partial<Record<TicketStatus | "snoozed", number>>;
+  counts: Partial<Record<TicketStatus | "snoozed" | "waiting", number>>;
 }
 
 export interface Message {
@@ -148,9 +172,16 @@ export interface Message {
   attachments?: MessageFile[];
   /** Replies on email tickets only. */
   delivery?: Delivery | null;
+  delivery_reason?: string | null;
+  email?: { to: string[]; cc?: string[]; bcc?: string[] } | null;
   created_at: string;
   /** Imported messages only; information only, never used for replies. */
   recipients?: { to?: string[]; cc?: string[]; bcc?: string[] } | null;
+  /** Sent by the AI by itself (or from an unchanged AI draft): show a "Sent by AI" badge. */
+  sent_by_ai?: boolean;
+  ai_action_id?: string | null;
+  /** A stored translation of this message. */
+  translation?: { language: string; text: string; from?: string | null } | null;
 }
 
 export interface MessageFile {
@@ -205,6 +236,9 @@ export interface NotificationItem {
     | "side_reply"
     | "snooze_ended"
     | "following"
+    | "incident"
+    | "reply_bounced"
+    | "scheduled_reply"
     | (string & {});
   text: string;
   ticket_id: string | null;
@@ -232,6 +266,8 @@ export interface AgentRow {
   is_active?: boolean;
   /** Active and the role replies to customers, so tickets can be assigned to them. */
   assignable?: boolean;
+  /** The leave planned or going on, if any. */
+  leave?: LeaveBadge | null;
 }
 
 export interface Member {
@@ -294,6 +330,8 @@ export interface SlaPolicy {
   priorities: string[];
   first_reply_minutes: number | null;
   resolve_minutes: number | null;
+  /** An extra calendar's id; null = the Default calendar. */
+  calendar_id?: string | null;
 }
 export interface Holiday {
   id?: string;
@@ -301,7 +339,25 @@ export interface Holiday {
   day: string;
   name: string;
 }
+/** An extra, named business-hours calendar (the Default one is `SlaSettings.calendar`). */
+export interface SlaExtraCalendar {
+  id: string;
+  name: string;
+  timezone: string;
+  /** ISO weekdays: 1 = Monday ... 7 = Sunday */
+  days: number[];
+  opens: string;
+  closes: string;
+  always_open: boolean;
+  holidays: Holiday[];
+  /** Names of the policies that use this calendar. */
+  used_by_policies: string[];
+}
 export interface SlaSettings {
+  /** Set only on a `?preview=true` answer: how many open tickets' deadlines would move. */
+  affected_open_tickets?: number | null;
+  /** Extra calendars; empty when none were added. */
+  calendars?: SlaExtraCalendar[];
   targets: SlaTarget[];
   policies: SlaPolicy[];
   policies_are_default: boolean;
@@ -357,6 +413,24 @@ export interface EmailAddress {
   dkim_selector?: string | null;
   /** The CeDesk inbox to forward this address to. */
   forward_to?: string | null;
+  /** Email providers: the address's own choice (null = the workspace default). */
+  provider_id?: string | null;
+  sends_through?: "server" | "provider" | "microsoft" | (string & {});
+  /** The provider it actually uses. */
+  effective_provider_id?: string | null;
+  /** Microsoft 365 connection: null for a normal address. */
+  microsoft?: MicrosoftState | null;
+}
+
+/** An address connected to its Microsoft 365 mailbox. */
+export interface MicrosoftState {
+  status: "connected" | "needs_reconnect" | "error" | (string & {});
+  /** One sentence on why it needs attention. No customer data. */
+  status_detail?: string | null;
+  /** Only mail that arrived after this is read. */
+  connected_since?: string | null;
+  last_polled_at?: string | null;
+  last_received_at?: string | null;
 }
 
 /** `waiting` = a check mail was sent and has not come back yet. */
@@ -391,6 +465,9 @@ export interface FailedEmail {
   last_error: string | null;
   can_retry: boolean;
   created_at: string;
+  via?: "smtp" | "microsoft" | "provider" | (string & {});
+  provider_id?: string | null;
+  error_code?: string | null;
 }
 export interface FailedEvent {
   id: string;
@@ -427,6 +504,8 @@ export interface ReportSummary {
   first_reply_minutes: number | null;
   resolve_minutes: number | null;
   sla_met_pct: number | null;
+  /** Resolved in time without any reply: left out of `sla_met_pct`. */
+  sla_no_reply?: number | null;
   csat_average: number | null;
   csat_count: number | null;
   /** Open tickets already past an SLA target. */
@@ -472,6 +551,8 @@ export interface TeamReport {
 export interface TriageSettings {
   topics: Record<string, string[]>;
   redact_cards: boolean;
+  /** How many days back to look for possible duplicate tickets (1 to 30, default 7). */
+  duplicate_window_days?: number;
   is_default?: boolean;
   /** How the API spells `topics`, so a save sends the same shape back. */
   shape?: "map" | "list";
@@ -601,6 +682,20 @@ export interface PortalTicketSummary {
   owner_first_name?: string | null;
   pending_step?: string | null;
   outcome?: string | null;
+  /** Someone else opened this ticket and shared it with the signed-in customer. */
+  shared?: boolean;
+  /** False = view only: hide the reply box. */
+  can_reply?: boolean;
+  /** First name of the person who opened a shared ticket. */
+  shared_by?: string | null;
+}
+export type ShareRole = "view" | "reply";
+/** One person a ticket is shared with (email only, never a name). */
+export interface TicketShare {
+  id: string;
+  email: string;
+  role: ShareRole;
+  created_at: string;
 }
 export interface PortalTicket extends PortalTicketSummary {
   messages: PortalMessage[];
@@ -672,6 +767,11 @@ export interface ImportDiscovery {
   /** Source status -> our status, shown read-only. */
   status_map: { from: string; to: string }[];
   warnings: string[];
+  /** AI mapping help: its state and any suggestions already made. */
+  ai?: { state: string; reason?: string | null; suggestions?: unknown } | null;
+  /** Source tags and fields seen, when the source tells us (for the manual mapping table). */
+  source_tags?: string[];
+  source_fields?: string[];
 }
 export interface ImportDryRun {
   will_create: Record<string, number>;
@@ -698,6 +798,12 @@ export interface ImportRun {
   outcome?: ImportOutcome | null;
   retry_attempts?: number;
   report?: ImportReport | null;
+  open_checks: number;
+  signed_off_at: string | null;
+  signed_off_by_id: string | null;
+  signed_off_by: string | null;
+  sign_off_note: string | null;
+  accepted_exceptions: number | null;
 }
 
 export type ImportOutcome =
@@ -727,6 +833,36 @@ export interface ImportFailure {
 export interface ImportFailurePage {
   failures: ImportFailure[];
   next_cursor: string | null;
+}
+
+export type ImportCheckState = "open" | "accepted";
+export interface ImportCheckProblem {
+  kind: "messages" | "attachments" | "tags" | "status" | "priority" | "fields" | "csat";
+  expected: unknown;
+  saved: unknown;
+  changed_since_import: boolean;
+  note: string | null;
+}
+export interface ImportCheck {
+  id: string;
+  ticket_id: string;
+  ticket_number: number;
+  ticket_subject: string;
+  external_id: string;
+  state: ImportCheckState;
+  checked_at: string;
+  problems: ImportCheckProblem[];
+}
+export interface ImportCheckPage {
+  checks: ImportCheck[];
+  next_cursor: string | null;
+}
+export interface ImportRecheckResult {
+  run_id: string;
+  checked: number;
+  with_problems: number;
+  open: number;
+  changed_since_import: number;
 }
 
 /** A saved ticket-list view (GET /views). `filters` are GET /tickets query params. */
@@ -777,6 +913,66 @@ export interface BulkResult {
   results: BulkResultItem[];
   succeeded: number;
   failed: number;
+  batch_id: string | null;
+  undo_until: string | null;
+}
+
+export interface BulkUndoResultItem {
+  ticket_id: string;
+  ok: boolean;
+  outcome: "restored" | "skipped" | "failed";
+  reason: string | null;
+}
+export interface BulkUndoResult {
+  results: BulkUndoResultItem[];
+  restored: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface SlaClockExplained {
+  state: SlaState;
+  source: "recorded" | "live";
+  policy: string | null;
+  target_minutes: number;
+  started_at: string;
+  due_at: string;
+  stopped_at: string | null;
+  used_minutes: number;
+  paused_minutes: number;
+  calendar: {
+    /** The extra calendar's name; null for the Default calendar. */
+    name?: string | null;
+    timezone: string;
+    days: number[];
+    opens: string;
+    closes: string;
+    always_open: boolean;
+    holidays: { day: string; name: string }[];
+  };
+  owner: {
+    assignee_id: string | null;
+    assignee_name: string | null;
+    team_id: string | null;
+    team_name: string | null;
+  } | null;
+  reply: { kind: string; author: string | null; at: string } | null;
+  recorded_at: string | null;
+  /** Set when the ticket was handed over for leave cover. */
+  handover?: SlaHandover | null;
+}
+export interface SlaHandover {
+  reason: "leave cover";
+  from_name: string | null;
+  /** `null`: left unassigned. */
+  to_name: string | null;
+  at: string;
+  minutes_left: number;
+  inherited_late: boolean;
+}
+export interface SlaExplanation {
+  first_reply: SlaClockExplained;
+  resolve: SlaClockExplained;
 }
 
 export interface AutoCloseSettings {
@@ -906,4 +1102,90 @@ export interface SuppressionEntry {
 export interface PublicUnsubscribe {
   workspace_name: string | null;
   unsubscribed: boolean;
+}
+
+/* ---------- scheduled replies ---------- */
+
+export type ScheduledReplyStatus = "scheduled" | "returned" | "sent" | "cancelled" | "failed";
+export interface ScheduledReply {
+  id: string;
+  ticket_id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  attachment_ids: string[];
+  send_at: string;
+  hold_if_replied: boolean;
+  status: ScheduledReplyStatus;
+  reason: string | null;
+}
+
+/* ---------- leave cover ---------- */
+
+export type LeaveScope = "due" | "all";
+export type LeaveCoverMode = "agent" | "team" | "none";
+export type LeaveStatus = "scheduled" | "activating" | "active" | "ended" | "cancelled";
+
+export interface LeavePreview {
+  member_id: string;
+  member_name: string;
+  starts_at: string;
+  ends_at: string;
+  days: number;
+  scope: LeaveScope;
+  open_count: number;
+  pending_count: number;
+  total: number;
+  overdue: number;
+  due_in_window: number;
+  needs_attention: number;
+  to_move: number;
+  tickets: {
+    id: string;
+    label: string;
+    subject: string;
+    status: string;
+    sla_due_at: string | null;
+    snoozed_until: string | null;
+  }[];
+  candidates: {
+    member_id: string;
+    name: string;
+    status: string;
+    open: number;
+    capacity: number;
+    after: number;
+  }[];
+  free_slots: number;
+}
+export interface Leave {
+  id: string;
+  member_id: string;
+  member_name: string;
+  starts_at: string;
+  ends_at: string;
+  scope: LeaveScope;
+  cover_mode: LeaveCoverMode;
+  cover_member_id: string | null;
+  cover_name: string | null;
+  status: LeaveStatus;
+  moved_count: number;
+  unassigned_count: number;
+  failed_count: number;
+  created_by_name: string | null;
+}
+export interface LeaveBadge {
+  id: string;
+  starts_at: string;
+  ends_at: string;
+  status: "scheduled" | "activating" | "active";
+  cover_mode: string;
+  cover_name: string | null;
+}
+export interface LeaveInput {
+  from_date: string;
+  to_date: string;
+  cover_mode: LeaveCoverMode;
+  cover_member_id?: string;
+  scope?: LeaveScope;
 }

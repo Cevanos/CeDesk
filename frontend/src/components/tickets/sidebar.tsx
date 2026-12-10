@@ -1,10 +1,20 @@
 "use client";
 
-import { Layers, Paperclip, Plus, SlidersHorizontal, Upload, UserRound, X } from "lucide-react";
+import {
+  GitMerge,
+  Layers,
+  Paperclip,
+  Plus,
+  SlidersHorizontal,
+  Upload,
+  UserRound,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
 
+import { TicketCompanyPanel } from "@/components/companies/ticket-company-panel";
 import { ContactPanels } from "@/components/contacts/contact-panels";
 import { ApprovalsCard } from "@/components/tickets/approvals-card";
 import {
@@ -15,19 +25,25 @@ import {
   VipBadge,
 } from "@/components/tickets/badges";
 import { OrdersCard, PaymentsCard } from "@/components/tickets/commerce-cards";
+import { ContextCustomerCard, StillNeededCard } from "@/components/tickets/context-panel";
 import { CsatAverage, CsatCard } from "@/components/tickets/csat";
+import { DuplicatesCard } from "@/components/tickets/duplicates-card";
 import { ImportedCard, importedRows, isImported } from "@/components/tickets/imported-card";
 import { FollowersList } from "@/components/tickets/inbox/followers";
+import { IssueView } from "@/components/tickets/issue-view";
 import { JiraCard } from "@/components/tickets/jira-card";
 import { FileChip } from "@/components/tickets/message-files";
 import { RelatedCard } from "@/components/tickets/related-card";
+import { SharesCard } from "@/components/tickets/shares-card";
 import { SideConversations } from "@/components/tickets/side-conversations";
 import { SlaPanel } from "@/components/tickets/sla";
 import { TasksCard } from "@/components/tickets/tasks-card";
 import { TimeCard } from "@/components/tickets/time-card";
 import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, Input, Select, Skeleton } from "@/components/ui/primitives";
+import { useContactArchive } from "@/hooks/use-archive";
 import { useCurrentUser } from "@/hooks/use-auth";
+import { useRelated } from "@/hooks/use-ticket-extras";
 import {
   useAttachments,
   useUpdateTicket,
@@ -74,6 +90,64 @@ function Row({
   );
 }
 
+const ARCHIVE_SEARCH_LIMIT = 50;
+
+export function ArchivedTickets({ contactId }: { contactId?: string }) {
+  return contactId ? <ContactArchive contactId={contactId} /> : null;
+}
+
+function ContactArchive({ contactId }: { contactId: string }) {
+  const archived = useContactArchive(contactId);
+
+  if (archived.isPending || archived.isError || !archived.data?.length) return null;
+
+  return (
+    <>
+      <dt className="text-muted-foreground">Archived</dt>
+      {/* The archive search returns at most 50. */}
+      <dd className="text-right">
+        {archived.data.length >= ARCHIVE_SEARCH_LIMIT
+          ? `${ARCHIVE_SEARCH_LIMIT}+`
+          : archived.data.length}
+      </dd>
+      <dd className="col-span-2">
+        <ul className="mt-1 divide-y divide-border overflow-hidden rounded-lg border border-border">
+          {archived.data.slice(0, 5).map((ticket) => (
+            <li key={ticket.id}>
+              <Link
+                href={`/archive/${encodeURIComponent(ticket.id)}`}
+                className="flex min-w-0 items-center gap-2 px-2.5 py-2 hover:bg-surface-2"
+              >
+                <span className="flex-none font-mono text-[11px] text-muted-foreground">
+                  {ticket.label ??
+                    (ticket.number != null ? `T-${ticket.number}` : ticket.id.slice(0, 8))}
+                </span>
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {ticket.subject || "(no subject)"}
+                </span>
+                <time
+                  className="flex-none text-xs text-muted-foreground"
+                  dateTime={ticket.resolved_at ?? undefined}
+                >
+                  {formatDateTime(ticket.resolved_at)}
+                </time>
+              </Link>
+            </li>
+          ))}
+        </ul>
+        {archived.data.length > 5 && (
+          <Link
+            href={`/customers/${encodeURIComponent(contactId)}`}
+            className="mt-2 inline-block font-medium text-primary-ink hover:underline"
+          >
+            See all
+          </Link>
+        )}
+      </dd>
+    </>
+  );
+}
+
 export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string | null }) {
   const { user, perms } = useCurrentUser();
   const update = useUpdateTicket(ticket.id);
@@ -81,7 +155,13 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
   const types = useTicketTypes();
   const agents = useAgents();
   const { ask, dialog } = useConfirm();
-  const [tab, setTab] = useState<"details" | "customer" | "files" | "more">("details");
+  const [rawTab, setTab] = useState<"details" | "customer" | "files" | "more" | "issue">("details");
+  // The Issue tab is only worth showing once this ticket has a link, a child or a merged-in ticket.
+  const related = useRelated(ticket.id).data;
+  const hasIssue =
+    !!related &&
+    (related.links.length + related.children.length + related.merges.length > 0 ||
+      !!ticket.merged_into_id);
 
   const patch = (p: TicketPatch) =>
     update.mutate(
@@ -135,17 +215,25 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
   const TABS = [
     { id: "details", label: "Details", icon: SlidersHorizontal },
     { id: "customer", label: "Customer", icon: UserRound },
+    ...(hasIssue ? [{ id: "issue", label: "Issue", icon: GitMerge } as const] : []),
     { id: "files", label: "Files", icon: Paperclip },
     { id: "more", label: "More", icon: Layers },
   ] as const;
+  // If the Issue tab goes away (a link was removed) fall back to Details.
+  const tab = rawTab === "issue" && !hasIssue ? "details" : rawTab;
 
   return (
     <div className="space-y-4">
       {dialog}
+      <StillNeededCard ticketId={ticket.id} onGo={setTab} />
+      <DuplicatesCard ticketId={ticket.id} canEdit={canEdit} canDismiss={canEdit} />
       <div
         role="tablist"
         aria-label="Ticket sections"
-        className="grid grid-cols-4 gap-1 rounded-xl border border-border bg-surface-2 p-1"
+        className={cn(
+          "grid gap-1 rounded-xl border border-border bg-surface-2 p-1",
+          hasIssue ? "grid-cols-5" : "grid-cols-4",
+        )}
       >
         {TABS.map(({ id, label, icon: Icon }) => (
           <button
@@ -426,12 +514,6 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
                 </dd>
               </>
             )}
-            {ticket.contact?.organization && (
-              <>
-                <dt className="text-muted-foreground">Organization</dt>
-                <dd className="text-right">{ticket.contact.organization}</dd>
-              </>
-            )}
             {!!ticket.contact?.csat_count && (
               <>
                 <dt className="text-muted-foreground">Satisfaction</dt>
@@ -449,7 +531,9 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
                 <dd className="text-right">{ticket.contact?.other_tickets}</dd>
               </>
             )}
+            <ArchivedTickets contactId={ticket.contact?.id} />
           </dl>
+          <TicketCompanyPanel company={ticket.company} />
           {ticket.contact?.id && (
             <Link
               href={`/customers/${ticket.contact?.id}`}
@@ -462,11 +546,18 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
         {tab === "customer" && (
           <>
             {ticket.contact?.id && <ContactPanels contactId={ticket.contact.id} />}
+            <ContextCustomerCard ticketId={ticket.id} />
             <OrdersCard ticketId={ticket.id} />
             <PaymentsCard ticketId={ticket.id} />
           </>
         )}
       </div>
+
+      {hasIssue && (
+        <div role="tabpanel" id="panel-issue" aria-labelledby="tab-issue" hidden={tab !== "issue"}>
+          {tab === "issue" && <IssueView ticketId={ticket.id} />}
+        </div>
+      )}
 
       <div
         role="tabpanel"
@@ -479,6 +570,7 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
         {tab === "more" && (
           <>
             <RelatedCard ticketId={ticket.id} canEdit={canEdit} />
+            <SharesCard ticketId={ticket.id} canEdit={canEdit} />
             <ApprovalsCard ticketId={ticket.id} canEdit={canEdit} />
             <TasksCard ticketId={ticket.id} canEdit={canEdit} />
             <TimeCard ticketId={ticket.id} canEdit={canEdit} />

@@ -1,20 +1,25 @@
 "use client";
 
-import { Rocket } from "lucide-react";
+import { History, Rocket } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 
 import { Dialog } from "@/components/ui/overlay";
-import { Badge, Button, Skeleton } from "@/components/ui/primitives";
+import { Badge, Button, Field, Input, Skeleton } from "@/components/ui/primitives";
+import { IncludeResolvedToggle } from "@/components/workspace/include-resolved-toggle";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
 import { msg422 } from "@/components/workspace/sandbox-errors";
 import {
   useDeploySandbox,
   useSandboxCompare,
+  useStartSandboxReplay,
   useTrySandbox,
   type CompareSection,
   type TrySide,
 } from "@/hooks/use-workspace";
+import { ApiError } from "@/lib/api/client";
+import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 import { cn } from "@/lib/utils";
 
 export function sideText(s: TrySide): string {
@@ -91,6 +96,76 @@ export function TryDialog({ open, onClose }: { open: boolean; onClose: () => voi
           ))}
         </ul>
       </div>
+    </Dialog>
+  );
+}
+
+export function SandboxReplayDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const router = useRouter();
+  const start = useStartSandboxReplay();
+  const [error, setError] = useState<string>();
+  const [includeResolved, setIncludeResolved] = useState(false);
+  const form = useFormik({
+    initialValues: { limit: "500" },
+    validationSchema: yup.object({
+      limit: yup
+        .number()
+        .typeError("Enter a whole number from 1 to 1000.")
+        .integer("Enter a whole number from 1 to 1000.")
+        .min(1, "Enter a whole number from 1 to 1000.")
+        .max(1000, "Enter a whole number from 1 to 1000.")
+        .required("Enter a whole number from 1 to 1000."),
+    }),
+    onSubmit: (values) => {
+      setError(undefined);
+      start.mutate(
+        { ticketLimit: Number(values.limit), includeResolved },
+        {
+          onSuccess: (replay) => router.push(`/settings/replays/${encodeURIComponent(replay.id)}`),
+          onError: (e) =>
+            setError(
+              e instanceof ApiError ? e.message || e.userMessage : "Couldn't start the replay.",
+            ),
+        },
+      );
+    },
+  });
+  const shownError = fieldError(form, "limit") ?? error;
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Replay on past tickets"
+      description="Runs your live rules and your sandbox rules for new tickets on recent tickets and shows where they'd end differently. Nothing on the tickets changes."
+    >
+      <form noValidate className="space-y-4" onSubmit={form.handleSubmit}>
+        <Field label="How many of the newest tickets" htmlFor="sb-rp-limit" hint="From 1 to 1000.">
+          <Input
+            id="sb-rp-limit"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={1000}
+            {...bind(form, "limit")}
+            aria-invalid={!!shownError}
+          />
+        </Field>
+        <IncludeResolvedToggle value={includeResolved} onChange={setIncludeResolved} />
+        {shownError && (
+          <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
+            {shownError}
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" loading={start.isPending}>
+            <History className="size-4" /> Start replay
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
