@@ -37,7 +37,7 @@ export const LANGUAGES: [string, string][] = [
 
 const HEALTH: Record<string, { tone: "success" | "danger" | "warning"; text: string }> = {
   ok: { tone: "success", text: "Working" },
-  down: { tone: "warning", text: "Cevanos is not answering" },
+  down: { tone: "warning", text: "CeDesk is not answering" },
   credits_exhausted: { tone: "danger", text: "No AI credits left" },
 };
 

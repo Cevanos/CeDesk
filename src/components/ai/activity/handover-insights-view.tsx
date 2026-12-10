@@ -124,11 +124,11 @@ function InsightCard({ i }: { i: HandoverInsight }) {
         )}
         {i.suggestion ? (
           <div className="ai-frame rounded-lg p-3 text-sm">
-            <AiBadge>Cevanos suggests</AiBadge>
+            <AiBadge>CeDesk suggests</AiBadge>
             <p className="mt-1.5 whitespace-pre-wrap">{i.suggestion}</p>
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">No suggestion from Cevanos for this one.</p>
+          <p className="text-xs text-muted-foreground">No suggestion from CeDesk for this one.</p>
         )}
         {message && (
           <p role="alert" className="text-xs text-danger">
@@ -150,7 +150,7 @@ function InsightCard({ i }: { i: HandoverInsight }) {
                 })
               }
             >
-              Send to Cevanos
+              Send to CeDesk
             </Button>
             <Button
               size="sm"
