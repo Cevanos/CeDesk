@@ -41951,7 +41951,7 @@
             },
             "type": "array",
             "title": "Attachments",
-            "description": "Files sent with it (by the agent, or in the customer's email).",
+            "description": "Files sent with it (by the agent, or in the customer's email or chat).",
             "default": []
           },
           "delivery": {

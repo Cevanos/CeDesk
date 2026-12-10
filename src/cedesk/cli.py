@@ -455,7 +455,7 @@ def _worker(once: bool) -> int:
         # Outbox handlers. The Cevanos one does nothing for a
         # workspace that has not connected Cevanos; the CSAT one emails the survey; the portal
         # one tells portal customers an agent replied.
-        cevanos = make_cevanos(settings)
+        cevanos = make_cevanos(settings, store=store)  # files customers send in chats too
         fallback = (
             Sender(settings.mail_from_address, settings.mail_from_name)
             if settings.mail_from_address
