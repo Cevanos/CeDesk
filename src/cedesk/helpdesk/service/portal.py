@@ -22,6 +22,7 @@ from uuid import UUID
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import audit as audit_rules
 from cedesk.helpdesk.domain import auth as auth_rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import portal as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
@@ -69,6 +70,7 @@ class PortalSettings:
     updated_at: datetime | None
     updated_by_name: str | None
     show_owner: bool = True  # the assignee's first name in the portal (plan #9)
+    customer_files: bool = True  # customers may attach files to replies and new tickets
 
 
 def _now() -> datetime:
@@ -121,6 +123,7 @@ async def request_code(
             code_hash=rules.code_hash(secret_key, workspace_id, address, code),
             expires_at=now + rules.CODE_LIFETIME,
         )
+        text = rules.code_email(name, code)
         await email_repo.enqueue(
             s,
             workspace_id,
@@ -134,7 +137,8 @@ async def request_code(
             to=[address],
             cc=[],
             subject=rules.code_subject(name),
-            body=rules.code_email(name, code),
+            body=text,
+            body_html=layout.render_card(brand=name, tag="", text=text, code_box=True),
             header_message_id=new_message_id(sender.address),
             in_reply_to=None,
             references=[],
@@ -215,6 +219,11 @@ async def sign_out(sm: Sessionmaker, customer: Customer) -> None:
         await repo.revoke_session(s, customer.session_id)
 
 
+async def customer_files_enabled(sm: Sessionmaker, customer: Customer) -> bool:
+    async with workspace_session(sm, customer.workspace_id) as s:
+        return await repo.customer_files_on(s)
+
+
 async def workspace_name(sm: Sessionmaker, customer: Customer) -> str:
     async with workspace_session(sm, customer.workspace_id) as s:
         row = await auth_repo.workspace_row(s)
@@ -237,6 +246,7 @@ async def get_settings(sm: Sessionmaker, caller: Caller) -> PortalSettings:
         row["updated_at"],
         row["updated_by_name"],
         bool(row["show_owner"]),
+        bool(row["customer_files"]),
     )
 
 
@@ -248,6 +258,7 @@ async def save_settings(
     csat_survey: bool = True,
     web_form: bool = False,
     show_owner: bool | None = None,
+    customer_files: bool | None = None,
 ) -> PortalSettings:
     require(caller, Action.settings)
     try:
@@ -258,9 +269,11 @@ async def save_settings(
         before = await repo.settings_row(s)
         if show_owner is None:  # not sent: kept (plan #9; older clients don't send it)
             show_owner = bool(before["show_owner"]) if before is not None else True
+        if customer_files is None:  # not sent: kept (older clients don't send it)
+            customer_files = bool(before["customer_files"]) if before is not None else True
         await repo.save_settings(
             s, caller.workspace_id, cleaned, csat_survey, web_form, caller.member_id,
-            show_owner=show_owner,
+            show_owner=show_owner, customer_files=customer_files,
         )  # fmt: skip
         # Customers already signed in with an email the list no longer allows are signed
         # out now (their open live stream ends too), as a new IP list applies at once.
@@ -273,9 +286,15 @@ async def save_settings(
                 await repo.revoke_sessions(s, ended)
         changed = audit_rules.changes(
             before
-            or {"allowed_domains": [], "csat_survey": True, "web_form": False, "show_owner": True},
+            or {
+                "allowed_domains": [],
+                "csat_survey": True,
+                "web_form": False,
+                "show_owner": True,
+                "customer_files": True,
+            },
             await repo.settings_row(s),
-            fields=("allowed_domains", "csat_survey", "web_form", "show_owner"),
+            fields=("allowed_domains", "csat_survey", "web_form", "show_owner", "customer_files"),
         )
         if changed:
             detail: dict[str, object] = {"changes": changed}

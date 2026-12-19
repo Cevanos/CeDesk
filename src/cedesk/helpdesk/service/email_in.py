@@ -10,7 +10,10 @@ customer message on the ticket it answers.
 4. Find the ticket: In-Reply-To / References match a message on it; else a '[T-1001]'
    label in the subject, only when the sender is that ticket's customer. A merged ticket
    passes it on to the ticket it was merged into. No live ticket: an archived one (md O3)
-   is looked for the same way.
+   is looked for the same way. Still none, and it is a reply ("Re:" or reply headers): an
+   answer to an email the old help desk sent before the switch goes to that customer's
+   imported ticket with the same subject (prefixes and tags left out), the most recently
+   active one, with a system line saying how it was linked.
 5. Found: `customer_reply` (reopen, thank-you, reply rules). Else a new ticket (channel
    email, rules, auto-assignment) with the address it was sent to recorded. An answer to
    an archived ticket (read only) is a new ticket too, tagged `archived-follow-up`, with
@@ -30,9 +33,12 @@ from cedesk.helpdesk.domain import email_verify as verify
 from cedesk.helpdesk.domain import inbound as rules
 from cedesk.helpdesk.domain.archive import FOLLOW_UP_TAG
 from cedesk.helpdesk.domain.email import normalise_address
+from cedesk.helpdesk.domain.imports import LABELS as SOURCE_LABELS
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
 from cedesk.helpdesk.domain.tickets import Channel, label
 from cedesk.helpdesk.repo import archive as archive_repo
 from cedesk.helpdesk.repo import email as repo
+from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import campaigns, reply_bounces, side_conversations
 from cedesk.helpdesk.service.attachments import IncomingFiles
 from cedesk.helpdesk.service.auth import Sessionmaker
@@ -74,6 +80,7 @@ class Received:
 class _Found:
     ticket_id: UUID | None = None  # a live ticket it answers
     follows: int | None = None  # else: the number of the archived ticket it answers
+    imported_from: str | None = None  # found by subject on a ticket imported from this source
 
 
 async def _find_ticket(sm: Sessionmaker, workspace_id: UUID, email: rules.Inbound) -> _Found:
@@ -93,6 +100,11 @@ async def _find_ticket(sm: Sessionmaker, workspace_id: UUID, email: rules.Inboun
                 archived = await archive_repo.for_contact_number(s, number, email.from_address)
         if archived is not None:
             return _Found(follows=int(archived["number"]))
+        imported_from = None
+        if ticket_id is None and number is None:
+            found = await _imported_ticket(s, email)
+            if found is not None:
+                ticket_id, imported_from = found
         for _ in range(MAX_MERGE_HOPS):
             if ticket_id is None:
                 break
@@ -100,7 +112,23 @@ async def _find_ticket(sm: Sessionmaker, workspace_id: UUID, email: rules.Inboun
             if target is None:
                 break
             ticket_id = target
-        return _Found(ticket_id)
+        return _Found(ticket_id, imported_from=imported_from)
+
+
+async def _imported_ticket(s: Any, email: rules.Inbound) -> tuple[UUID, str] | None:
+    """The sender's imported ticket this reply answers, by subject (see step 4): only for a
+    reply, never for a new email, and only among the sender's own tickets."""
+    if not rules.is_reply(email):
+        return None
+    rows = await repo.imported_tickets_of(s, email.from_address, IMPORT_SOURCES)
+    found = rules.match_subject(
+        email.subject,
+        [str(row["subject"] or "") for row in rows],
+        [str(row["source_id"] or "") for row in rows],
+    )
+    if found is None:
+        return None
+    return UUID(str(rows[found]["id"])), str(rows[found]["source"])
 
 
 def _only(found: Any, workspace_id: UUID | None) -> Any:
@@ -195,6 +223,15 @@ async def receive(
             email=stored, channel_message_id=email.message_id,
             author_name=email.from_name, files=files,
         )  # fmt: skip
+        if thread.imported_from is not None and result.outcome.value != "duplicate":
+            name = SOURCE_LABELS.get(thread.imported_from, thread.imported_from)
+            async with workspace_session(sm, workspace_id) as s:
+                await ticket_repo.insert_message(
+                    s, workspace_id=workspace_id, ticket_id=thread.ticket_id, kind="system",
+                    body=f"Reply to an email sent from {name} before the switch: linked by "
+                    "the sender and the subject.",
+                    author_member_id=None, author_name=None,
+                )  # fmt: skip
         return Received(Outcome(result.outcome.value), thread.ticket_id, workspace_id)
 
     new = NewTicket(

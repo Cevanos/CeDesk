@@ -959,3 +959,28 @@ async def test_0124_moves_organisation_text_into_companies_before_dropping_it(
             await conn.rollback()
     finally:
         await asyncio.to_thread(command.upgrade, cfg, "head")
+
+
+async def test_0129_adds_company_metadata_and_fields_and_goes_back_down(owner_engine: Any) -> None:
+    """Import plan Phase 5: company domains, description, attributes and `hd_company_field`
+    (RLS forced); going below 0129 removes them."""
+    import asyncio
+
+    from sqlalchemy import text
+
+    columns = (
+        "SELECT count(*) FROM information_schema.columns WHERE table_name = 'hd_company' "
+        "AND column_name IN ('domains', 'description', 'attributes')"
+    )
+    cfg = alembic_config()
+    await asyncio.to_thread(command.downgrade, cfg, "0128")
+    async with owner_engine.connect() as conn:
+        assert await conn.scalar(text("SELECT to_regclass('hd_company_field')")) is None
+        assert await conn.scalar(text(columns)) == 0
+    await asyncio.to_thread(command.upgrade, cfg, "head")
+    async with owner_engine.connect() as conn:
+        assert await conn.scalar(text(columns)) == 3
+        forced = await conn.scalar(
+            text("SELECT relforcerowsecurity FROM pg_class WHERE relname = 'hd_company_field'")
+        )
+        assert forced is True

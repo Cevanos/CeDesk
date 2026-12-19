@@ -162,6 +162,14 @@ class ContactCreateIn(Body):
         return self
 
 
+class ContactEmailIn(Body):
+    email: Annotated[str, StringConstraints(min_length=3, max_length=254)]
+    keep_old_address: bool = Field(
+        description="true: the customer changed address; mail from the old one still finds "
+        "them. false: the old address was wrong and is removed. No default on purpose."
+    )
+
+
 class ContactAttributesIn(Body):
     attributes: dict[str, Any] = Field(
         max_length=50,
@@ -506,6 +514,32 @@ async def import_contacts(
 )
 async def get_contact(contact_id: UUID, caller: CallerDep, sm: SessionmakerDep) -> ContactDetailOut:
     return _detail(caller, await contacts.get_contact(sm, caller, contact_id))
+
+
+@router.put(
+    C + "/{contact_id}/email",
+    response_model=ContactDetailOut,
+    summary="Change a customer's email address (audited)",
+    description="Needs the right to merge customers, and a role that isn't limited to one "
+    "team (403). The customer's portal sign-ins and unused codes end, campaign emails still "
+    "waiting are skipped, and an unsubscribe follows to the new address. When the old address "
+    "was wrong, ticket emails still waiting go to the new one (surveys and transcripts are "
+    "not sent).",
+    responses={
+        404: {"description": "No such customer"},
+        409: {"description": "Another customer has the address (merge them instead)"},
+        422: {"description": "Not a valid address, or an erased customer"},
+    },
+)
+async def change_email(
+    contact_id: UUID, body: ContactEmailIn, caller: CallerDep, sm: SessionmakerDep
+) -> ContactDetailOut:
+    return _detail(
+        caller,
+        await contacts.change_email(
+            sm, caller, contact_id, email=body.email, keep_old_address=body.keep_old_address
+        ),
+    )
 
 
 @router.put(

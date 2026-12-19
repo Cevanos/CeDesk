@@ -163,6 +163,78 @@ async def lock(session: AsyncSession, contact_ids: Sequence[UUID]) -> None:
     )
 
 
+async def set_email(session: AsyncSession, contact_id: UUID, email: str) -> None:
+    await session.execute(
+        text("UPDATE hd_contact SET email = :e, updated_at = now() WHERE id = :id"),
+        {"id": contact_id, "e": email},
+    )
+
+
+async def delete_alias(session: AsyncSession, contact_id: UUID, email: str) -> None:
+    await session.execute(
+        text("DELETE FROM hd_contact_alias WHERE contact_id = :c AND email = :e"),
+        {"c": contact_id, "e": email},
+    )
+
+
+async def end_portal_access(session: AsyncSession, contact_id: UUID, email: str) -> None:
+    """The contact's portal sign-ins, live-update tickets and unused codes for `email`."""
+    await session.execute(
+        text(
+            "UPDATE hd_portal_session SET revoked_at = now() "
+            "WHERE contact_id = :c AND revoked_at IS NULL"
+        ),
+        {"c": contact_id},
+    )
+    await session.execute(
+        text("DELETE FROM hd_stream_ticket WHERE contact_id = :c"), {"c": contact_id}
+    )
+    await session.execute(
+        text("UPDATE hd_portal_code SET used_at = now() WHERE email = :e AND used_at IS NULL"),
+        {"e": email},
+    )
+
+
+async def expire_survey_links(session: AsyncSession, contact_id: UUID) -> None:
+    """Rating links already mailed for the contact's tickets stop working."""
+    await session.execute(
+        text(
+            "UPDATE hd_csat_link SET expires_at = now() WHERE expires_at > now() "
+            "AND ticket_id IN (SELECT id FROM hd_ticket WHERE contact_id = :c)"
+        ),
+        {"c": contact_id},
+    )
+
+
+async def redirect_ticket_emails(
+    session: AsyncSession, contact_id: UUID, old: str, new: str, reason: str
+) -> None:
+    """Emails on the contact's tickets still to be sent to `old` (waiting, or failed and
+    open to a retry) go to `new`. One holding a secret (a survey or a transcript) is
+    stopped instead. Only their tickets: `old` may also be a member's address."""
+    theirs = (
+        "ticket_id IN (SELECT id FROM hd_ticket WHERE contact_id = :c) "
+        "AND (:old = ANY(to_addresses) OR :old = ANY(cc_addresses))"
+    )
+    params = {"c": contact_id, "old": old, "new": new, "reason": reason}
+    await session.execute(
+        text(
+            "UPDATE hd_email_out SET status = 'failed', last_error = :reason, "  # noqa: S608
+            "body_text = '(removed after sending)', body_html = NULL "
+            f"WHERE status = 'pending' AND sensitive AND {theirs}"
+        ),
+        params,
+    )
+    await session.execute(
+        text(
+            "UPDATE hd_email_out SET to_addresses = array_replace(to_addresses, :old, :new), "  # noqa: S608
+            "cc_addresses = array_replace(cc_addresses, :old, :new) "
+            f"WHERE status IN ('pending', 'failed') AND NOT sensitive AND {theirs}"
+        ),
+        params,
+    )
+
+
 async def set_company(session: AsyncSession, contact_id: UUID, company_id: UUID | None) -> None:
     await session.execute(
         text("UPDATE hd_contact SET company_id = :company, updated_at = now() WHERE id = :id"),

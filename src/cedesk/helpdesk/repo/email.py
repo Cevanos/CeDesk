@@ -226,7 +226,8 @@ async def enqueue(
     via: str = "smtp",
     provider_id: UUID | None = None,
 ) -> UUID:
-    """`body_html`: an HTML part as well (a campaign's test email); None for the rest.
+    """`body_html`: an HTML part as well (ticket replies, a campaign's test email); None for
+    the rest.
     `reply_to`, `via` and `provider_id`: from `route_for` (md section 5); the defaults are
     what every email did before Microsoft 365 addresses and email providers existed."""
     result = await session.execute(
@@ -301,7 +302,8 @@ async def mark_sent(
             # A sensitive email (a reset link) has its text wiped once it is sent.
             "UPDATE hd_email_out SET status = 'sent', sent_at = now(), last_error = NULL, "
             "error_code = NULL, provider_message_id = :pmid, delivered_message_ids = :ids, "
-            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END "
+            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END, "
+            "body_html = CASE WHEN sensitive THEN NULL ELSE body_html END "
             "WHERE id = :id"
         ),
         {"id": email_id, "pmid": pmid, "ids": ids},
@@ -409,7 +411,8 @@ async def mark_failed(
     await session.execute(
         text(
             "UPDATE hd_email_out SET status = 'failed', last_error = :error, error_code = :code, "
-            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END "
+            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END, "
+            "body_html = CASE WHEN sensitive THEN NULL ELSE body_html END "
             "WHERE id = :id"
         ),
         {"id": email_id, "error": error[:500], "code": code},
@@ -516,6 +519,50 @@ async def ticket_for_contact_number(
     )
     value = result.scalar_one_or_none()
     return None if value is None else UUID(str(value))
+
+
+async def reply_origin(
+    session: AsyncSession, ticket_id: UUID, sources: Sequence[str]
+) -> Row | None:
+    """The ticket itself, or the nearest one it was split from, that has one of `sources`:
+    (source, erased: this ticket's customer was erased, customer_wrote: the found ticket
+    has a message from the customer)."""
+    result = await session.execute(
+        text(
+            "WITH RECURSIVE chain (id, source, depth) AS ("
+            "SELECT id, source, 0 FROM hd_ticket WHERE id = :id "
+            "UNION ALL "
+            "SELECT t.id, t.source, c.depth + 1 FROM chain c "
+            "JOIN hd_split sp ON sp.new_ticket_id = c.id "
+            "JOIN hd_ticket t ON t.id = sp.source_ticket_id WHERE c.depth < 50) "
+            "SELECT c.source, "
+            "EXISTS (SELECT 1 FROM hd_ticket x JOIN hd_contact k ON k.id = x.contact_id "
+            "        WHERE x.id = :id AND k.erased_at IS NOT NULL) AS erased, "
+            "EXISTS (SELECT 1 FROM hd_message m WHERE m.ticket_id = c.id "
+            "        AND m.kind = 'customer') AS customer_wrote "
+            "FROM chain c WHERE c.source = ANY(:sources) ORDER BY c.depth LIMIT 1"
+        ),
+        {"id": ticket_id, "sources": list(sources)},
+    )
+    return result.mappings().first()
+
+
+async def imported_tickets_of(
+    session: AsyncSession, contact_email: str, sources: Sequence[str], *, limit: int = 200
+) -> Sequence[Row]:
+    """The tickets an importer brought for this customer (their own address or one merged
+    into them), the most recently active first: (id, subject, source, source_id)."""
+    result = await session.execute(
+        text(
+            "SELECT t.id, t.subject, t.source, t.source_id FROM hd_ticket t "
+            "JOIN hd_contact c ON c.id = t.contact_id "
+            "WHERE t.source = ANY(:sources) AND (c.email = :e OR EXISTS (SELECT 1 FROM "
+            "hd_contact_alias a WHERE a.contact_id = c.id AND a.email = :e)) "
+            "ORDER BY t.updated_at DESC, t.id LIMIT :limit"
+        ),
+        {"sources": list(sources), "e": contact_email, "limit": limit},
+    )
+    return result.mappings().all()
 
 
 async def merged_into(session: AsyncSession, ticket_id: UUID) -> UUID | None:

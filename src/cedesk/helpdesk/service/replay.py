@@ -94,12 +94,14 @@ async def start_rule(
                 rule = rule_service.parse(
                     str(draft.get("name") or "Test"), str(draft.get("event")),
                     list(draft.get("conditions") or []), list(draft.get("actions") or []),
+                    draft.get("timer"),
                 )  # fmt: skip
                 name = rule.name
                 stored = {
                     "name": rule.name, "event": rule.event.value,
                     "conditions": [engine.stored_condition(c) for c in rule.conditions],
                     "actions": [engine.stored_action(a) for a in rule.actions],
+                    "timer": engine.stored_timer(rule.timer) if rule.timer else None,
                 }  # fmt: skip
             replay_id = await _insert(
                 s, caller, kind="rule", target_id=rule_id, target_version=None, name=name,

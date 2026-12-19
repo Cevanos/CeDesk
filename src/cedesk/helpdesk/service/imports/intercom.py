@@ -28,15 +28,21 @@ Shape decisions:
   `updated_at > 0`, then `GET /tickets/{id}` for each): its cursor is `{"after": ...}` for
   conversations and `{"phase": "tickets", "after": ...}` for ticket objects. Ticket objects keep
   their own id as the external id. UNVERIFIED: whether a customer ticket's id is also its
-  conversation's (then the second read updates the first instead of copying it). Ticket parts
-  have no paging (the doc says 500 at most): a ticket with 500 is noted `incomplete`.
+  conversation's (then the second read updates the first instead of copying it). In case it
+  is, each ticket object asks for the conversation with its id (one part): when there is one
+  and its opening text equals the ticket's description, the description takes the opening
+  message's id, so it is not brought twice. Discovery can't tell such tickets apart without
+  reading them all: the count adds both and a warning says it may be up to that many too
+  high. Ticket parts have no paging (the doc says 500 at most): a ticket with 500 is noted
+  `incomplete`.
   Back-office and tracker tickets are internal, so all their text is a note.
 - Priority: 2.14 says `priority` / `not_priority` (high / medium); 2.16+ say none, low, medium,
   high, urgent. The retrieve call is 2.18, but both forms are mapped (`_priority`).
 - Private text: `note` and `note_and_reopen` are notes; so is any other part with text by an
-  admin or a team that is not a `comment` or a `close` (an assignment or snooze with a comment,
-  away-mode assignment, `unknown`): unsure text stays internal. A customer's part is the
-  customer's; a bot's `comment` is a public agent message.
+  admin or a team that is not a `comment`, a `close` or an `assignment` (a snooze with a
+  comment, away-mode assignment, `unknown`): unsure text stays internal. An `assignment` with
+  text is a reply-and-assign, which Intercom sends to the customer: a public agent message. A
+  customer's part is the customer's; a bot's `comment` is a public agent message.
 - Articles are paged by number (`page`, `per_page`); their cursor is `{"page": n}`. The category
   is the article's collection (`parent_id`), named from `GET /help_center/collections`.
 - `sla_applied.sla_status` `missed` / `hit` -> `sla_breached` True / False (Intercom gives no
@@ -54,13 +60,15 @@ the end (no reliance on the list's order), then `POST /tickets/search` the same 
 
 Not verified against a live account: the 2.18 paging; ticket/conversation id overlap; the
 collections list's paging (cursor and page number both followed); macro `per_page` limit.
+
+The mapping of records (conversation, part, ticket object, contact, rating, article, macro)
+is in `intercom_parse.py` (Intercom plan, Phase I-1), shared with the export importer to come;
+this module reads Intercom and hands it what it read.
 """
 
-import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import datetime
 from functools import partial
-from html.parser import HTMLParser
 from typing import Any
 
 import httpx
@@ -68,26 +76,29 @@ import httpx
 from cedesk import egress
 from cedesk.egress import Guard
 from cedesk.helpdesk.domain import imports as rules
-from cedesk.helpdesk.domain import markdown
+from cedesk.helpdesk.domain.companies import MAX_COMPANIES
 from cedesk.helpdesk.domain.imports import (
     AccountInfo,
     Article,
     Attachment,
-    Category,
     Contact,
     Counts,
-    Csat,
     Group,
-    Link,
     Message,
     Page,
     RecordGone,
     Reply,
+    SourceCompany,
     SourceConnector,
     SourceError,
+    SourceField,
     Ticket,
 )
+from cedesk.helpdesk.service.imports import intercom_parse as parse
 from cedesk.helpdesk.service.imports.http import SourceHttp, bearer, segment, when
+from cedesk.helpdesk.service.imports.intercom_parse import plain_text, slug
+
+__all__ = ["IntercomConnector", "make", "plain_text", "slug"]
 
 API_VERSION = "2.14"
 NEWER_API_VERSION = "2.18"  # paged conversation parts, `unknown` part type, GET /macros
@@ -95,65 +106,11 @@ PARTS_PER_PAGE = 500  # the most the 2.18 retrieve allows
 MAX_PART_PAGES = 200  # 100,000 parts: past this a conversation is noted incomplete
 TICKET_PARTS_MAX = 500  # a ticket object carries at most this many parts, without paging
 MAX_LIST_PAGES = 50  # collections and macros: small lists read whole
-_BLOCKS = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"}
-_CHANNELS = {"conversation": "chat", "phone_call": "phone", "phone_switch": "phone", "push": "chat"}
-_NOTE_PARTS = {"note", "note_and_reopen"}
-_PUBLIC_STAFF_PARTS = {"comment", "close"}  # an admin's text in these reaches the customer
-_STAFF = {"admin", "team"}
-_PRIORITY = {"priority": "high", "not_priority": "medium"}  # 2.14; 2.16+ use CeDesk's words
-_SLA = {"missed": True, "hit": False}
-_TICKET_STATES = {
-    "submitted": "open",
-    "in_progress": "open",
-    "waiting_on_customer": "pending",
-    "resolved": "resolved",
-}
+SCROLL_PAGES_MAX = 2_000  # companies: pages of a scroll read before stopping (`MAX_COMPANIES`)
 
-
-class _Text(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.out: list[str] = []
-        self._skip = 0
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag in ("script", "style"):
-            self._skip += 1
-        elif tag in _BLOCKS:
-            self.out.append("\n")
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style"):
-            self._skip = max(0, self._skip - 1)
-        elif tag in _BLOCKS:
-            self.out.append("\n")
-
-    def handle_data(self, data: str) -> None:
-        if not self._skip:
-            self.out.append(data)
-
-
-def plain_text(html: str | None) -> str:
-    """HTML to text: tags dropped, entities decoded, <br>/<p>/<li> kept as line breaks."""
-    if not html:
-        return ""
-    parser = _Text()
-    parser.feed(html)
-    parser.close()
-    lines = [re.sub(r"[ \t\xa0]+", " ", line).strip() for line in "".join(parser.out).split("\n")]
-    return "\n".join(line for line in lines if line)
-
-
-def slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60]
-
-
-def _dict(value: object) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _list(value: object) -> list[Any]:
-    return value if isinstance(value, list) else []
+_dict = parse.as_dict
+_list = parse.as_list
+_priority = parse.priority  # kept under its old name for the existing tests
 
 
 def _token(payload: Mapping[str, Any]) -> str | None:
@@ -183,21 +140,12 @@ def _since_query(since: datetime | None) -> dict[str, Any]:
     return {"field": "updated_at", "operator": ">", "value": max(0, value)}
 
 
-def _id(value: object) -> str | None:
-    return None if value in (None, 0, "0", "") else str(value)
-
-
 type _Key = tuple[str, str, str, int]  # (record kind, record id, part id, position)
 
 
 class IntercomConnector:
     source = "intercom"
-    status_map: Mapping[str, str] = {
-        "open": "open",
-        "snoozed": "pending",
-        "closed": "resolved",
-        **_TICKET_STATES,
-    }
+    status_map: Mapping[str, str] = parse.STATUS_MAP
 
     def __init__(self, http: SourceHttp, newer: SourceHttp | None = None) -> None:
         self._http = http
@@ -205,6 +153,8 @@ class IntercomConnector:
         self._admins: dict[str, tuple[str | None, str | None]] | None = None
         self._contacts: dict[str, Contact | None] = {}
         self._collections: dict[str, str] | None = None
+        self._defs: list[SourceField] | None = None  # contact, company, conversation attributes
+        self._companies: list[SourceCompany] | None = None
         self._seen_contacts: set[str] = set()
         self._origin: dict[str, _Key] = {}  # attachment url -> where it came from
         self._fresh: dict[str, str] = {}  # expired attachment url -> its new one
@@ -216,9 +166,70 @@ class IntercomConnector:
         return list(self._warnings)
 
     async def check(self) -> AccountInfo:
+        """The token's Intercom workspace: its name (shown, may change) and `app.id_code`,
+        the stable id the account guard compares (Phase I-2; `intercom_account.py`)."""
         me = _dict(await self._http.get("/me"))
         app = _dict(me.get("app"))
-        return AccountInfo(name=str(app.get("name") or me.get("email") or "Intercom"))
+        id_code = str(app.get("id_code") or "").strip() or None
+        return AccountInfo(
+            name=str(app.get("name") or me.get("email") or "Intercom"), account_id=id_code
+        )
+
+    # Field definitions and companies (Phase I-4)
+
+    async def _data_attributes(self) -> list[SourceField]:
+        if self._defs is None:
+            found: list[SourceField] = []
+            for model in ("contact", "company", "conversation"):
+
+                async def listing(model: str = model) -> Any:
+                    return await self._http.get("/data_attributes", {"model": model})
+
+                payload = await self._optional(f"{model} data attributes", None, listing)
+                found += parse.data_attributes(payload or {}, model)
+            self._defs = found
+        return self._defs
+
+    async def field_definitions(self) -> list[SourceField]:
+        """Contact fields (`CONTACT_BUILTINS` and custom contact attributes) and custom company
+        attributes. Conversation attributes stay ticket values, as before."""
+        defs = await self._data_attributes()
+        contact = [f for f in defs if f.entity == "contact"]
+        built = parse.contact_fields([])
+        return built + contact + [f for f in defs if f.entity == "company"]
+
+    async def companies(self) -> list[SourceCompany]:
+        """Every company (`GET /companies/scroll`: read only; Intercom allows one scroll at a
+        time and leaves out companies with no contacts), at most `MAX_COMPANIES`."""
+        if self._companies is None:
+            dates = parse.date_keys([f for f in await self._data_attributes()
+                                     if f.entity == "company"])  # fmt: skip
+            out: list[SourceCompany] = []
+            params: dict[str, Any] = {}
+            for _ in range(SCROLL_PAGES_MAX):
+
+                async def scroll(params: dict[str, Any] = params) -> Any:
+                    return await self._http.get("/companies/scroll", params or None)
+
+                page = await self._optional("companies", None, scroll)
+                data = _list(_dict(page).get("data"))
+                for raw in data:
+                    found = parse.company(raw, dates)
+                    if found is not None:
+                        out.append(found)
+                nxt = _dict(page).get("scroll_param")
+                if not data or not nxt or len(out) >= MAX_COMPANIES:
+                    break
+                params = {"scroll_param": nxt}
+            self._companies = out[:MAX_COMPANIES]
+        return self._companies
+
+    async def _company_names(self) -> dict[str, str]:
+        return {c.external_id: c.name for c in await self.companies()}
+
+    async def _contact_of(self, raw: object) -> Contact | None:
+        defs = [f for f in await self._data_attributes() if f.entity == "contact"]
+        return parse.contact(raw, await self._company_names(), parse.date_keys(defs))
 
     async def discover(self) -> Counts:
         async def total(path: str) -> int:
@@ -232,21 +243,26 @@ class IntercomConnector:
 
         tickets = await self._optional("tickets", None, ticket_objects)
         macros = await self._optional("macros", None, self._macros)
+        conversations = await total("/conversations")
+        if tickets and conversations:
+            # Which tickets are also conversations is not known without reading them all.
+            why = (
+                f"The ticket count adds Intercom's {conversations} conversations and "
+                f"{tickets} Ticket objects; a ticket that is also a conversation is imported "
+                f"once, so up to {min(tickets, conversations)} fewer tickets may arrive."
+            )
+            if why not in self._warnings:
+                self._warnings.append(why)
         return Counts(
             contacts=await total("/contacts"),
-            tickets=await total("/conversations") + (tickets or 0),
+            tickets=conversations + (tickets or 0),
             articles=await total("/articles"),
             replies=len(macros or []),
             groups=len(await self.groups()),
         )
 
     async def groups(self) -> Sequence[Group]:
-        data = _dict(await self._http.get("/teams"))
-        return [
-            Group(str(t["id"]), str(t.get("name") or t["id"]))
-            for t in _list(data.get("teams"))
-            if isinstance(t, Mapping) and t.get("id") is not None
-        ]
+        return parse.groups(await self._http.get("/teams"))
 
     async def page(self, kind: str, cursor: Mapping[str, Any] | None) -> Page[Any]:
         if kind == "contacts":
@@ -287,7 +303,7 @@ class IntercomConnector:
         data = _dict(await self._http.get("/contacts", params))
         items: list[Contact] = []
         for raw in _list(data.get("data")):
-            found = _contact(raw)
+            found = await self._contact_of(raw)
             if found is None or found.external_id in self._seen_contacts:
                 continue  # a contact listed twice (the list moved under the cursor)
             self._seen_contacts.add(found.external_id)
@@ -298,18 +314,13 @@ class IntercomConnector:
 
     async def _admin_directory(self) -> dict[str, tuple[str | None, str | None]]:
         if self._admins is None:
-            data = _dict(await self._http.get("/admins"))
-            self._admins = {
-                str(a["id"]): (a.get("name"), a.get("email"))
-                for a in _list(data.get("admins"))
-                if isinstance(a, Mapping) and a.get("id") is not None
-            }
+            self._admins = parse.admin_directory(await self._http.get("/admins"))
         return self._admins
 
     async def _contact(self, contact_id: str) -> Contact | None:
         if contact_id not in self._contacts:
             raw = await self._http.get(f"/contacts/{segment(contact_id)}", missing_ok=True)
-            self._contacts[contact_id] = _contact(raw)
+            self._contacts[contact_id] = await self._contact_of(raw)
         return self._contacts[contact_id]
 
     async def _tickets_page(
@@ -403,98 +414,17 @@ class IntercomConnector:
             self.failures, "ticket", cid, when(conv.get("created_at")), when(conv.get("updated_at"))
         )
         messages: list[Message] = []
-        first = self._message(src, "comment", created, admins, str(src.get("id") or ""))
-        if first:
-            self._remember("conversation", cid, "source", first)
-            messages.append(first)
-        for part in parts:
-            at = rules.valid_date(when(part.get("created_at"))) or created
-            pid = str(part.get("id") or "")
-            msg = self._message(part, str(part.get("part_type") or ""), at, admins, pid)
-            if msg:
-                self._remember("conversation", cid, pid, msg)
-                messages.append(msg)
+        for where, msg in parse.conversation_messages(conv, parts, created, admins):
+            self._remember("conversation", cid, where, msg)
+            messages.append(msg)
         messages.sort(key=lambda m: m.created_at)
 
         listed = [_dict(c) for c in _list(_dict(conv.get("contacts")).get("contacts"))]
         requester = await self._requester(conv, src, listed[0] if listed else {})
-        title = plain_text(src.get("subject")) or str(conv.get("title") or "")
-        if not title and messages:
-            title = messages[0].body.split("\n", 1)[0]
-        stats = _dict(conv.get("statistics"))
-        assignee = _id(conv.get("admin_assignee_id"))
-        sla = _dict(conv.get("sla_applied"))
-        return Ticket(
-            external_id=cid,
-            subject=title,
-            status=str(conv.get("state") or "open"),
-            created_at=created,
-            requester=requester,
-            messages=messages,
-            priority=_priority(conv.get("priority")),
-            channel=_CHANNELS.get(str(src.get("type")), str(src.get("type") or "")) or None,
-            group_id=_id(conv.get("team_assignee_id")),
-            assignee_email=admins.get(assignee, (None, None))[1] if assignee else None,
-            tags=[
-                str(t["name"])
-                for t in _list(_dict(conv.get("tags")).get("tags"))
-                if isinstance(t, Mapping) and t.get("name")
-            ],
-            fields={k: v for k, v in _dict(conv.get("custom_attributes")).items() if v is not None},
-            updated_at=rules.valid_date(when(conv.get("updated_at"))),
-            resolved_at=(
-                rules.valid_date(when(stats.get("last_close_at")))
-                if conv.get("state") == "closed"
-                else None
-            ),
-            csat=_csat(conv.get("conversation_rating")),
-            cc=await self._cc(listed[1:], requester),
-            links=_links(conv.get("linked_objects")),
-            sla_breached=_SLA.get(str(sla.get("sla_status") or "")),
-        )
-
-    def _message(
-        self,
-        raw: Mapping[str, Any],
-        part_type: str,
-        at: datetime,
-        admins: Mapping[str, tuple[str | None, str | None]],
-        external_id: str,
-        *,
-        internal: bool = False,
-    ) -> Message | None:
-        text = plain_text(raw.get("body"))
-        files = _attachments(raw.get("attachments"))
-        if not text and not files:  # assignment, open, close and similar events carry no body
-            return None
-        text = text or "(attachment)"
-        author = _dict(raw.get("author"))
-        kind_of = str(author.get("type") or "")
-        name: str | None = author.get("name") or None
-        email: str | None = author.get("email") or None
-        if kind_of == "admin":
-            known = admins.get(str(author.get("id")), (None, None))
-            name, email = name or known[0], email or known[1]
-            kind = "agent"
-        elif kind_of in ("bot", "team"):
-            kind, email = "agent", None
-            name = name or ("Fin" if author.get("from_ai_agent") else "Bot")
-        else:
-            kind = "customer"
-        private = part_type in _NOTE_PARTS or (
-            kind_of in _STAFF and part_type not in _PUBLIC_STAFF_PARTS
-        )
-        if internal or private:
-            kind = "note"
-        return Message(
-            kind=kind,
-            body=text,
-            created_at=at,
-            external_id=external_id or None,
-            author_name=name,
-            author_email=email,
-            attachments=files,
-        )
+        cc = await self._cc(listed[1:], requester)
+        dates = parse.date_keys([f for f in await self._data_attributes()
+                                 if f.entity == "conversation"])  # fmt: skip
+        return parse.conversation_ticket(conv, messages, created, admins, requester, cc, dates)
 
     async def _requester(
         self, conv: Mapping[str, Any], src: Mapping[str, Any], ref: Mapping[str, Any]
@@ -504,9 +434,7 @@ class IntercomConnector:
         found = await self._contact(cid) if cid and ref.get("id") else None
         if found:
             return found
-        email = author.get("email") or None
-        name = author.get("name") or email or "Unknown"
-        return Contact(cid or str(conv["id"]), email, str(name))
+        return parse.fallback_requester(str(conv["id"]), author, cid)
 
     async def _cc(self, refs: Sequence[Mapping[str, Any]], requester: Contact) -> list[str]:
         """The other contacts on a group conversation, by email (none without one)."""
@@ -553,45 +481,42 @@ class IntercomConnector:
             raise RecordGone("Intercom sent no ticket for this record.")
         return data
 
+    async def _opening(self, ticket_id: str) -> tuple[str, str] | None:
+        """(source id, text) of the opening message of the conversation with this ticket's
+        id, or None when there is none (404) or it can't be read. One small read (one part)
+        per ticket, so a ticket that is also a conversation doesn't bring its first message
+        twice (`parse.ticket_messages`)."""
+        try:
+            data = await self._newer.get(
+                f"/conversations/{segment(ticket_id)}",
+                {"page": 1, "per_page": 1},
+                missing_ok=True,
+            )
+        except SourceError as exc:
+            if not exc.permanent:
+                raise
+            return None  # refused: the description keeps its own id
+        if not isinstance(data, Mapping) or str(data.get("id")) != ticket_id:
+            return None
+        src = _dict(data.get("source"))
+        return str(src.get("id") or ""), plain_text(src.get("body"))
+
     async def _ticket_object(self, ticket_id: str) -> Ticket:
         raw = await self._read_ticket(ticket_id)
         admins = await self._admin_directory()
         tid = str(raw["id"])
-        attrs = _dict(raw.get("ticket_attributes"))
-        kind_of = _dict(raw.get("ticket_type"))
-        category = str(raw.get("category") or kind_of.get("category") or "")
-        internal = category in ("Back-office", "Tracker")
         created = rules.dated(
             self.failures, "ticket", tid, when(raw.get("created_at")), when(raw.get("updated_at"))
         )
+        opening = await self._opening(tid)
+        found, resolved_at = parse.ticket_messages(raw, created, admins, opening)
         messages: list[Message] = []
-        described = self._message(
-            {"body": attrs.get("_default_description_"), "author": {"type": "user"}},
-            "comment",
-            created,
-            admins,
-            f"{tid}-description",
-            internal=internal,
-        )
-        if described:
-            messages.append(described)
-        parts = _list(_dict(raw.get("ticket_parts")).get("ticket_parts"))
-        resolved_at: datetime | None = None
-        for part in parts:
-            if not isinstance(part, Mapping):
-                continue
-            at = rules.valid_date(when(part.get("created_at"))) or created
-            if part.get("ticket_state") == "resolved":
-                resolved_at = at
-            pid = str(part.get("id") or "")
-            msg = self._message(
-                part, str(part.get("part_type") or ""), at, admins, pid, internal=internal
-            )
-            if msg:
-                self._remember("ticket", tid, pid, msg)
-                messages.append(msg)
+        for where, msg in found:
+            if where is not None:  # the description is no part: nothing to fetch again
+                self._remember("ticket", tid, where, msg)
+            messages.append(msg)
         messages.sort(key=lambda m: m.created_at)
-        if len(parts) >= TICKET_PARTS_MAX:
+        if len(parse.ticket_parts(raw)) >= TICKET_PARTS_MAX:
             rules.loss("history_capped")
             self.failures.incomplete(
                 "ticket",
@@ -600,33 +525,10 @@ class IntercomConnector:
                 "be missing.",
             )
 
-        state = raw.get("ticket_state")
-        word = str(_dict(state).get("category") or (state if isinstance(state, str) else ""))
         listed = [_dict(c) for c in _list(_dict(raw.get("contacts")).get("contacts"))]
         requester = await self._requester(raw, {}, listed[0] if listed else {})
-        assignee = _id(raw.get("admin_assignee_id"))
-        title = plain_text(str(attrs.get("_default_title_") or ""))
-        if not title:
-            title = str(kind_of.get("name") or f"Ticket {raw.get('ticket_id') or tid}")
-        return Ticket(
-            external_id=tid,
-            subject=title,
-            status=word or ("open" if raw.get("open", True) else "resolved"),
-            created_at=created,
-            requester=requester,
-            messages=messages,
-            channel=str(raw.get("channel") or "") or None,
-            group_id=_id(raw.get("team_assignee_id")),
-            assignee_email=admins.get(assignee, (None, None))[1] if assignee else None,
-            fields={
-                k: v for k, v in attrs.items() if not str(k).startswith("_default_") and _scalar(v)
-            },
-            updated_at=rules.valid_date(when(raw.get("updated_at"))),
-            resolved_at=resolved_at if word == "resolved" else None,
-            ticket_type=str(kind_of.get("name") or "") or None,
-            cc=await self._cc(listed[1:], requester),
-            links=_links(raw.get("linked_objects")),
-        )
+        cc = await self._cc(listed[1:], requester)
+        return parse.ticket_object(raw, messages, created, resolved_at, admins, requester, cc)
 
     # Files
 
@@ -664,14 +566,14 @@ class IntercomConnector:
                     ticket = await self._read_ticket(record)
                     raws = [
                         (str(_dict(p).get("id") or ""), _dict(p))
-                        for p in _list(_dict(ticket.get("ticket_parts")).get("ticket_parts"))
+                        for p in parse.ticket_parts(ticket)
                     ]
             except RecordGone:
                 return None
             now = {
                 (kind, record, pid, i): att.url
                 for pid, raw in raws
-                for i, att in enumerate(_attachments(raw.get("attachments")))
+                for i, att in enumerate(parse.attachments(raw.get("attachments")))
             }
             for old, key in list(self._origin.items()):
                 if key in now:
@@ -714,7 +616,9 @@ class IntercomConnector:
             await self._http.get("/articles", {"page": number, "per_page": rules.PAGE_MAX})
         )
         names = await self._collection_names()
-        items = [a for raw in _list(data.get("data")) if (a := _article(raw, names)) is not None]
+        items = [
+            a for raw in _list(data.get("data")) if (a := parse.article(raw, names)) is not None
+        ]
         pages = _dict(data.get("pages"))
         total = pages.get("total_pages")
         more = number < total if isinstance(total, int) else bool(pages.get("next"))
@@ -732,7 +636,7 @@ class IntercomConnector:
                 )
             )
             for raw in _list(data.get("data")):
-                reply = _macro(raw)
+                reply = parse.macro(raw)
                 if reply is not None:
                     out.append(reply)
             after = _token(data)
@@ -750,102 +654,6 @@ class IntercomConnector:
 
 def _count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-
-def _scalar(value: object) -> bool:
-    return value is not None and isinstance(value, (str, int, float, bool))
-
-
-def _priority(raw: object) -> str | None:
-    """2.14's `priority` / `not_priority`, or 2.16+'s none, low, medium, high, urgent."""
-    word = str(raw or "").strip().lower()
-    if word in ("", "none"):
-        return None
-    return _PRIORITY.get(word, word)
-
-
-def _links(raw: object) -> list[Link]:
-    out: list[Link] = []
-    for item in _list(_dict(raw).get("data")):
-        data = _dict(item)
-        if data.get("id") is not None:
-            out.append(Link("related", str(data["id"])))
-    return out
-
-
-def _size(value: object) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
-
-
-def _attachments(raw: object) -> list[Attachment]:
-    out: list[Attachment] = []
-    for item in _list(raw):
-        data = _dict(item)
-        url = str(data.get("url") or "")
-        if not url.lower().startswith("https://"):
-            continue
-        name = str(data.get("name") or "") or url.rsplit("/", 1)[-1].split("?", 1)[0] or "file"
-        mime = data.get("content_type")
-        out.append(Attachment(name, url, _size(data.get("filesize")), str(mime) if mime else None))
-    return out
-
-
-def _contact(raw: object) -> Contact | None:
-    data = _dict(raw)
-    if data.get("id") is None:
-        return None
-    email = data.get("email") or None
-    name = data.get("name") or email or f"Contact {data['id']}"
-    phone = data.get("phone")
-    return Contact(
-        str(data["id"]),
-        email,
-        str(name),
-        phone=str(phone) if phone else None,
-        attributes={
-            str(k): v for k, v in _dict(data.get("custom_attributes")).items() if _scalar(v)
-        },
-    )
-
-
-def _csat(raw: object) -> Csat | None:
-    data = _dict(raw)
-    score = data.get("rating")
-    if not isinstance(score, int) or isinstance(score, bool):
-        return None
-    return Csat(score, data.get("remark") or None, rules.valid_date(when(data.get("created_at"))))
-
-
-def _article(raw: object, names: Mapping[str, str]) -> Article | None:
-    data = _dict(raw)
-    if data.get("id") is None:
-        return None
-    parent = data.get("parent_id")
-    if parent is None:
-        parents = _list(data.get("parent_ids"))
-        parent = parents[-1] if parents else None
-    category = None
-    if parent is not None:
-        category = Category(str(parent), names.get(str(parent)) or f"Collection {parent}")
-    return Article(
-        external_id=str(data["id"]),
-        title=str(data.get("title") or "(untitled)"),
-        body=markdown.from_html(str(data.get("body") or "")),
-        category=category,
-        published=data.get("state") == "published",
-        updated_at=rules.valid_date(when(data.get("updated_at"))),
-    )
-
-
-def _macro(raw: object) -> Reply | None:
-    data = _dict(raw)
-    if data.get("id") is None:
-        return None
-    text = str(data.get("body_text") or "").strip() or plain_text(data.get("body"))
-    if not text:
-        return None
-    name = str(data.get("name") or "")
-    return Reply(str(data["id"]), slug(name) or f"macro-{data['id']}", rules.body(text))
 
 
 def make(

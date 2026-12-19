@@ -157,7 +157,8 @@ def test_trigger_429_raises_rate_limited() -> None:
     assert error.value.retry_after == 30
 
 
-def test_only_zendesk_is_a_rule_source() -> None:
+def test_zendesk_and_freshdesk_are_rule_sources() -> None:
+    """Freshdesk became a rule source in import plan Phase 7 (automation rules)."""
     assert isinstance(connector(), RuleSource)
     other = freshdesk.make(
         {"domain": "acme"},
@@ -165,4 +166,4 @@ def test_only_zendesk_is_a_rule_source() -> None:
         transport=httpx.MockTransport(lambda _: httpx.Response(500)),
         guard=no_guard,
     )
-    assert not isinstance(other, RuleSource)
+    assert isinstance(other, RuleSource)

@@ -112,3 +112,18 @@ def test_sign_off_is_the_eighth_check() -> None:
     open_checks = replace(unsigned, open_checks=1)
     found = {c.key: c.detail for c in r.cutover_checks(open_checks, NOW)}["signed_off"]
     assert "1 imported ticket doesn't match the source" in found
+
+
+def test_intercom_lists_what_it_cant_bring_and_where_workflows_go() -> None:
+    items = by_key(r.pre_migration_report("intercom", COUNTS, 2, [], []))
+    assert items["intercom_workflows"].status == "needs_setup"
+    assert "disabled Sandbox drafts" in items["intercom_workflows"].note
+    assert items["intercom_bots"].status == "cannot_move"
+    assert "intercom_workflows" not in by_key(r.pre_migration_report("zendesk", COUNTS, 2, [], []))
+
+
+def test_gorgias_says_file_mode_is_metadata_only_and_rules_are_manual() -> None:
+    items = by_key(r.pre_migration_report("gorgias", COUNTS, 2, [], []))
+    assert "Recreate them in CeDesk by hand" in items["gorgias_rules"].note
+    assert "never a full history" in items["gorgias_files_mode"].note
+    assert "One Gorgias account" in items["gorgias_account"].name

@@ -187,4 +187,6 @@ async def _notice(
     s: AsyncSession, workspace_id: UUID, detail: Any, notice: str, sender_name: str
 ) -> None:
     """The notice as a reply from the workspace, sent the way a reply is."""
-    await automation.post_workspace_reply(s, workspace_id, detail, notice, sender_name)
+    await automation.post_workspace_reply(
+        s, workspace_id, detail, notice, sender_name, automatic=True
+    )

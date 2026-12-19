@@ -1,0 +1,4 @@
+Ticket ID,Ticket URL,Subject,Created time,Closed time,Channel,Status,CSAT score,Survey date,First response time,Resolution time,Page where a chat was initiated,Tags,Assignee email,Assignee ID,Customer ID,Customer email,Customer name,Integration name,Integration type,Integration ID,Order number
+100,https://acme.gorgias.com/app/ticket/100,Where is my order,2025-03-01T10:00:00+00:00,,email,open,4,2025-03-03T09:00:00+00:00,01:00:00,,,vip-order,agent@acme.com,5,1,ann@example.com,Ann Lee,Acme Mail,email,31,A-1
+500,https://acme.gorgias.com/app/ticket/500,Return request,2025-05-01T08:00:00+00:00,2025-05-02T09:00:00+00:00,chat,closed,5,2025-05-02T10:00:00+00:00,00:02:00,25:00:00,https://shop.example.com/cart,"returns, vip",,6,9,cy@example.com,Cy Doe,,,,B-7
+501,https://acme.gorgias.com/app/ticket/501,No message ids,2025-06-01T09:00:00+00:00,,email,open,,,,,,,,,,dee@example.com,Dee Ray,,,,

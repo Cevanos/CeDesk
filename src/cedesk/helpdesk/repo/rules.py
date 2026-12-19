@@ -13,14 +13,15 @@ Row = RowMapping
 
 _COLUMNS = (
     "SELECT id, name, enabled, position, event, conditions, actions, max_runs_per_hour, "
-    "max_runs_per_day, created_at, updated_at FROM hd_rule"
+    "max_runs_per_day, timer, active_since, created_at, updated_at FROM hd_rule"
 )
 
 
 _INSERT_SQL = (
     "INSERT INTO hd_rule (workspace_id, name, enabled, event, conditions, actions, created_by, "
-    "max_runs_per_hour, max_runs_per_day, position) VALUES (:ws, :name, :enabled, :event, "
-    "CAST(:conditions AS jsonb), CAST(:actions AS jsonb), :by, :per_hour, :per_day, "
+    "max_runs_per_hour, max_runs_per_day, timer, active_since, position) VALUES (:ws, :name, "
+    ":enabled, :event, CAST(:conditions AS jsonb), CAST(:actions AS jsonb), :by, :per_hour, "
+    ":per_day, CAST(:timer AS jsonb), CASE WHEN :enabled THEN now() END, "
     "(SELECT coalesce(max(position), -1) + 1 FROM hd_rule))"
 )
 _INSERT = text(_INSERT_SQL + " RETURNING id")
@@ -63,8 +64,10 @@ async def insert_rule(
     skip_existing: bool = False,
     max_runs_per_hour: int = 1000,
     max_runs_per_day: int = 10000,
+    timer: dict[str, Any] | None = None,
 ) -> UUID | None:
-    """Added last. With `skip_existing`, a rule with that name is left alone (None)."""
+    """Added last. With `skip_existing`, a rule with that name is left alone (None). An
+    enabled rule is active from now (`active_since`: a timer rule counts from then on)."""
     result = await session.execute(
         _INSERT_SKIP if skip_existing else _INSERT,
         {
@@ -77,6 +80,7 @@ async def insert_rule(
             "by": created_by,
             "per_hour": max_runs_per_hour,
             "per_day": max_runs_per_day,
+            "timer": None if timer is None else json.dumps(timer),
         },
     )
     value = result.scalar_one_or_none()
@@ -94,10 +98,19 @@ async def update_rule(
     actions: list[dict[str, Any]] | None,
     max_runs_per_hour: int | None = None,
     max_runs_per_day: int | None = None,
+    timer: dict[str, Any] | None = None,
 ) -> bool:
+    """`timer` is always set (None: not a timer rule). `active_since` restarts at now when
+    the rule is switched on, or stays on with a new event or timer, so a timer rule never
+    counts from moments before that (a 24 h rule changed to 3 min doesn't suddenly fire on
+    every older waiting ticket)."""
     result = await session.execute(
         text(
-            "UPDATE hd_rule SET name = coalesce(:name, name), "
+            "UPDATE hd_rule SET active_since = CASE WHEN coalesce(:enabled, enabled) AND ("
+            "NOT enabled OR event IS DISTINCT FROM coalesce(:event, event) "
+            "OR timer IS DISTINCT FROM CAST(:timer AS jsonb)) THEN now() "
+            "ELSE active_since END, timer = CAST(:timer AS jsonb), "
+            "name = coalesce(:name, name), "
             "enabled = coalesce(:enabled, enabled), event = coalesce(:event, event), "
             "conditions = coalesce(CAST(:conditions AS jsonb), conditions), "
             "actions = coalesce(CAST(:actions AS jsonb), actions), "
@@ -114,6 +127,7 @@ async def update_rule(
             "event": event,
             "conditions": None if conditions is None else json.dumps(conditions),
             "actions": None if actions is None else json.dumps(actions),
+            "timer": None if timer is None else json.dumps(timer),
         },
     )
     return result.first() is not None

@@ -30,7 +30,8 @@ class ScheduledReplyIn(Body):
     body: MessageText = Field(
         default="",
         description="Reply text. May be empty only when files are included. Supports "
-        "{{customer.first_name}}, {{customer.name}}, {{agent.name}} and {{fields.<key>}}.",
+        "{{customer.first_name}}, {{customer.name}}, {{agent.name}}, {{fields.<key>}} and "
+        "{{ticket.link}}.",
     )
     send_at: datetime
     hold_if_replied: bool = False

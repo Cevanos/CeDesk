@@ -23,16 +23,22 @@ Order (C18): lists are read page by page with `page=N`. Sorting by `modifiedAt` 
 conversation updated during a long import move to an earlier page and push a neighbour past
 the page being read, so conversations are sorted by `number` (unique, set at creation, never
 changes) and customers by `createdAt`, both ascending: a record changed mid-import keeps its
-place and new ones land at the end. A sync look (`changed_tickets`) filters with
-`modifiedSince` and uses the same stable sort.
+place and new ones land at the end. A record deleted or merged away moves every later one
+back a place, so each page is read with an overlap: the cursor keeps the last key read
+(`number`, or `createdAt` and the ids read at it), the page before is read again when the
+page's first record is not one already read, and records at or before that key are dropped
+(`_overlapping`). Nothing is skipped and nothing is read twice; it costs one more list call a
+page. A sync look (`changed_tickets`) filters with `modifiedSince` and uses the same stable
+sort.
 
 Mapping: `status` active/open -> open, pending -> pending, closed -> resolved; **spam
 conversations are not imported** (counted in `warnings()`). A mailbox is a group. Thread
 `customer` -> customer; `note` -> note; any other thread with a body or a file is agent when
-`createdBy.type == "user"`, else customer; `lineitem` (status/assignee changes) and drafts
-are skipped. A thread with files and no text is kept (empty body; the files carry it, C2).
-HTML is reduced to plain text. Thread `to`/`cc`/`bcc` -> `Message.to/cc/bcc`; conversation
-`cc` + `bcc` -> `Ticket.cc`; conversation `_links.web.href` -> `Ticket.source_url`. Customer
+`createdBy.type == "user"`, else customer; `lineitem` (status/assignee changes), drafts
+and replies under review are skipped. A thread with files and no text is kept (empty body;
+the files carry it, C2). HTML is reduced to plain text. Thread `to`/`cc`/`bcc` ->
+`Message.to/cc/bcc`; conversation `cc` + `bcc` -> `Ticket.cc`; conversation
+`_links.web.href` -> `Ticket.source_url`. Customer
 `_embedded.phones`, the other `_embedded.emails` and `organization` -> `Contact`.
 
 History: a conversation's threads are read page after page up to `THREAD_PAGES_MAX` (a
@@ -63,6 +69,18 @@ the detail call gives no text, the list's preview is imported and the reply note
 Errors: a token exchange refused (400/401: a wrong App ID or App Secret) is the permanent
 "Help Scout refused these credentials (check the App ID and App Secret)." (B-39).
 
+Two ways to connect (remaining importers plan, HS-1 / section 10):
+- OAuth authorization code (the public way): the Admin approves CeDesk's own Help Scout app;
+  the credentials are `{"auth": "oauth", access_token, refresh_token, expires_at}` and the
+  access token is renewed with `grant_type=refresh_token` and CeDesk's app id and secret
+  (`oauth_tokens.Refresher`; a new refresh token in the answer replaces the old one and is
+  saved at once).
+- Legacy: an app id and secret of the Admin's own app (`client_credentials`, as above).
+
+Account (HS-2): `GET /v2/users/me` gives `companyId`, "Internal ID of the Help Scout account
+the authenticated user belongs to" (developer.helpscout.com/mailbox-api/endpoints/users/me/):
+the stable id that keeps one Help Scout account per CeDesk workspace (`api_accounts.py`).
+
 Docs: https://developer.helpscout.com/mailbox-api/overview/authentication/ ,
 /mailbox-api/endpoints/conversations/attachments/get-data/ ,
 /mailbox-api/endpoints/conversations/list/ , /mailbox-api/endpoints/conversations/get/ ,
@@ -89,17 +107,17 @@ type. Help Scout sends `X-RateLimit-Retry-After` on a 429 (the shared `retry_aft
 import base64
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any, ClassVar
-from urllib.parse import urlsplit
 
 import httpx
 
 from cedesk.egress import Guard, fixed_host
+from cedesk.helpdesk.domain import import_oauth as oauth_rules
 from cedesk.helpdesk.domain import imports as rules
 from cedesk.helpdesk.domain import markdown
 from cedesk.helpdesk.domain.imports import (
@@ -117,7 +135,15 @@ from cedesk.helpdesk.domain.imports import (
     SourceError,
     Ticket,
 )
-from cedesk.helpdesk.service.imports.http import SourceHttp, basic, bearer, segment, when
+from cedesk.helpdesk.service.imports.http import (
+    SourceHttp,
+    basic,
+    bearer,
+    safe_urlsplit,
+    segment,
+    when,
+)
+from cedesk.helpdesk.service.imports.oauth_tokens import OAuthApp, Refresher
 
 LABEL = "Help Scout"
 TOKEN_PATH = "/v2/oauth2/token"  # noqa: S105 (a URL path, not a secret)
@@ -216,6 +242,29 @@ def _total(data: Any) -> int:
         return 0
 
 
+def _number_key(raw: Mapping[str, Any]) -> int | None:
+    """A conversation's place in the list: its `number` (unique, never changes)."""
+    value = raw.get("number")
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _created_key(raw: Mapping[str, Any]) -> str | None:
+    """A customer's place in the list: `createdAt` in UTC (ties are told apart by id)."""
+    at = when(raw.get("createdAt"))
+    return at.astimezone(UTC).isoformat() if at else None
+
+
+def _slid(
+    rows: Sequence[Mapping[str, Any]],
+    sort_key: Callable[[Mapping[str, Any]], Any],
+    unread: Callable[[Mapping[str, Any]], bool],
+) -> bool:
+    """Whether records may have slid back off this page: it is empty, or its first placed
+    record was not read yet (it should repeat the end of what was read)."""
+    placed = [r for r in rows if sort_key(r) is not None]
+    return not placed or unread(placed[0])
+
+
 def _page_no(cursor: Mapping[str, Any] | None, key: str = "page") -> int:
     try:
         return max(1, int(cursor[key])) if cursor else 1
@@ -235,6 +284,8 @@ class HelpScoutConnector:
         *,
         transport: httpx.AsyncBaseTransport | None,
         guard: Guard | None,
+        oauth: Mapping[str, str] | None = None,
+        oauth_app: OAuthApp | None = None,
     ) -> None:
         self._app_id = app_id
         self._app_secret = app_secret
@@ -244,6 +295,14 @@ class HelpScoutConnector:
         self._token_http = SourceHttp(
             self._api_host, headers={}, guard=guard, transport=transport, label=LABEL
         )
+        # A connection made through Help Scout's consent page (HS-1); None: the legacy
+        # client-credentials sign-in. The framework sets where renewed tokens are saved.
+        self.oauth_refresher: Refresher | None = (
+            Refresher(self._token_http, TOKEN_PATH, oauth_app, oauth, label=LABEL)
+            if oauth is not None
+            else None
+        )
+        self._api_token: str | None = None
         self._api: SourceHttp | None = None
         self._expires_at = 0.0
         self._docs: SourceHttp | None = None
@@ -259,13 +318,25 @@ class HelpScoutConnector:
         self.failures = rules.RecordFailures()  # conversations deleted mid-import (P0-2)
         self._mailboxes: list[Group] | None = None
         self._collections: list[tuple[str, str]] | None = None
+        self._private: set[str] = set()  # collections only the team can read
         self._categories: dict[str, dict[str, str]] = {}
 
     # Token
 
-    async def _login(self) -> SourceHttp:
+    async def _login(self, *, fresh: bool = False) -> SourceHttp:
         """Exchanges the app id and secret for an access token and returns a client that
-        sends it. Nothing here puts the secret or the token in a message."""
+        sends it. Nothing here puts the secret or the token in a message. An OAuth connection
+        takes its token from the refresher instead (`fresh`: the last one was refused)."""
+        if self.oauth_refresher is not None:
+            current = await self.oauth_refresher.token(fresh=fresh)
+            if self._api is None or current != self._api_token:
+                self._api_token = current
+                self._api = SourceHttp(
+                    self._api_host, headers=bearer(current), guard=self._guard,
+                    transport=self._transport, label=LABEL,
+                )  # fmt: skip
+            self._expires_at = _now() + 60  # asked again within a minute: cheap while good
+            return self._api
         try:
             data = await self._token_http.exchange_token(
                 TOKEN_PATH,
@@ -312,15 +383,21 @@ class HelpScoutConnector:
         fresh = False
         api = self._api
         if api is None or _now() >= self._expires_at:
+            before = self._refreshed()
             api = await self._login()
-            fresh = True
+            fresh = self.oauth_refresher is None or self._refreshed() != before
         try:
             return await api.get(path, params, missing_ok=missing_ok, record=record)
         except SourceError as exc:
             if not exc.permanent or fresh or isinstance(exc, RecordGone):
                 raise
-        api = await self._login()
+            if self.oauth_refresher is not None and not exc.refused:
+                raise  # a 404 or a 422 is not about the token: never costs a new one
+        api = await self._login(fresh=True)
         return await api.get(path, params, missing_ok=missing_ok, record=record)
+
+    def _refreshed(self) -> int:
+        return self.oauth_refresher.refreshed if self.oauth_refresher is not None else 0
 
     async def _docs_get(self, path: str, params: Mapping[str, Any] | None = None) -> Any:
         assert self._docs is not None
@@ -337,7 +414,14 @@ class HelpScoutConnector:
     async def check(self) -> AccountInfo:
         me = await self._get("/v2/users/me")
         email = str(me.get("email", "")).strip() if isinstance(me, dict) else ""
-        return AccountInfo(f"{LABEL} ({email})" if email else LABEL)
+        company = me.get("companyId") if isinstance(me, dict) else None
+        account = (
+            str(company)
+            if isinstance(company, int | str) and not isinstance(company, bool)
+            and str(company).strip().isdigit()
+            else None
+        )  # fmt: skip
+        return AccountInfo(f"{LABEL} ({email})" if email else LABEL, account_id=account)
 
     async def groups(self) -> Sequence[Group]:
         if self._mailboxes is None:
@@ -389,16 +473,68 @@ class HelpScoutConnector:
     # Contacts
 
     async def _contacts(self, cursor: Mapping[str, Any] | None) -> Page[Contact]:
-        number = _page_no(cursor)
-        data = await self._get(
-            "/v2/customers", {"sortField": "createdAt", "sortOrder": "asc", "page": number}
+        raws, after = await self._overlapping(
+            "/v2/customers",
+            {"sortField": "createdAt", "sortOrder": "asc"},
+            "customers",
+            _created_key,
+            cursor,
         )
-        out: list[Contact] = []
-        for raw in _items(data, "customers")[: rules.PAGE_MAX]:
-            if isinstance(raw, dict) and raw.get("id") is not None:
-                out.append(_contact(raw))
-        more = number < _total_pages(data) and bool(out)
-        return Page(out, {"page": number + 1} if more else None)
+        out = [_contact(raw) for raw in raws]
+        return Page(out, after)
+
+    async def _overlapping(
+        self,
+        path: str,
+        params: Mapping[str, Any],
+        key: str,
+        sort_key: Callable[[Mapping[str, Any]], Any],
+        cursor: Mapping[str, Any] | None,
+    ) -> tuple[list[Mapping[str, Any]], dict[str, Any] | None]:
+        """The records of a `page=N` list sorted ascending by `sort_key` that were not read
+        yet, and the cursor after them. A record that leaves an earlier page (deleted,
+        merged) moves every later one back a place: unless the page starts with a record
+        already read, some may have slid onto the page before, which is read again (and the
+        one before it while the same holds). Records at or before the cursor's last key are
+        dropped, so none is skipped and none is read twice."""
+        number = _page_no(cursor)
+        last = (cursor or {}).get("last")
+        seen = {str(i) for i in (cursor or {}).get("seen") or []}
+
+        def unread(raw: Mapping[str, Any]) -> bool:
+            k = sort_key(raw)
+            if last is None or k is None:
+                return True
+            return bool(k > last or (k == last and str(raw["id"]) not in seen))
+
+        async def read(page: int) -> tuple[Any, list[Mapping[str, Any]]]:
+            data = await self._get(path, {**params, "page": page})
+            rows: list[Mapping[str, Any]] = [
+                r for r in _items(data, key) if isinstance(r, dict) and r.get("id") is not None
+            ]
+            return data, rows
+
+        data, rows = await read(number)
+        taken = [r for r in rows if unread(r)]
+        earlier, first = number, rows
+        while last is not None and earlier > 1 and _slid(first, sort_key, unread):
+            earlier -= 1
+            _, first = await read(earlier)
+            taken = [r for r in first if unread(r)] + taken
+        # A record on two of the pages (the list moved between the reads) is kept once.
+        unique: dict[str, Mapping[str, Any]] = {}
+        for r in taken:
+            unique.setdefault(str(r["id"]), r)
+        placed = sorted((r for r in unique.values() if sort_key(r) is not None), key=sort_key)
+        taken = placed + [r for r in unique.values() if sort_key(r) is None]
+        keys = [k for r in taken if (k := sort_key(r)) is not None]
+        top = max([last, *keys] if last is not None else keys, default=None)
+        at = {str(r["id"]) for r in taken if sort_key(r) == top}
+        if top == last:
+            at |= seen
+        more = number < _total_pages(data) and bool(rows)
+        after = {"page": number + 1, "last": top, "seen": sorted(at)} if more else None
+        return taken, after
 
     # Tickets
 
@@ -435,30 +571,29 @@ class HelpScoutConnector:
     async def _tickets(
         self, cursor: Mapping[str, Any] | None, extra: Mapping[str, Any] | None = None
     ) -> Page[Ticket]:
-        number = _page_no(cursor)
-        data = await self._get(
+        raws, after = await self._overlapping(
             "/v2/conversations",
             {
                 "status": "all",
                 "sortField": "number",  # stable while paging (C18); see the module notes
                 "sortOrder": "asc",
-                "page": number,
                 **(extra or {}),
             },
+            "conversations",
+            _number_key,
+            cursor,
         )
-        raws = _items(data, "conversations")
         out: list[Ticket] = []
-        for raw in raws[: rules.PAGE_MAX]:
-            if not isinstance(raw, dict) or raw.get("id") is None:
-                continue
+        gone: dict[str, str] = {}
+        for raw in raws:
             if str(raw.get("status", "")).lower() == "spam":
                 self.spam_skipped += 1
+                gone[str(raw["id"])] = "spam"  # a sync closes the copy imported before
                 continue
             ticket = await self.failures.guard("ticket", str(raw["id"]), partial(self._ticket, raw))
             if ticket is not None:
                 out.append(ticket)
-        more = number < _total_pages(data) and bool(raws)
-        return Page(out, {"page": number + 1} if more else None)
+        return Page(out, after, gone)
 
     async def _ticket(self, raw: Mapping[str, Any]) -> Ticket:
         cid = str(raw["id"])
@@ -475,6 +610,9 @@ class HelpScoutConnector:
         )
         assignee = raw.get("assignee")
         email = assignee.get("email") if isinstance(assignee, dict) else None
+        assignee_name = (
+            _name(assignee.get("first"), assignee.get("last")) if isinstance(assignee, dict) else ""
+        )
         tags: list[str] = []
         for tag in raw.get("tags") or []:
             text = (
@@ -501,6 +639,7 @@ class HelpScoutConnector:
             channel=rules.channel(str(kind)) if kind else None,
             group_id=str(mailbox) if mailbox is not None else None,
             assignee_email=str(email) if email else None,
+            assignee_name=assignee_name or None,
             tags=tags,
             fields=fields,
             updated_at=rules.valid_date(when(raw.get("userUpdatedAt"))),
@@ -542,7 +681,8 @@ class HelpScoutConnector:
         if not isinstance(raw, dict):
             return None
         kind = str(raw.get("type", "")).lower()
-        if kind == "lineitem" or str(raw.get("state", "")).lower() == "draft":
+        state = str(raw.get("state", "")).lower()
+        if kind == "lineitem" or state in ("draft", "underreview"):  # never sent
             return None
         text = rules.body(plain_text(raw.get("body")))
         files = _attachments(raw, web)
@@ -553,12 +693,18 @@ class HelpScoutConnector:
         )
         author = raw.get("createdBy")
         author = author if isinstance(author, dict) else {}
-        if kind == "note":
+        # A forward went to someone else, not the customer: team only.
+        if state == "hidden" or kind in ("note", "forwardparent", "forwardchild"):
             role = "note"
-        elif kind == "customer":
+        elif kind == "customer" or author.get("type") == "customer":
             role = "customer"
         else:
-            role = "agent" if author.get("type") == "user" else "customer"
+            role = "agent"
+        if role == "customer" and author.get("type") != "customer":
+            # A customer thread an agent logged (a call, a manual entry) is by the thread's
+            # customer, not by the agent who typed it.
+            who = raw.get("customer")
+            author = who if isinstance(who, dict) else {}
         email = author.get("email")
         thread_id = raw.get("id")
         return Message(
@@ -587,6 +733,8 @@ class HelpScoutConnector:
                 for item in block.get("items") or []:
                     if isinstance(item, dict) and item.get("id"):
                         found.append((str(item["id"]), str(item.get("name") or "")))
+                        if str(item.get("visibility") or "").lower() == "private":
+                            self._private.add(str(item["id"]))
                 number += 1
             self._collections = found
         return self._collections
@@ -628,7 +776,8 @@ class HelpScoutConnector:
             if refs:
                 names = await self._category_names(collection_id)
                 for ref in refs:
-                    found = await self._article(str(ref["id"]), names)
+                    private = collection_id in self._private
+                    found = await self._article(str(ref["id"]), names, private)
                     if found is not None:
                         out.append(found)
             if number < int(listing.get("pages", 1) or 1):
@@ -638,7 +787,9 @@ class HelpScoutConnector:
                 return Page(out, {"c": index, "p": 1} if index < len(collections) else None)
         return Page([], None)
 
-    async def _article(self, article_id: str, names: Mapping[str, str]) -> Article | None:
+    async def _article(
+        self, article_id: str, names: Mapping[str, str], private: bool = False
+    ) -> Article | None:
         assert self._docs is not None
         data = await self._docs_get(f"/v1/articles/{segment(article_id)}")
         raw = data.get("article") if isinstance(data, dict) else None
@@ -654,7 +805,7 @@ class HelpScoutConnector:
             title=rules.subject(raw.get("name")),
             body=markdown.from_html(str(raw.get("text") or "")),
             category=category,
-            published=str(raw.get("status", "")).lower() == "published",
+            published=str(raw.get("status", "")).lower() == "published" and not private,
         )
 
     # Saved replies
@@ -787,8 +938,8 @@ _FILE_FRAGMENT = re.compile(r"^attachment-(\d+)$")
 def _attachment_ids(url: str) -> tuple[str, str] | None:
     """(conversation id, attachment id) of an `Attachment.url` this connector made, or None
     for anything else (another host, not digits): only ids ever reach the API path."""
-    parts = urlsplit(url)
-    if parts.scheme != "https" or (parts.hostname or "").lower() != WEB_HOST:
+    parts = safe_urlsplit(url)
+    if parts is None or parts.scheme != "https" or (parts.hostname or "").lower() != WEB_HOST:
         return None
     conv = _WEB_PATH.match(parts.path)
     file = _FILE_FRAGMENT.match(parts.fragment)
@@ -804,8 +955,8 @@ def _web_url(raw: Mapping[str, Any], cid: str) -> str:
     links = raw.get("_links")
     web = links.get("web") if isinstance(links, dict) else None
     href = web.get("href") if isinstance(web, dict) else None
-    if isinstance(href, str):
-        parts = urlsplit(href)
+    parts = safe_urlsplit(href) if isinstance(href, str) else None
+    if parts is not None:
         found = _WEB_PATH.match(parts.path)
         if (
             parts.scheme == "https"
@@ -858,8 +1009,15 @@ def make(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     guard: Guard | None = None,
+    oauth_app: OAuthApp | None = None,
 ) -> HelpScoutConnector:
-    """`credentials`: `app_id` and `app_secret` (required), `docs_key` (optional)."""
+    """`credentials`: an OAuth connection's tokens (`auth` "oauth", see the module notes), or
+    the legacy `app_id` and `app_secret`; `docs_key` (optional) either way."""
+    if oauth_rules.is_oauth(credentials):
+        return HelpScoutConnector(
+            "", "", credentials.get("docs_key") or None, transport=transport, guard=guard,
+            oauth=credentials, oauth_app=oauth_app,
+        )  # fmt: skip
     return HelpScoutConnector(
         credentials["app_id"],
         credentials["app_secret"],

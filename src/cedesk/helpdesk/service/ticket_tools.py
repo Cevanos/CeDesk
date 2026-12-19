@@ -28,11 +28,13 @@ from cedesk.helpdesk.domain import ticket_tools as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
 from cedesk.helpdesk.domain.ticket_tools import Decision, DueIn, ToolError
 from cedesk.helpdesk.domain.tickets import Channel, Status, label
 from cedesk.helpdesk.repo import ai_cross_language as cross_repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
+from cedesk.helpdesk.repo import sla as sla_repo
 from cedesk.helpdesk.repo import ticket_share as share_repo
 from cedesk.helpdesk.repo import ticket_tools as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
@@ -172,8 +174,23 @@ async def merge(sm: Sessionmaker, caller: Caller, ticket_id: UUID, into_id: UUID
         )
         if said:
             await _line(s, caller.workspace_id, into_id, said)
+        # A customer still waiting keeps their SLA on an imported ticket that had none.
+        if (
+            source["status"] != Status.resolved.value
+            and not sla.not_started(source)
+            and sla.not_started(target)
+        ):
+            await sla_repo.start_clock(
+                s, into_id, _clock_start(source), replied_at=source["first_reply_at"]
+            )
         await sla.refresh(s, ticket_ids=[ticket_id, into_id])
     return await tickets.get_ticket(sm, caller, into_id)
+
+
+def _clock_start(row: Row) -> datetime:
+    """When a ticket's SLA clocks count from."""
+    at: datetime = row["sla_started_at"] or row["created_at"]
+    return at
 
 
 async def unmerge(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> TicketView:
@@ -208,6 +225,8 @@ async def unmerge(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> TicketVi
             raise Conflict(str(exc)) from exc
         assert record is not None
         removed = await repo.undo_merge(s, record, ticket_id, caller.member_id)
+        if target["source"] in IMPORT_SOURCES:
+            await sla_repo.undo_start(s, into_id, _clock_start(source))
         who = await _who(s, caller)
         await _line(
             s,

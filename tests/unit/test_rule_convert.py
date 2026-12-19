@@ -527,3 +527,86 @@ def test_summarize_sla_supported_unsupported_and_seconds_fallback() -> None:
         "next_reply_time for low: 60 minutes -> no CeDesk equivalent",
     ]
     assert "SLA page" in result.hint
+
+
+# Import plan Phase 7: automations as time_passed drafts where the timer maps exactly.
+
+
+def _automation(timer: dict[str, Any], *rest: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": 70,
+        "title": "Tag day-old tickets",
+        "active": True,
+        "conditions": {"all": [timer, *rest], "any": []},
+        "actions": [{"field": "current_tags", "value": "day_old"}],
+    }
+
+
+def test_automation_hours_since_created_becomes_a_reviewed_draft() -> None:
+    from cedesk.helpdesk.domain.rule_convert import convert_automation
+    from cedesk.helpdesk.domain.rule_model import Draft, compatibility
+
+    raw = _automation(
+        {"field": "NEW", "operator": "greater_than", "value": "24"},
+        {"field": "status", "operator": "is", "value": "open"},
+    )
+    item = convert_automation(raw, TARGETS)
+    assert isinstance(item, Draft)
+    assert item.event == "time_passed"
+    assert item.timer == {"since": "created", "minutes": 1440, "unit": "hours"}
+    assert item.conditions == [{"kind": "status_in", "statuses": ["open"]}]
+    assert item.actions == [{"kind": "add_tag", "tag": "day_old"}]
+    assert compatibility(item) == "review"
+
+
+def test_automation_other_timers_stay_report_only_with_reasons() -> None:
+    from cedesk.helpdesk.domain.rule_convert import convert_automation
+    from cedesk.helpdesk.domain.rule_model import ReportOnly
+
+    for timer, why in (
+        ({"field": "SOLVED", "operator": "greater_than", "value": 96}, "was solved"),
+        ({"field": "NEW", "operator": "less_than", "value": 5}, "uses 'less_than'"),
+        ({"field": "NEW", "operator": "greater_than_business_hours", "value": 5}, "business"),
+        ({"field": "NEW", "operator": "is", "value": "abc"}, "whole number"),
+    ):
+        item = convert_automation(_automation(timer), TARGETS)
+        assert isinstance(item, ReportOnly), timer
+        assert any(line.startswith("not converted:") and why in line for line in item.lines), (
+            item.lines
+        )
+
+
+def test_trigger_webhook_with_credential_is_refused() -> None:
+    raw = {
+        "id": 5, "title": "Hook", "active": True,
+        "conditions": {"all": [{"field": "update_type", "value": "Create"}], "any": []},
+        "actions": [{"field": "notification_webhook",
+                     "value": ["https://u:p@hooks.example.com/x", "{}"]}],
+    }  # fmt: skip
+    item = convert_trigger(raw, TARGETS)
+    assert isinstance(item, Refused)
+    assert "contains a credential" in item.reasons[0]
+
+
+# Final pre-push review
+
+
+def test_a_customer_replied_draft_notes_the_statuses_it_runs_in() -> None:
+    replied = draft(trigger(all_=[{"field": "update_type", "value": "Change"},
+                                  {"field": "comment_is_public", "value": True},
+                                  {"field": "requester_id", "operator": "is",
+                                   "value": "current_user"}]))  # fmt: skip
+    assert replied.event == "customer_replied"
+    assert any("Open or Pending" in n for n in replied.notes)
+
+
+def test_an_automation_report_never_shows_a_webhook_target_or_secret() -> None:
+    secret = "https://user:pw@hooks.example.com/services/T0/B0/XyZsecret123"
+    raw = {"id": 7, "title": "Ping", "active": True,
+           "conditions": {"all": [{"field": "status", "operator": "is", "value": "open"}]},
+           "actions": [{"field": "notification_target", "value": ["5", secret]},
+                       {"field": "notification_webhook",
+                        "value": ["01H", '{"api_token":"abc","password":"hunter2"}']}]}  # fmt: skip
+    text = repr(summarize_automation(raw))
+    for leaked in ("pw@", "XyZsecret123", "hunter2", "abc"):
+        assert leaked not in text, leaked

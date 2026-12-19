@@ -47,6 +47,9 @@ from typing import Any
 from cedesk.helpdesk.domain import rules
 from cedesk.helpdesk.domain.rules import Event, Facts, RuleError, State, Targets
 
+# What can start a flow: every rule event but time_passed (a rule's timer; a flow waits
+# with its own wait steps).
+TRIGGERS = tuple(e for e in Event if e is not Event.time_passed)
 MAX_FLOWS = 50  # per workspace
 MAX_NODES = 50
 MAX_EDGES = 100
@@ -159,11 +162,13 @@ def parse_node(raw: Any) -> Node:
     extra = _extra(raw)
     try:
         if kind is NodeType.trigger:
+            allowed = ", ".join(e.value for e in TRIGGERS)
             try:
                 event = Event(str(raw.get("event")))
             except ValueError as exc:
-                allowed = ", ".join(e.value for e in Event)
                 raise FlowError(f"Node {node_id}: event is one of {allowed}.") from exc
+            if event not in TRIGGERS:
+                raise FlowError(f"Node {node_id}: event is one of {allowed}.")
             return Node(node_id, kind, event=event, extra=extra)
         if kind is NodeType.condition:
             conditions = raw.get("conditions")
@@ -482,6 +487,15 @@ def catalog(
         ("snoozed", "Ticket is snoozed", {"value": {"type": "boolean"}}, ["value"], None),
         ("has_followers", "Ticket has followers", {"value": {"type": "boolean"}}, ["value"],
          None),
+        ("last_reply_by", "Our last reply was by",
+         {"by": _enum([b.value for b in rules.ReplyBy])}, ["by"],
+         "Our last public reply that is not automatic: a person (human) or the AI (ai)."),
+        ("rule_ran", "Another timer rule already ran",
+         {"rule_id": _ID, "negate": {"type": "boolean", "default": False,
+                                     "description": "true: it has not run."}},
+         ["rule_id"],
+         "Rules with the time_passed event only (not in workflows): that rule, counting "
+         "from the same moment, already ran for it."),
     ]  # fmt: skip
     actions: list[_Entry] = [
         ("set_type", "Set the type",

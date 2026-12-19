@@ -1,0 +1,9 @@
+[
+ {"id": 1, "name": "requester", "label": "Search a requester", "type": "default_requester", "default": true},
+ {"id": 2, "name": "status", "label": "Status", "type": "default_status", "default": true,
+  "choices": {"2": ["Open", "Being Processed"], "3": ["Pending", "Awaiting your Reply"], "4": ["Resolved", "This ticket has been Resolved"], "5": ["Closed", "This ticket has been Closed"], "6": ["Waiting on Customer", "Awaiting your Reply"], "7": ["Waiting on Third Party", "Being Processed"]}},
+ {"id": 3, "name": "priority", "label": "Priority", "type": "default_priority", "default": true,
+  "choices": {"Low": 1, "Medium": 2, "High": 3, "Urgent": 4}},
+ {"id": 10, "name": "cf_plan", "label": "Plan", "type": "custom_dropdown", "default": false, "choices": ["Free", "Gold plan"]},
+ {"id": 11, "name": "cf_order_id", "label": "Order ID", "type": "custom_text", "default": false}
+]

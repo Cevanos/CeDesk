@@ -1,7 +1,7 @@
 """Companies and their contacts."""
 
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 from uuid import UUID
 
 from fastapi import APIRouter, Query, status
@@ -44,6 +44,11 @@ class CompanyOut(BaseModel):
     member_count: int
     created_at: datetime
     updated_at: datetime
+    domains: list[str] = Field(default_factory=list, description="Web domains (lower case).")
+    description: str | None = None
+    attributes: dict[str, Any] = Field(
+        default_factory=dict, description="Custom values, keyed by company field key."
+    )
 
 
 class CompanyDetailOut(CompanyOut):

@@ -24,7 +24,7 @@ Some customers never answer your last question. Auto-close resolves those ticket
 1. Go to **Settings › Service › Auto-close**.
 2. Turn on **Resolve Pending tickets when the customer doesn't reply**.
 3. Set **After how many days**, counted from the customer's last reply.
-4. Optionally write a **Message to send before closing**, up to 5,000 characters. It is sent as a public reply, and placeholders such as `{{customer.first_name}}` work.
+4. Optionally write a **Message to send before closing**, up to 5,000 characters. It is sent as a public reply, and by email to the customer's registered address on every channel. Placeholders such as `{{customer.first_name}}` work.
 5. Select **Save**.
 
 It runs once a day. Each ticket that has been Pending with no reply and no other change for that many days is resolved, with a line on the ticket. The notice goes first, and the usual satisfaction survey goes after.

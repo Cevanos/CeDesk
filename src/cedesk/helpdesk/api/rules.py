@@ -1,6 +1,7 @@
 """Automation rules (md W15, W16; feature-gap plan 5.1, 5.5): Settings > Rules, Admin only
 (the `settings` right), with test mode."""
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from cedesk.helpdesk.api.workflow_schemas import (
     RuleOrderBody,
     RuleOut,
     RulePatch,
+    RuleTimer,
 )
 from cedesk.helpdesk.service import replay, rules
 from cedesk.helpdesk.service.errors import Invalid
@@ -53,6 +55,7 @@ async def create_rule(body: RuleIn, caller: CallerDep, sm: SessionmakerDep) -> R
         actions=body.actions,
         max_runs_per_hour=body.max_runs_per_hour,
         max_runs_per_day=body.max_runs_per_day,
+        timer=body.timer.model_dump() if body.timer else None,
     )
     return _out(view)
 
@@ -62,6 +65,7 @@ class RuleDraft(Body):
     event: RuleEvent
     conditions: Conditions
     actions: Actions
+    timer: RuleTimer | None = None
 
 
 class RuleTestBody(Body):
@@ -88,6 +92,18 @@ class ActionCheck(BaseModel):
     )
 
 
+class TimerCheckOut(BaseModel):
+    state: str = Field(
+        description="ineligible (resolved, merged or imported), no_moment (nothing to count "
+        "from), before_active (the moment is older than the rule's active_since, or the rule "
+        "is off), not_due, ran (already ran or was given up for this moment), or due."
+    )
+    reason: str = Field(description="The same, in plain words.")
+    timer: str = Field(description="The timer in words, e.g. 3 minutes after our last reply.")
+    anchor_at: datetime | None = Field(description="The moment it counts from.")
+    due_at: datetime | None = Field(description="When it is due (on or after).")
+
+
 class RuleTestOut(BaseModel):
     rule_name: str
     event: str
@@ -101,6 +117,12 @@ class RuleTestOut(BaseModel):
     ticket_after: dict[str, Any] = Field(
         description="The ticket as the actions would leave it: status, priority, type_id, "
         "team_id, tags, snoozed, followers."
+    )
+    timer: TimerCheckOut | None = Field(
+        default=None,
+        description="A time_passed rule only: where its timer stands on this ticket now, "
+        "e.g. not due yet, the customer wrote after our last reply, or it already ran for "
+        "this moment. The rule runs once its state is `due` and `matched` is true.",
     )
 
 
@@ -213,6 +235,11 @@ async def change_rule(
         actions=body.actions,
         max_runs_per_hour=body.max_runs_per_hour,
         max_runs_per_day=body.max_runs_per_day,
+        timer=(
+            (body.timer.model_dump() if body.timer else None)
+            if "timer" in body.model_fields_set
+            else rules.KEEP
+        ),
     )
     return _out(view)
 
