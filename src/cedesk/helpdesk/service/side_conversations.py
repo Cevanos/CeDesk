@@ -26,6 +26,7 @@ from uuid import UUID
 from cedesk.crypto import Sealer
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import email as email_rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import side_conversations as rules
 from cedesk.helpdesk.domain import slack as slack_rules
 from cedesk.helpdesk.domain.auth import Caller
@@ -151,6 +152,7 @@ async def start(
             from_address=route.address, from_name=route.name, to=addresses, cc=[],
             subject=title, body=text, header_message_id=header_id, in_reply_to=None,
             references=[], reply_to=route.reply_to, via=route.via, provider_id=route.provider_id,
+            body_html=layout.render_card(brand=route.name, tag="", text=text),
         )  # fmt: skip
         await _line(s, caller.workspace_id, ticket_id,
                     f"Side conversation with {', '.join(addresses)} started by "
@@ -217,6 +219,7 @@ async def _again_by_email(s: Any, caller: Caller, side: Any, text: str, name: st
         cc=[], subject=rules.follow_up_subject(str(side["subject"])), body=text,
         header_message_id=header_id, in_reply_to=ids[-1] if ids else None,
         references=ids[-20:], reply_to=route.reply_to, via=route.via, provider_id=route.provider_id,
+        body_html=layout.render_card(brand=route.name, tag="", text=text),
     )  # fmt: skip
 
 

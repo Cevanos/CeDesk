@@ -55,15 +55,19 @@ async def suggest(
         teams = await repo.team_names(s)
         tags = await repo.cedesk_tags(s, rules.TAGS_MAX)
         fields = await repo.cedesk_fields(s)
+    # Cevanos refuses a request past its limits; a source or workspace over them gets
+    # suggestions for the first ones, and the rest are mapped by hand.
+    groups = list(names.groups)[: rules.GROUPS_MAX]
+    teams = dict(sorted(teams.items(), key=lambda kv: (kv[1], str(kv[0])))[: rules.TEAMS_MAX])
     body = {
         "source": names.source,
-        "groups": [{"id": g.external_id, "name": g.name} for g in names.groups],
+        "groups": [{"id": g.external_id, "name": g.name} for g in groups],
         "tags": names.tags,
         "fields": [{"key": k, "type": kind} for k, kind in names.fields],
         "cedesk": {
             "teams": [{"id": str(k), "name": v} for k, v in teams.items()],
             "tags": tags,
-            "fields": fields,
+            "fields": fields[: rules.CEDESK_FIELDS_MAX],
         },
     }
     answer = await ai.run(
@@ -71,7 +75,7 @@ async def suggest(
         _read, ai_text.AI_ASSIST,
     )  # fmt: skip
     offered = rules.Offered(
-        groups=frozenset(g.external_id for g in names.groups), tags=frozenset(names.tags),
+        groups=frozenset(g.external_id for g in groups), tags=frozenset(names.tags),
         fields=frozenset(k for k, _ in names.fields), teams=frozenset(str(t) for t in teams),
     )  # fmt: skip
     found = {"made_at": datetime.now(UTC).isoformat(), **rules.check(answer.model_dump(), offered)}

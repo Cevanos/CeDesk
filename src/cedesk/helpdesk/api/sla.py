@@ -517,7 +517,7 @@ class SlaExplanationOut(BaseModel):
     "Results are recorded when they happen; a clock without a record is worked out live.",
     responses={
         403: {"description": "No reports right"},
-        404: {"description": "No such ticket, or not one the caller can open"},
+        404: {"description": "No such ticket, one the caller can't open, or no SLA yet"},
     },
 )
 async def sla_explanation(

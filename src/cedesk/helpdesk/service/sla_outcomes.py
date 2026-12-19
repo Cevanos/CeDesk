@@ -119,6 +119,8 @@ async def record_breach(
     cfg = await sla.config(s)
     count = 0
     for row in await repo.tickets(s, ticket_ids):
+        if row["source"] in IMPORT_SOURCES:
+            continue  # SLA records, and the reports over them, leave imported tickets out
         policy, first, resolve = _explain(row, cfg, now)
         clock = first if row["first_reply_at"] is None else resolve
         if clock.state is not clocks.SlaState.breached:
@@ -257,6 +259,8 @@ async def explanation(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> list
         row = await repo.ticket(s, ticket_id)
         if row is None:
             raise NotFound("Ticket not found.")
+        if sla.not_started(row):
+            raise NotFound("This ticket has no SLA yet.")
         cfg = await sla.config(s)
         kept = {r["clock"]: r for r in await repo.for_tickets(s, [ticket_id])}
         live_reply = None

@@ -1,0 +1,12 @@
+[
+  {"id": 401, "name": "Customer wrote back", "active": true,
+   "performer": {"type": 2}, "events": [{"field_name": "reply_sent"}],
+   "conditions": [{"name": "condition_set_1", "match_type": "all", "properties": [
+     {"resource_type": "ticket", "field_name": "status", "operator": "in", "value": [3]}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "status", "value": 2}]},
+  {"id": 402, "name": "Priority changed", "active": true,
+   "performer": {"type": 1}, "events": [{"field_name": "priority", "from": "--", "to": 4}],
+   "conditions": [], "operator": "condition_set_1",
+   "actions": [{"field_name": "add_tag", "value": ["escalated"]}]}
+]

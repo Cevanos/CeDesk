@@ -30,6 +30,8 @@ CeDesk connects to your old help desk with a key, reads its data, and writes it 
 2. Choose the source: Intercom, Zendesk, Freshdesk, Gorgias, Help Scout, HubSpot or Zoho Desk. Each says **Connect with a key**.
 3. Paste the key or token the source asks for. CeDesk checks it with the source, then stores it encrypted.
 
+A workspace imports from one account of each help desk. Connecting a second account of the same help desk (another Zendesk subdomain, another Freshdesk domain, another HubSpot portal) is refused before anything is written: use a separate workspace for it. Connecting the same account again is fine.
+
 ## Look first
 
 CeDesk asks the source what it holds and which team each group probably maps to. Check the mapping, and fix it where it is wrong. Then run a **dry run**. It shows what an import would do and saves nothing.
@@ -58,3 +60,4 @@ The run shows as finished. **Tickets** has tickets tagged with the source, and t
 | The source cannot be reached | It is down or slow. | Try again. |
 | It says a run is already going | This connection has one in progress. | Wait, or stop sync first. |
 | The run failed part-way | A credential problem or the source went away. | Fix it, then resume. |
+| It says the workspace already has data from another account | A different account of this help desk was imported here before. | Import the second account into a separate workspace. |

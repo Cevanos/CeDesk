@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import transcript as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller, normalise_email
@@ -96,6 +97,7 @@ async def send(
         if spend is not None:
             spend()
         ticket_label = label(int(ticket["number"]))
+        kept, left_out = rules.entries(customer_name=str(ticket["contact_name"]), messages=public)
         text, count = rules.body(
             ticket_label=ticket_label,
             ticket_subject=str(ticket["subject"]),
@@ -116,6 +118,13 @@ async def send(
             cc=[],
             subject=rules.subject(ticket_label, str(ticket["subject"])),
             body=text,
+            body_html=layout.render_transcript(
+                brand=sender.name,
+                tag=ticket_label,
+                head=rules.head(ticket_label, str(ticket["subject"])),
+                left_out=left_out,
+                entries=kept,
+            ),
             header_message_id=new_message_id(sender.address),
             in_reply_to=None,
             references=[],

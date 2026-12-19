@@ -1,0 +1,6 @@
+{"type":"list","data":[
+ {"type":"data_attribute","name":"email","full_name":"email","label":"Email","data_type":"string","model":"contact","custom":false},
+ {"type":"data_attribute","id":31,"name":"plan","full_name":"custom_attributes.plan","label":"Plan","data_type":"string","options":["free","pro","enterprise"],"model":"contact","custom":true,"archived":false},
+ {"type":"data_attribute","id":32,"name":"seats","full_name":"custom_attributes.seats","label":"Seats","data_type":"integer","model":"contact","custom":true,"archived":false},
+ {"type":"data_attribute","id":33,"name":"old_field","full_name":"custom_attributes.old_field","label":"Old","data_type":"string","model":"contact","custom":true,"archived":true}
+]}

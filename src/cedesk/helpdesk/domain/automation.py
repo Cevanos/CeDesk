@@ -17,6 +17,11 @@ touched):
    per rule or flow).
 
 Blocked runs do not count toward the limits. Finished runs are kept `KEEP_DAYS` days.
+
+A time-passed rule (service/timers.py) runs once per moment it counts from. Its run is
+blocked for a while (`Verdict.retry`) by the per-ticket cap and the hourly and daily
+limits: the next pass tries again, and the blocked run is logged once. Loop protection
+is final: that moment is given up.
 """
 
 from dataclasses import dataclass
@@ -33,6 +38,9 @@ MAX_PER_DAY = 1_000_000
 KEEP_DAYS = 30
 RESUME_BATCH = 100  # waiting runs resumed per workspace per pass
 SENDER = "Automation"  # who an automatic email is from when the workspace has no name
+TIMER_EVERY_SECONDS = 60  # the time-passed rules pass
+TIMER_PAGE = 200  # candidate tickets read at once, per rule
+TIMER_BUDGET_SECONDS = 20.0  # per workspace per pass; the rest wait for the next pass
 
 
 class RunState(StrEnum):
@@ -73,20 +81,35 @@ class Counts:
     last_day: int
 
 
-def blocked_reason(*, at_depth: int, counts: Counts, per_hour: int, per_day: int) -> str | None:
-    """Why the run may not go ahead, or None."""
+@dataclass(frozen=True)
+class Verdict:
+    """Why a run may not go ahead. `retry`: the limit passes with time (a later try may
+    run); otherwise the run is stopped for good."""
+
+    reason: str
+    retry: bool
+
+
+def verdict(*, at_depth: int, counts: Counts, per_hour: int, per_day: int) -> Verdict | None:
     if at_depth > MAX_DEPTH:
-        return (
+        return Verdict(
             f"Loop protection: automations already answered each other {MAX_DEPTH} times "
-            "on this ticket."
+            "on this ticket.",
+            retry=False,
         )
     if counts.on_ticket >= TICKET_CAP:
-        return f"Ran {TICKET_CAP} times on this ticket in 24 hours."
+        return Verdict(f"Ran {TICKET_CAP} times on this ticket in 24 hours.", retry=True)
     if counts.last_hour >= per_hour:
-        return f"Hourly limit reached ({per_hour} runs)."
+        return Verdict(f"Hourly limit reached ({per_hour} runs).", retry=True)
     if counts.last_day >= per_day:
-        return f"Daily limit reached ({per_day} runs)."
+        return Verdict(f"Daily limit reached ({per_day} runs).", retry=True)
     return None
+
+
+def blocked_reason(*, at_depth: int, counts: Counts, per_hour: int, per_day: int) -> str | None:
+    """Why the run may not go ahead, or None."""
+    found = verdict(at_depth=at_depth, counts=counts, per_hour=per_hour, per_day=per_day)
+    return found.reason if found else None
 
 
 def summary(done: list[str] | tuple[str, ...]) -> str:

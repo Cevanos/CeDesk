@@ -1,0 +1,6 @@
+[
+ {"id": 20, "name": "name", "label": "Full name", "type": "default_name", "default": true},
+ {"id": 21, "name": "tier", "label": "Customer tier", "type": "custom_dropdown", "default": false,
+  "choices": [{"id": 1, "label": "Gold", "value": "Gold", "position": 1}, {"id": 2, "label": "Silver", "value": "Silver", "position": 2}]},
+ {"id": 22, "name": "vip_since", "label": "VIP since", "type": "custom_date", "default": false}
+]

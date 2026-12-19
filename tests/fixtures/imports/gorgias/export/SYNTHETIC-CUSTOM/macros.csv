@@ -1,0 +1,3 @@
+Macro ID,Macro name,Body text,Tags,Actions
+7,Refund Policy!,Refunds take 5 days.,refund,setStatus closed
+20,Return label,Here is your return label.,returns,

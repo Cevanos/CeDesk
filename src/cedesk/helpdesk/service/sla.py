@@ -27,6 +27,7 @@ from cedesk.helpdesk.domain import sla_settings as defaults
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import sla as repo
 from cedesk.helpdesk.service import audit
@@ -160,20 +161,29 @@ async def config(s: AsyncSession) -> Config:
     return (await _settings(s)).config
 
 
+def not_started(row: Mapping[Any, Any]) -> bool:
+    """An imported ticket whose customer hasn't written here yet: it has no SLA."""
+    return row["source"] in IMPORT_SOURCES and row["sla_started_at"] is None
+
+
 def facts(row: Mapping[Any, Any]) -> clocks.SlaTicket:
     """From a ticket row (the detail/list rows carry `contact_vip`; fact rows `vip`)."""
     vip = row["contact_vip"] if "contact_vip" in row else row["vip"]
     return clocks.SlaTicket(
         priority=str(row["priority"]),
         channel=str(row["channel"]),
-        created_at=row["created_at"],
+        created_at=row.get("sla_started_at") or row["created_at"],
         vip=bool(vip),
         first_reply_at=row["first_reply_at"],
         resolved_at=row["resolved_at"],
     )
 
 
-def state(row: Mapping[Any, Any], cfg: Config, now: datetime | None = None) -> clocks.TicketSla:
+def state(
+    row: Mapping[Any, Any], cfg: Config, now: datetime | None = None
+) -> clocks.TicketSla | None:
+    if not_started(row):
+        return None
     return clocks.sla_state(
         facts(row),
         policies=cfg.policies,
@@ -199,7 +209,9 @@ def first_reply_outcome(
 
 
 def due(row: Mapping[Any, Any], cfg: Config) -> datetime | None:
-    """The current clock's deadline, or None once resolved."""
+    """The current clock's deadline; None once resolved, or before an SLA has started."""
+    if not_started(row):
+        return None
     return clocks.current_due(
         facts(row),
         policies=cfg.policies,

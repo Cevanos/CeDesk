@@ -417,7 +417,7 @@ async def _post(
             )  # fmt: skip
         else:
             message_id = await automation.post_workspace_reply(
-                s, caller.workspace_id, detail, text, AI_SENDER, ai_label=label
+                s, caller.workspace_id, detail, text, AI_SENDER, automatic=False, ai_label=label
             )
         await repo.link_message(s, message_id, action_id, sent_by_ai=True)
 

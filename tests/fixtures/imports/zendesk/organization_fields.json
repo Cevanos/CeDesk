@@ -1,0 +1,4 @@
+{"organization_fields":[
+{"id":801,"key":"industry","type":"text","title":"Industry","active":true},
+{"id":802,"key":"employees","type":"integer","title":"Employees","active":true}],
+"meta":{"has_more":false,"after_cursor":null},"links":{"next":null}}

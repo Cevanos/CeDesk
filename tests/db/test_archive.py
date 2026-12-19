@@ -430,9 +430,10 @@ async def test_everything_on_the_ticket_moves_with_it(
     # A reset link that failed to send: it still holds its secret until archived.
     await sql(sm, ws,
         "INSERT INTO hd_email_out (workspace_id, ticket_id, from_address, from_name, "
-        "to_addresses, subject, body_text, status, sensitive) VALUES (:ws, :t, 's@x.test', "
-        "'Acme', ARRAY[:to], 'Reset your password', 'https://x.test/reset/SECRET-77', "
-        "'failed', true)", ws=ws, t=tid, to=PRIYA)  # fmt: skip
+        "to_addresses, subject, body_text, body_html, status, sensitive) VALUES (:ws, :t, "
+        "'s@x.test', 'Acme', ARRAY[:to], 'Reset your password', 'https://x.test/reset/SECRET-77', "
+        "'<a href=\"https://x.test/reset/SECRET-77\">x</a>', 'failed', true)",
+        ws=ws, t=tid, to=PRIYA)  # fmt: skip
 
     assert await archive.archive_workspace(sm, ws, datetime.now(UTC)) == 1
     ok(await client.get(f"{T}/{other['id']}", headers=w["h"]))  # the linked one stays live
@@ -449,7 +450,7 @@ async def test_everything_on_the_ticket_moves_with_it(
     assert row["email_ids"] == ["<late-1@mail.example.org>"]
     # Stored without the secret's body, not only hidden on the way out.
     assert [e["body_text"] for e in row["related"]["emails"] if e["sensitive"]] == [None]
-    assert "SECRET-77" not in json.dumps(row["related"])
+    assert "SECRET-77" not in json.dumps(row["related"])  # nor in its HTML part
 
     got = ok(await client.get(f"{A}/tickets/{old['id']}", headers=w["agent"]))
     assert (got["type_name"], got["team_name"], got["assignee_name"]) == (

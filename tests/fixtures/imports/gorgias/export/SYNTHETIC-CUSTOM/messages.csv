@@ -1,0 +1,14 @@
+Ticket ID,Message ID,Message body text,Message created time,Sender type,Public,Sender email,Sender name,Sender ID,Attachments
+100,1,Where is it?,2025-03-01T10:00:00+00:00,customer,true,ann@example.com,Ann Lee,1,
+100,3,internal note,2025-03-01T12:00:00+00:00,agent,false,agent@acme.com,Agent A,5,
+100,5,Shipped today,2025-03-01T14:00:00+00:00,agent,true,agent@acme.com,Agent A,5,files/100/label.pdf
+500,50,I want to return this,2025-05-01T09:00:00+00:00,customer,true,cy@example.com,,9,photo.png
+500,51,Label attached,2025-05-01T10:00:00+00:00,agent,true,,,6,missing.txt
+500,52,Refund sent,,agent,true,,,6,https://uploads.gorgias.io/abc123/receipt.pdf
+500,53,"Hello, first message",2025-05-01T08:30:00+00:00,customer,true,cy@example.com,Cy Doe,9,
+500,54,Checking stock,2025-05-01T11:00:00+00:00,agent,,,,6,
+500,55,Who wrote me,2025-05-01T11:30:00+00:00,,true,stranger@example.com,,,
+500,56,Escalate to warehouse,2025-05-01T12:00:00+00:00,agent,false,,,6,
+500,50,I want to return this,2025-05-01T09:00:00+00:00,customer,true,cy@example.com,,9,photo.png
+501,,Hello?,2025-06-01T09:00:00+00:00,customer,true,dee@example.com,,,
+501,,Hello? We are on it.,2025-06-01T09:05:00+00:00,agent,true,agent@acme.com,,,

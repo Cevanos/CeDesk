@@ -1,0 +1,58 @@
+{
+ "results": [
+  {
+   "type": "MESSAGE",
+   "id": "m10",
+   "conversationsThreadId": "7101",
+   "createdAt": "2025-03-01T10:00:00Z",
+   "createdBy": "V-501",
+   "client": {
+    "clientType": "HUBSPOT"
+   },
+   "senders": [
+    {
+     "actorId": "V-501",
+     "name": "Priya Sharma",
+     "deliveryIdentifier": {
+      "type": "HS_EMAIL_ADDRESS",
+      "value": "priya@example.org"
+     }
+    }
+   ],
+   "recipients": [],
+   "archived": false,
+   "text": "Hi, my order 1042 hasn't come.\n\nSent from my phone",
+   "richText": "<div>Hi, my order 1042 hasn't come.</div>",
+   "subject": "Order 1042 not delivered",
+   "attachments": [],
+   "truncationStatus": "NOT_TRUNCATED",
+   "channelId": "1002",
+   "channelAccountId": "251020",
+   "direction": "INCOMING"
+  },
+  {
+   "type": "COMMENT",
+   "id": "m11",
+   "conversationsThreadId": "7101",
+   "createdAt": "2025-03-01T10:45:00Z",
+   "createdBy": "A-9586504",
+   "client": {
+    "clientType": "HUBSPOT"
+   },
+   "senders": [
+    {
+     "actorId": "A-9586504",
+     "name": "Neha Rao"
+    }
+   ],
+   "recipients": [],
+   "archived": false,
+   "text": "@Arjun can you chase the courier?",
+   "richText": "<div>@Arjun can you chase the courier?</div>",
+   "attachments": [],
+   "truncationStatus": "NOT_TRUNCATED",
+   "channelId": "1002",
+   "channelAccountId": "251020"
+  }
+ ]
+}

@@ -1,8 +1,8 @@
 """Agent replies, private notes with @mentions, and each member's notifications.
 
-A reply goes to the customer (on an email or web form ticket it is queued to be emailed;
-on a Cevanos chat the worker sends it with the connector, after Accept); a note is for
-the team only.
+A reply goes to the customer (on an email, web form or imported ticket it is queued to be
+emailed, `email.reply_delivery`; on a Cevanos chat the worker sends it with the connector,
+after Accept); a note is for the team only.
 Neither changes the ticket's status (T17).
 """
 
@@ -21,14 +21,21 @@ from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.placeholders import render
 from cedesk.helpdesk.domain.resolved_chats import ENDED
-from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import catalog, outbox, tickets
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
 from cedesk.helpdesk.repo import messages as repo
 from cedesk.helpdesk.repo.messages import Row
-from cedesk.helpdesk.service import attachments, email, followers, idempotency, scope, sla
+from cedesk.helpdesk.service import (
+    attachments,
+    email,
+    followers,
+    idempotency,
+    scope,
+    sla,
+    ticket_links,
+)
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.idempotency import Idempotency
@@ -36,7 +43,6 @@ from cedesk.helpdesk.service.members import require
 
 BODY_MAX = 50_000
 MAX_MENTIONS = 20
-WEB_FORM_SOURCE = "web_form"  # web tickets from the public form (agents' own are `web` too)
 NOT_ACCEPTED = "Accept the chat first. Notes are allowed before that."
 NO_FILES_ON_CHAT = "Files can't be sent into a Cevanos chat. Add them to a note instead."
 
@@ -98,12 +104,7 @@ async def add_message(
         if chat is not None and chat["auto_end"] and chat["closed_at"] is not None:
             raise Invalid(ENDED)
     if kind is MessageKind.reply:
-        body = render(
-            body,
-            customer_name=str(detail["contact_name"]),
-            agent_name=who,
-            fields=detail["fields"],
-        )
+        body = await ticket_links.fill(s, body, detail, who)
     if len(body) > BODY_MAX:
         raise Invalid(f"A message can be at most {BODY_MAX} characters.")
 
@@ -118,13 +119,8 @@ async def add_message(
     )
     if ai is not None:
         await ai_repo.link_message(s, message_id, ai.action_id, sent_by_ai=ai.label is not None)
-    # Email and web form customers hear back by email (a web form ticket has no other way).
-    # Tickets agents make themselves are `web` too, but not from the form: not emailed.
-    # Demo tickets (md D1) never are: their customers don't exist.
-    emailed = (
-        kind is MessageKind.reply
-        and (detail["channel"] == "email" or detail["source"] == WEB_FORM_SOURCE)
-        and detail["source"] != DEMO_SOURCE
+    emailed, not_emailed = (
+        await email.reply_delivery(s, detail) if kind is MessageKind.reply else (False, None)
     )
     # Before the email is queued: the worker reads the files from the message.
     await attachments.attach_to_message(
@@ -137,6 +133,11 @@ async def add_message(
             await email.queue_reply(
                 s, caller.workspace_id, detail, message_id, body, who,
                 ai_label=ai.label if ai is not None else None,
+            )  # fmt: skip
+        elif not_emailed:
+            await tickets.insert_message(
+                s, workspace_id=caller.workspace_id, ticket_id=ticket_id, kind="system",
+                body=not_emailed, author_member_id=None, author_name=None,
             )  # fmt: skip
         # Followers hear of every public reply (plan 1.5), not the one who wrote it.
         await followers.tell(

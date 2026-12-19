@@ -65,7 +65,7 @@ Go to **Settings › Service › Rules**. Each rule shows its name, whether it i
 | Add tag | Adds a tag. |
 | Snooze | For a number of minutes. |
 | Add follower | Adds a member as follower. |
-| Send email | Replies to the customer. Placeholders such as `{{customer.first_name}}` work. |
+| Send email | Emails the customer at their registered address, whatever channel the ticket came from. Placeholders such as `{{customer.first_name}}` work. |
 | Call a webhook | Sends the event to a webhook. |
 
 5. Save.

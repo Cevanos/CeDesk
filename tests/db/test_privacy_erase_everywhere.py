@@ -38,6 +38,12 @@ async def ana_everywhere(client: AsyncClient, sm: Sm) -> dict[str, Any]:
                   ":a, :h)", ws=ws, s=side["id"], d=direction, b=body, n=who, a=addr,
                   h=f"<{direction}-{side['id']}@x.test>")  # fmt: skip
 
+    # The reply CeDesk emailed on Ana's own ticket: its HTML part holds her words too.
+    await sql(sm, w, "INSERT INTO hd_email_out (workspace_id, ticket_id, from_address, "
+              "from_name, to_addresses, subject, body_text, body_html, status) VALUES (:ws, :t, "
+              ":f, 'Acme', ARRAY[:ana], 'Ana''s parcel', 'Ana, sorry', '<p>Ana, sorry</p>', "
+              "'sent')", ws=ws, t=ana_ticket, f=f"support@{w['domain']}", ana=ANA)  # fmt: skip
+
     # Bob's ticket: Ana was copied on his email, and on an email CeDesk sent him.
     bob = ok(await client.post("/api/v1/tickets", headers=w["admin"], json={
         "subject": "Bob's order", "channel": "email", "description": "Where is it?",
@@ -60,9 +66,10 @@ async def ana_everywhere(client: AsyncClient, sm: Sm) -> dict[str, Any]:
 
     # Her portal sign-in code email (no ticket), still queued.
     await sql(sm, w, "INSERT INTO hd_email_out (workspace_id, ticket_id, from_address, "
-              "from_name, to_addresses, subject, body_text, status, sensitive) VALUES (:ws, NULL, "
-              ":f, 'Acme', ARRAY[:ana], 'Your code', 'Ana, your code is 123456', 'pending', "
-              "true)", ws=ws, f=f"support@{w['domain']}", ana=ANA)  # fmt: skip
+              "from_name, to_addresses, subject, body_text, body_html, status, sensitive) "
+              "VALUES (:ws, NULL, :f, 'Acme', ARRAY[:ana], 'Your code', "
+              "'Ana, your code is 123456', '<p>Ana, your code is 123456</p>', 'pending', true)",
+              ws=ws, f=f"support@{w['domain']}", ana=ANA)  # fmt: skip
 
     # An import that failed on her row, and its snapshot of her ticket.
     [conn] = await sql(sm, w, "INSERT INTO hd_import_connection (workspace_id, source, label) "
@@ -103,7 +110,8 @@ PLACES = (
     ("hd_side_conversation", "subject || array_to_string(to_addresses, ',')"),
     ("hd_side_message", "body || author_name || from_address"),
     ("hd_message", "body || coalesce(email::text, '') || coalesce(recipients::text, '')"),
-    ("hd_email_out", "subject || body_text || array_to_string(to_addresses, ',') || "
+    ("hd_email_out", "subject || body_text || coalesce(body_html, '') || "
+                     "array_to_string(to_addresses, ',') || "
                      "array_to_string(cc_addresses, ',') || coalesce(last_error, '')"),
     ("hd_import_failure", "external_id || last_error"),
     ("hd_import_seen", "seen::text"),

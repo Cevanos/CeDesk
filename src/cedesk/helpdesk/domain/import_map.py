@@ -20,6 +20,10 @@ from cedesk.helpdesk.domain.imports import OWN_FIELDS
 CHECK_BELOW = 0.7
 TAGS_MAX = 200
 FIELDS_MAX = 100
+# What Cevanos' mapping request takes at most; past these the rest stay for manual mapping.
+GROUPS_MAX = 1000  # source groups
+TEAMS_MAX = 1000  # CeDesk teams
+CEDESK_FIELDS_MAX = 500  # CeDesk ticket fields
 REASON_MAX = 200
 _TAG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
 _FIELD = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -80,6 +84,7 @@ def check(answer: Mapping[str, Any], offered: Offered) -> dict[str, list[dict[st
                               "check": confidence < CHECK_BELOW})  # fmt: skip
     for key, pattern, own in (("tags", _TAG, frozenset[str]()), ("fields", _FIELD, OWN_FIELDS)):
         allowed = offered.tags if key == "tags" else offered.fields
+        targets: set[str] = set()
         for entry in _entries(answer.get(key)):
             source, target = entry.get("source"), entry.get("cedesk")
             confidence = _confidence(entry.get("confidence"))
@@ -89,6 +94,16 @@ def check(answer: Mapping[str, Any], offered: Offered) -> dict[str, list[dict[st
                 not isinstance(target, str) or not pattern.match(target) or target in own
             ):
                 continue
+            # One field per CeDesk key: not a key another suggestion took, nor another source
+            # field's own (it keeps it), or one value would be dropped on import.
+            if (
+                key == "fields"
+                and target is not None
+                and (target in targets or (target != source and target in allowed))
+            ):
+                continue
+            if target is not None:
+                targets.add(target)
             seen[key].add(str(source))
             out[key].append({"source": source, "cedesk": target, "confidence": confidence,
                              "reason": _reason(entry.get("reason")),

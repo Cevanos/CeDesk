@@ -7,6 +7,8 @@ import contextlib
 import hashlib
 import html
 import re
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from email import policy
 from email.message import EmailMessage
@@ -117,6 +119,102 @@ def ticket_number(subject: str) -> int | None:
     """The number in a '[T-1001]' label we put in our replies' subjects."""
     found = _LABEL.search(subject)
     return int(found.group(1)) if found else None
+
+
+# A reply to an email the old help desk sent before the switch to CeDesk: it has neither
+# our '[T-1001]' label nor reply headers CeDesk knows (an importer brings messages, not the
+# old help desk's Message-IDs). It is matched to the customer's imported ticket by
+# subject (`match_subject`). First the reply's subject, then the same without what help
+# desks add around it, one piece at a time, against the imported subject as it is
+# ("[Acme] Re: Where is my order [#1234]" -> "where is my order"). Then both without their
+# tags, unless the numbers in the tags say they are different orders or tickets.
+_PREFIX_WORDS = r"(?:re|aw|sv|vs|antw|antwort|ref|rif|res|r|tr|wg|fw|fwd|enc|rv)"
+_COUNT = r"(?:\[\d{1,3}\]|\(\d{1,3}\))"
+_REPLY_PREFIX = re.compile(rf"^\s*{_PREFIX_WORDS}\s*{_COUNT}?\s*[:\uff1a]\s*", re.IGNORECASE)
+# The same prefix when it counts replies, anywhere: its number is not a ticket or order one.
+_REPLY_COUNT = re.compile(rf"\b{_PREFIX_WORDS}\s*{_COUNT}\s*[:\uff1a]", re.IGNORECASE)
+_ADDED = (  # a tag at either end, and the old help desk's acknowledgement wording
+    re.compile(r"^\s*[\[(][^\[\]()]{1,80}[\])]\s*"),
+    re.compile(r"\s*[\[(][^\[\]()]{1,80}[\])]\s*$"),
+    re.compile(r"^\s*ticket received\s*-\s*", re.IGNORECASE),
+)
+
+
+def base_subject(subject: str) -> str:
+    """The subject without reply/forward prefixes, folded. Empty when nothing is left."""
+    text = subject
+    for _ in range(20):  # a handful of prefixes at most; bounded all the same
+        before = text
+        text = _REPLY_PREFIX.sub("", text, count=1)
+        if text == before:
+            break
+    return " ".join(text.split()).casefold()
+
+
+def reply_subjects(subject: str) -> list[str]:
+    """What the thread's first subject may be, the closest to the reply's subject first."""
+    found: dict[str, None] = {}
+    level = [subject]
+    for _ in range(8):  # pieces added around a subject; bounded all the same
+        found.update(dict.fromkeys(b for b in map(base_subject, level) if b))
+        stripped = (p.sub("", base_subject(text), count=1) for text in level for p in _ADDED)
+        level = [text for text in dict.fromkeys(stripped) if text and text not in found]
+        if not level:
+            break
+    return list(found)
+
+
+def _numbers(subject: str, core: str) -> frozenset[str]:
+    """The numbers in the tags taken off `subject` to leave `core`, not those that count
+    replies ("Re[2]:")."""
+    found = Counter(re.findall(r"\d+", _REPLY_COUNT.sub(" ", subject)))
+    return frozenset(found - Counter(re.findall(r"\d+", core)))
+
+
+def match_subject(
+    reply: str, subjects: Sequence[str], source_ids: Sequence[str] = ()
+) -> int | None:
+    """Which ticket the reply answers: `subjects` newest first, `source_ids` the old help
+    desk's ticket numbers in the same order.
+
+    Only tickets whose subject is one the reply carries, or equals it once both lose what
+    help desks add. One whose tags carry another number than the reply's is left out. The
+    rest rank by: the whole subject equal; the reply names the ticket's number as "#N";
+    more numbers shared;
+    closer wording; newest. None when nothing is left, or when the best ones are told
+    apart only by numbers the reply doesn't have."""
+    wanted = reply_subjects(reply)
+    if not wanted:
+        return None
+    core = min(wanted, key=len)
+    ours = _numbers(wanted[0], core)
+    named = ours & frozenset(re.findall(r"#\s*(\d+)", wanted[0]))  # "#24", not "[Store 24]"
+    ranked: list[tuple[tuple[bool, bool, int], int, int, frozenset[str]]] = []
+    for i, (subject, source_id) in enumerate(
+        zip(subjects, source_ids or [""] * len(subjects), strict=True)
+    ):
+        base = base_subject(subject)
+        if not base or (base not in wanted and min(reply_subjects(base), key=len) != core):
+            continue
+        theirs = _numbers(base, core)
+        own = source_id in named
+        another = bool(ours - theirs) and bool(theirs - ours)
+        if another and not own:
+            continue
+        evidence = (base != wanted[0], not own, -len(ours & theirs))
+        closeness = wanted.index(base) if base in wanted else len(wanted)
+        ranked.append((evidence, closeness, i, theirs))
+    if not ranked:
+        return None
+    evidence, closeness, found, _ = min(ranked, key=lambda r: r[:3])
+    unsure = closeness == len(wanted) and len({r[3] for r in ranked if r[0] == evidence}) > 1
+    return None if unsure else found
+
+
+def is_reply(email: Inbound) -> bool:
+    """It answers something: reply headers, or a "Re:"-like subject. A new email from a
+    customer is a new question, never matched by subject."""
+    return bool(email.thread_ids()) or bool(_REPLY_PREFIX.match(email.subject))
 
 
 def _is_auto(msg: EmailMessage, sender: str) -> bool:

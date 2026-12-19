@@ -2,6 +2,7 @@
 refused, a bad row is reported and left out, and the file is served in pages."""
 
 import asyncio
+import csv
 from datetime import UTC, datetime
 
 import pytest
@@ -135,3 +136,67 @@ def test_a_byte_order_mark_and_header_case_are_forgiven() -> None:
     header = "﻿Ticket ID,Subject,Requester Email,Message From,Message Body,Message Created At"
     data = (header + "\nT1,Hi,a@example.org,customer,Hello,2025-03-01T10:00:00Z\n").encode()
     assert asyncio.run(read(data).discover()).tickets == 1
+
+
+def test_status_words_the_map_does_not_know_are_offered_for_mapping() -> None:
+    c = read(
+        make(
+            "T1,A,ann@example.org,,completed,,,,customer,x,2025-03-01T10:00:00Z,,,,,,,",
+            "T2,B,ann@example.org,,Completed,,,,customer,x,2025-03-01T10:00:00Z,,,,,,,",
+            "T3,C,ann@example.org,,Solved,,,,customer,x,2025-03-01T10:00:00Z,,,,,,,",
+            "T4,D,ann@example.org,,,,,,customer,x,2025-03-01T10:00:00Z,,,,,,,",
+        )
+    )
+    found = asyncio.run(c.custom_statuses())
+    assert [s.code for s in found] == ["completed"]
+    assert rules.unmapped_statuses(found, {"completed": "resolved"}) == []
+
+
+def test_a_message_longer_than_the_csv_modules_default_field_limit_is_read() -> None:
+    body = "x" * 200_000  # the csv module's default limit is 131072 characters
+    c = read(make(f"T1,Hi,a@example.org,,,,,,customer,{body},2025-03-01T10:00:00Z,,,,,,,"))
+    ticket = asyncio.run(c.page("tickets", None)).items[0]
+    assert len(ticket.messages[0].body) == 200_000
+
+
+def test_a_file_the_csv_module_cannot_read_is_refused_with_its_line() -> None:
+    before = csv.field_size_limit(20)  # process-wide: put back below
+    row = "T1,A subject longer than twenty,a@example.org,,,,,,customer,x,2025-03-01T09:00:00Z"
+    try:
+        with pytest.raises(BadFile, match="line 2 is too long"):
+            read(make(row))
+    finally:
+        csv.field_size_limit(before)
+
+
+def test_lone_carriage_returns_end_lines() -> None:
+    header = "ticket_id,subject,requester_email,message_from,message_body,message_created_at"
+    rows = ["T1,Hi,a@example.org,customer,Hello,2025-03-01T10:00:00Z",
+            'T2,Hi,b@example.org,customer,"two\rlines",2025-03-01T10:00:00Z']  # fmt: skip
+    c = read("\r".join([header, *rows]).encode())
+    tickets = asyncio.run(c.page("tickets", None)).items
+    assert [t.external_id for t in tickets] == ["T1", "T2"] and c.bad_rows == []
+    assert tickets[1].messages[0].body.replace("\r\n", "\n").replace("\r", "\n") == "two\nlines"
+
+
+def test_a_header_that_names_a_column_twice_is_refused() -> None:
+    header = "ticket_id,subject,requester_email,message_from,message_body,message_created_at"
+    with pytest.raises(BadFile, match="same header: subject"):
+        read(
+            make("T1,A,a@example.org,customer,x,2025-03-01T10:00:00Z,B", header=header + ",Subject")
+        )
+
+
+def test_times_without_an_offset_are_read_as_utc_and_warned_about() -> None:
+    c = read(
+        make(
+            "T1,A,a@example.org,,,,,,customer,x,2025-03-01 09:00:00,,,,,,2025-03-02 10:00:00,",
+            "T2,B,b@example.org,,,,,,customer,x,2025-03-01T09:00:00+02:00,,,,,,,",
+        )
+    )
+    assert [w for w in c.warnings() if "UTC" in w] == [
+        "2 dates have no timezone and were read as UTC. If they are local times, add the offset "
+        "(2025-03-01T10:15:00+02:00) and upload the file again."
+    ]
+    clean = read(make("T1,A,a@example.org,,,,,,customer,x,2025-03-01T09:00:00Z,,,,,,,"))
+    assert clean.warnings() == []

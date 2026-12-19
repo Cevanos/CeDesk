@@ -193,10 +193,31 @@ def test_contacts_page_with_after_phone_and_company() -> None:
         ("+91 98200 00000", "Sharma Traders"),
         ("+1 415 555 0100", None),  # mobile when there is no phone
     ]
+    assert [x.other_emails for x in first.items] == [
+        ("priya.work@example.org", "priya.home@example.org"),  # not her main address twice
+        (),
+    ]
     assert first.cursor == {"after": "502"}
     second = run(c.page("contacts", first.cursor))
     assert [(x.email, x.name) for x in second.items] == [(None, "No Email")]
     assert second.cursor is None
+
+
+def test_additional_emails_are_asked_for_and_cleaned() -> None:
+    seen: list[httpx.Request] = []
+    run(connector(seen=seen).page("contacts", None))
+    asked = [r for r in seen if r.url.path == "/crm/v3/objects/contacts"]
+    assert "hs_additional_emails" in asked[0].url.params["properties"].split(",")
+
+    def others(value: object, email: str | None = "a@example.org") -> tuple[str, ...]:
+        row = {"id": "1", "properties": {"email": email, "hs_additional_emails": value}}
+        return tuple(hubspot.contact_from(row).other_emails)
+
+    assert others("b@example.org;c@example.org") == ("b@example.org", "c@example.org")
+    assert others("B@Example.org, b@example.org  a@example.org") == ("b@example.org",)
+    assert others("not an address; ;;") == ()
+    assert others(None) == () and others("") == () and others(7) == ()
+    assert others("b@example.org", email=None) == ("b@example.org",)
 
 
 def test_status_comes_from_the_stage() -> None:
@@ -207,6 +228,32 @@ def test_status_comes_from_the_stage() -> None:
     assert mapped == {"101": "pending", "102": "resolved", "103": "open"}
     assert hubspot.stage_word({"label": "Waiting on customer"}) == "waiting"
     assert hubspot.stage_word({"label": "Waiting on us"}) == "open"
+
+
+def test_a_stage_hubspot_no_longer_lists_is_not_silently_open() -> None:
+    """A deleted stage or one of an archived pipeline: the closed date decides, and the run
+    is warned."""
+    c = connector()
+    tickets(c)
+    assert c.unknown_stages == 0 and hubspot.UNKNOWN_STAGE not in c.warnings()
+
+    def both(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path != "/crm/v3/objects/tickets":
+            return None
+        after = request.url.params.get("after")
+        found = fixture("tickets_2" if after else "tickets_1")
+        for row in found["results"]:
+            if row["id"] in ("102", "103"):
+                row["properties"]["hs_pipeline_stage"] = "archived-9"
+        return httpx.Response(200, json=found)
+
+    c = connector(but(both))
+    by_id = tickets(c)
+    # 102 has a closed date: resolved; 103 has none: open.
+    assert {k: t.status for k, t in by_id.items()} == {
+        "101": "waiting", "102": "closed", "103": "open"}  # fmt: skip
+    assert c.unknown_stages == 2
+    assert c.warnings().count(hubspot.UNKNOWN_STAGE) == 1
 
 
 def test_ticket_fields_people_and_dates() -> None:
@@ -303,21 +350,74 @@ def test_messages_emails_notes_and_the_description() -> None:
         ("customer", "ticket-102"), ("note", "call-31001")]  # fmt: skip
 
 
-def test_the_description_is_kept_when_the_ticket_has_emails() -> None:
-    """C7: the old code dropped `content` whenever the ticket had an email."""
+def _with_ticket(tid: str, **props: Any) -> Callable[[httpx.Request], httpx.Response | None]:
+    """A `but` change: ticket `tid` (on either page) with `props` over its fixture's."""
 
-    def other(request: httpx.Request) -> httpx.Response | None:
-        if request.url.path == "/crm/v3/objects/tickets" and not request.url.params.get("after"):
-            found = fixture("tickets_1")
-            found["results"][0]["properties"]["content"] = "Where is my order?"
-            return httpx.Response(200, json=found)
-        return None
+    def change(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path != "/crm/v3/objects/tickets":
+            return None
+        found = fixture("tickets_2" if request.url.params.get("after") else "tickets_1")
+        for row in found["results"]:
+            if row["id"] == tid:
+                row["properties"].update(props)
+        return httpx.Response(200, json=found)
 
-    t101 = run(connector(but(other)).page("tickets", None)).items[0]
+    return change
+
+
+def test_a_description_unlike_the_first_email_is_a_note_not_the_customers_words() -> None:
+    """C7 kept it; it was shown as the customer's message although a rep may have written it."""
+    t101 = tickets(connector(but(_with_ticket("101", content="Customer chasing order 1042"))))[
+        "101"
+    ]
     assert [(m.kind, m.external_id, m.body) for m in t101.messages[:2]] == [
-        ("customer", "ticket-101", "Where is my order?"),
+        ("note", "ticket-101", "Ticket description\n\nCustomer chasing order 1042"),
         ("customer", "email-e1", "Hi, my order 1042 hasn't come."),
     ]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "HI, MY ORDER 1042 HASN'T COME!",  # case and punctuation
+        "Hi, my order 1042 hasn't come.\n\n--\nPriya Sharma\nSharma Traders",  # signature
+        "Hi, my order 1042 hasn't come.\n\nOn Fri, Neha wrote:\n> Any update?",  # quoted reply
+        "Hi, my order 1042 hasn't come. Can you check please",  # the email is its start
+        "Hi, my order 1042 hasnt come yet",  # a small edit (difflib ratio)
+    ],
+)
+def test_a_description_that_is_the_first_email_loosely_is_not_imported_twice(
+    content: str,
+) -> None:
+    t101 = tickets(connector(but(_with_ticket("101", content=content))))["101"]
+    assert [m.external_id for m in t101.messages] == ["email-e1", "note-n1", "email-e2"]
+
+
+def test_what_counts_as_the_same_text() -> None:
+    assert hubspot._repeats("Refund  please", "refund please.")
+    assert hubspot._repeats("Sent from my phone", "Sent from my phone")  # nothing but a footer
+    assert not hubspot._repeats("Refund", "Refund for order 1042 please")  # too short a start
+    assert not hubspot._repeats("Customer wants a refund", "Hi, my order 1042 hasn't come.")
+    assert hubspot._gist("Hello there\n> old\nThanks\n-- \nPriya") == "hello there thanks"
+
+
+def test_a_ticket_without_emails_keeps_its_description_as_the_customers_first_message() -> None:
+    """A form, chat or API ticket: the description is what the customer sent, unless a
+    HubSpot user made the ticket and wrote it."""
+    by_id = tickets()
+    assert (by_id["102"].messages[0].kind, by_id["102"].messages[0].external_id) == (
+        "customer", "ticket-102")  # fmt: skip
+    made = tickets(connector(but(_with_ticket("102", hs_created_by_user_id="9586504"))))["102"]
+    assert [(m.kind, m.external_id, m.body) for m in made.messages[:1]] == [
+        ("note", "ticket-102", "Ticket description\n\nI want a refund for order 1043")]  # fmt: skip
+    assert made.requester.external_id == "ticket-102"
+
+
+def test_the_description_property_is_asked_for() -> None:
+    seen: list[httpx.Request] = []
+    run(connector(seen=seen).page("tickets", None))
+    listed = next(r for r in seen if r.url.path == "/crm/v3/objects/tickets")
+    assert "hs_created_by_user_id" in listed.url.params["properties"].split(",")
 
 
 def test_calls_meetings_and_logged_messages_are_notes_by_their_owner() -> None:
@@ -357,11 +457,93 @@ def test_inbox_threads_of_a_chat_ticket_are_its_conversation() -> None:
         "invoice.pdf"]  # fmt: skip
     looked = [dict(r.url.params) for r in seen if r.url.path == THREADS]
     assert {(q["associatedContactId"], q["threadStatus"], q["association"]) for q in looked} == {
-        ("502", "OPEN", "TICKET"), ("502", "CLOSED", "TICKET")}  # fmt: skip
+        ("502", "OPEN", "TICKET"), ("502", "CLOSED", "TICKET"),
+        ("501", "OPEN", "TICKET"), ("501", "CLOSED", "TICKET")}  # fmt: skip
+    # 501 is email ticket 101's requester: its threads are read for their comments.
     asked = [r.url.path for r in seen if r.url.path.startswith(f"{THREADS}/")]
     assert asked == [f"{THREADS}/7001/messages"]  # 7002 belongs to another ticket
-    # An email ticket's inbox messages are its emails: no thread lookup for it.
-    assert all(q["associatedContactId"] != "501" for q in looked)
+
+
+def test_inbox_comments_on_an_email_ticket_are_kept_and_its_emails_come_once() -> None:
+    """An email ticket's thread was never read, so its inbox comments were lost. Its emails
+    come from the email engagements; only the thread's comments are added."""
+    seen: list[httpx.Request] = []
+
+    def inbox(request: httpx.Request) -> httpx.Response | None:
+        query = request.url.params
+        if request.url.path == THREADS and query.get("associatedContactId") == "501":
+            if query.get("threadStatus") == "OPEN":
+                return httpx.Response(200, json=fixture("threads_501"))
+        if request.url.path == f"{THREADS}/7101/messages":
+            return httpx.Response(200, json=fixture("thread_7101_messages"))
+        return None
+
+    t101 = tickets(connector(but(inbox), seen=seen))["101"]
+    assert [(m.kind, m.external_id) for m in t101.messages] == [
+        ("customer", "email-e1"),
+        ("note", "note-n1"),
+        ("note", "thread-7101-m11"),
+        ("agent", "email-e2"),
+    ]  # the thread's email (m10) is e1 already
+    comment = t101.messages[2]
+    assert comment.body == "@Arjun can you chase the courier?"
+    assert comment.author_name == "Neha Rao"
+    looked = {r.url.params.get("associatedContactId") for r in seen if r.url.path == THREADS}
+    assert "501" in looked
+
+
+def test_the_requester_is_the_contact_who_sent_the_first_email() -> None:
+    """HubSpot doesn't order a ticket's contacts; the first listed was taken as the requester."""
+
+    def two(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path == "/crm/v4/associations/tickets/contacts/batch/read":
+            body = json.loads(request.content)
+            to = [{"toObjectId": c, "associationTypes": []} for c in ("502", "501")]
+            rows = [{"from": {"id": i["id"]}, "to": to} for i in body["inputs"] if i["id"] == "101"]
+            return httpx.Response(200, json={"status": "COMPLETE", "results": rows})
+        return None
+
+    t101 = tickets(connector(but(two)))["101"]
+    assert (t101.requester.external_id, t101.requester.email) == ("501", "priya@example.org")
+
+
+def test_a_primary_label_names_the_requester_when_no_email_says_who() -> None:
+    def labelled(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path == "/crm/v4/associations/tickets/contacts/batch/read":
+            body = json.loads(request.content)
+            types = {"502": None, "501": "Primary contact"}
+            to = [{"toObjectId": c, "associationTypes": [
+                {"category": "USER_DEFINED", "typeId": 41, "label": label}]}
+                for c, label in types.items()]  # fmt: skip
+            rows = [{"from": {"id": i["id"]}, "to": to} for i in body["inputs"] if i["id"] == "103"]
+            return httpx.Response(200, json={"status": "COMPLETE", "results": rows})
+        return None
+
+    t103 = tickets(connector(but(labelled)))["103"]
+    assert t103.requester.external_id == "501"  # 103's only email has no text or sender
+
+
+def test_a_chat_line_repeating_the_description_is_dropped_once_and_only_its_own_way() -> None:
+    def repeated(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path != f"{THREADS}/7001/messages":
+            return None
+        body = fixture("thread_7001_messages")
+        first = body["results"][1]
+        again = {**first, "id": "m4", "createdAt": "2025-03-05T12:10:00Z"}
+        echoed = {**body["results"][2], "id": "m5", "text": first["text"], "richText": "",
+                  "attachments": [], "createdAt": "2025-03-05T12:11:00Z"}  # fmt: skip
+        body["results"] += [again, echoed]
+        return httpx.Response(200, json=body)
+
+    t103 = tickets(connector(but(repeated)))["103"]
+    said = [(m.kind, m.external_id) for m in t103.messages if m.body == "Charged twice on 1 March"]
+    # The first chat line is the description; the customer saying it again and the agent
+    # quoting it are their own messages.
+    assert said == [
+        ("customer", "ticket-103"),
+        ("customer", "thread-7001-m4"),
+        ("agent", "thread-7001-m5"),
+    ]
 
 
 def test_scopes_the_key_lacks_leave_their_part_out_and_say_so() -> None:

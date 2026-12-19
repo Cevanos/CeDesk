@@ -148,7 +148,7 @@ def _place_drafts(
             placed.append(PlacedItem(candidate.index, "no_room"))
             continue
         name = rule_convert.fit_name(candidate.title, taken)
-        raw = {
+        raw: dict[str, Any] = {
             "id": None,
             "name": name,
             "enabled": False,
@@ -156,6 +156,8 @@ def _place_drafts(
             "conditions": candidate.conditions,
             "actions": candidate.actions,
         }
+        if candidate.timer is not None:
+            raw["timer"] = candidate.timer
         try:
             checked = _checked(Section.rules, raw)
             problem = rules.check_unique(Section.rules, [*items, checked])
@@ -185,9 +187,9 @@ def _checked(section: Section, raw: Mapping[str, Any]) -> dict[str, Any]:
     if section is Section.rules:
         rule = rule_service.parse(
             str(raw.get("name", "")), str(raw.get("event", "")),
-            raw.get("conditions") or [], raw.get("actions") or [],
+            raw.get("conditions") or [], raw.get("actions") or [], raw.get("timer"),
         )  # fmt: skip
-        return {
+        checked: dict[str, Any] = {
             "id": _id(raw.get("id")),
             "name": rule.name,
             "enabled": bool(raw.get("enabled", True)),
@@ -195,6 +197,10 @@ def _checked(section: Section, raw: Mapping[str, Any]) -> dict[str, Any]:
             "conditions": [rule_engine.stored_condition(c) for c in rule.conditions],
             "actions": [rule_engine.stored_action(a) for a in rule.actions],
         }
+        # Only a time-passed rule has a timer: other rules keep the shape they had.
+        if rule.timer is not None:
+            checked["timer"] = rule_engine.stored_timer(rule.timer)
+        return checked
     if section is Section.macros:
         name, steps = macros.parse(str(raw.get("name", "")), raw.get("steps") or [])
         return {
@@ -315,12 +321,14 @@ async def _deploy_rules(s: AsyncSession, caller: Caller, box: Sequence[Any]) -> 
             await rule_service.delete_in(s, caller, old)
     order: list[UUID] = []
     for x in box:
-        rule = rule_service.parse(x["name"], x["event"], x["conditions"], x["actions"])
+        rule = rule_service.parse(
+            x["name"], x["event"], x["conditions"], x["actions"], x.get("timer")
+        )
         row = rows.get(str(x.get("id")))
         if row is None:
             order.append((await rule_service.create_in(s, caller, rule, x["enabled"]))["id"])
             continue
-        if any(row[f] != x[f] for f in rules.FIELDS[Section.rules]):
+        if any(row[f] != x.get(f) for f in rules.FIELDS[Section.rules]):
             await rule_service.change_in(s, caller, row, rule, x["enabled"])
         order.append(row["id"])
     await _reorder(s, caller, Area.rules, "Rule order", order, rule_repo.reorder_rules,

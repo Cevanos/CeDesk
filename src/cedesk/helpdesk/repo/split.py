@@ -109,6 +109,8 @@ async def recompute(session: AsyncSession, ticket_id: UUID, *, first_reply: bool
         ),
         {"t": ticket_id, "first": first_reply},
     )
+    # What time-passed rules count from (migration 0128), kept on insert and delete too.
+    await session.execute(text("SELECT hd_ticket_refresh_reply_anchors(:t)"), {"t": ticket_id})
 
 
 async def insert(

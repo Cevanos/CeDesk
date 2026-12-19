@@ -78,6 +78,69 @@ SETUP_ITEMS: tuple[tuple[str, str, str], ...] = (
         "Not imported. Set them in Settings, so SLA times are counted correctly.",
     ),
 )
+# What one source has that CeDesk can't bring, beyond SETUP_ITEMS (Intercom plan I-8).
+SOURCE_ITEMS: Mapping[str, tuple[tuple[str, str, str, str], ...]] = {
+    "intercom": (
+        (
+            "intercom_workflows",
+            "Intercom workflows",
+            "needs_setup",
+            "Not read by the import. Export each workflow from Intercom and bring the files "
+            "over as disabled Sandbox drafts (Admin: POST /imports/rule-files/intercom); a "
+            "workflow with a step CeDesk can't run is listed with its reasons, never "
+            "approximated. Rebuild the rest by hand.",
+        ),
+        (
+            "intercom_bots",
+            "Fin, bots, Series and outbound messages",
+            "cannot_move",
+            "Not imported. Their messages in past conversations are kept, under the bot's name.",
+        ),
+        (
+            "intercom_settings",
+            "Inbox settings, apps and integrations",
+            "needs_setup",
+            "Not imported: assignment rules, office hours, the Messenger, installed apps and "
+            "custom actions. Set up their CeDesk counterparts by hand.",
+        ),
+        (
+            "intercom_files_mode",
+            "From an export file",
+            "needs_setup",
+            "An export holds what you put in it: Help Center articles, macros, ratings and "
+            "teammates only when their files are added (the upload's report says which are "
+            "missing). It is a one-time import: keeping up with new replies needs the API.",
+        ),
+    ),
+    "gorgias": (
+        (
+            "gorgias_rules",
+            "Rules, automations, SLA policies and settings",
+            "needs_setup",
+            "Not imported: Gorgias has no export of them and the import doesn't read them. "
+            "Recreate them in CeDesk by hand.",
+        ),
+        (
+            "gorgias_files_mode",
+            "From Gorgias ticket exports (files)",
+            "needs_setup",
+            "A metadata-only migration, never a full history: the ticket view export and the "
+            "analytics drill-down export carry ticket details but no message CeDesk can import "
+            "(no internal notes, no attachments, no teams; message text that doesn't say who "
+            "wrote it is left out). Gorgias's macro export brings each macro's reply text as a "
+            "saved reply, without its actions. Help Center articles have no self-serve export. "
+            "It is a one-time import.",
+        ),
+        (
+            "gorgias_account",
+            "One Gorgias account per CeDesk workspace",
+            "needs_setup",
+            "Each CeDesk workspace imports one Gorgias account (by its domain, acme.gorgias.com). "
+            "Another account, a renamed one, or a workspace that already holds two is refused "
+            "until it is checked.",
+        ),
+    ),
+}
 HISTORY_NOTE = (
     "Who changed what on a ticket, and when, isn't copied: each ticket comes with its "
     "current state and its messages."
@@ -140,10 +203,14 @@ def pre_migration_report(
         )  # fmt: skip
     else:
         items.append(
+            # A match is a suggestion: tickets get a team only from the run's `team_map`.
             ReportItem("groups", f"{groups} to teams", "imports", group_count,
-                       "Each one matches a CeDesk team by name.")
+                       "Each one matches a CeDesk team by name. Pick that team for each "
+                       "when you start the import; tickets of a group left without one have "
+                       "no team.")
         )  # fmt: skip
     items += [ReportItem(k, n, "needs_setup", None, note) for k, n, note in SETUP_ITEMS]
+    items += [ReportItem(k, n, st, None, note) for k, n, st, note in SOURCE_ITEMS.get(source, ())]
     items.append(ReportItem("history", "Ticket change history", "cannot_move", None, HISTORY_NOTE))
     return PreMigrationReport(source, items, list(warnings))
 
@@ -175,6 +242,7 @@ class CutoverFacts:
     signed_off_at: datetime | None = None
     signed_off_by: str | None = None  # the Admin's name (None once removed)
     accepted_exceptions: int | None = None
+    counts_unknown: bool = False  # the source's own counts were never obtained
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -191,7 +259,14 @@ def cutover_checks(f: CutoverFacts, now: datetime) -> list[Check]:
     else:
         out.append(Check("import_finished", "problem", "The import is still running."))
 
-    if f.missing:
+    if f.counts_unknown:
+        # Unknown is never "match"; not a problem either: nothing more can be asked for it.
+        out.append(
+            Check("counts_match", "warning",
+                  f"CeDesk couldn't get {name}'s own counts during the import, so it can't "
+                  f"tell whether everything arrived. Compare the totals in {name} by hand.")
+        )  # fmt: skip
+    elif f.missing:
         out.append(
             Check("counts_match", "problem",
                   f"{_plural(f.missing, 'record', 'records')} counted in {name} "

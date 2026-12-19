@@ -83,7 +83,8 @@ async def fail_pending_sends(session: AsyncSession, mailbox: str, error: str) ->
     result = await session.execute(
         text(
             "UPDATE hd_email_out SET status = 'failed', last_error = :error, "
-            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END "
+            "body_text = CASE WHEN sensitive THEN '(removed after sending)' ELSE body_text END, "
+            "body_html = CASE WHEN sensitive THEN NULL ELSE body_html END "
             "WHERE status = 'pending' AND via = 'microsoft' AND from_address = :mailbox "
             "RETURNING id, workspace_id, ticket_id, to_addresses"
         ),

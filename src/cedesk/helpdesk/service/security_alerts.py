@@ -11,6 +11,7 @@ import logging
 from uuid import UUID
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import security as rules
 from cedesk.helpdesk.repo import auth as auth_repo
@@ -78,6 +79,9 @@ class SecurityAlertHandler:
                     cc=[],
                     subject=subject,
                     body=body,
+                    body_html=layout.render_card(
+                        brand=str(workspace["name"]) if workspace else "CeDesk", tag="", text=body
+                    ),
                     header_message_id=hid,
                     in_reply_to=None,
                     references=[],
