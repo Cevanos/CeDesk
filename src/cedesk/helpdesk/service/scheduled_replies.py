@@ -20,7 +20,6 @@ from cedesk.helpdesk.domain.attachments import BLOCKED, EMAIL_TOTAL_MAX, PER_MES
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.placeholders import render
-from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import Status as TicketStatus
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import attachments as attachment_repo
@@ -29,6 +28,7 @@ from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import scheduled_replies as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.scheduled_replies import Row
+from cedesk.helpdesk.service import email as email_service
 from cedesk.helpdesk.service import idempotency, scope
 from cedesk.helpdesk.service import messages as message_service
 from cedesk.helpdesk.service.auth import Sessionmaker, caller_for_member
@@ -47,7 +47,6 @@ NOT_ACCEPTED = "The ticket is not accepted."
 AUTHOR_UNAVAILABLE = "The author can no longer send replies."
 NO_ACCESS = "The author can no longer edit this ticket."
 SEND_FAILED = "The reply could not be sent."
-WEB_FORM_SOURCE = "web_form"
 
 
 def _invalid(exc: rules.RuleError) -> Invalid:
@@ -155,9 +154,7 @@ async def _check_attachments(
             raise Invalid(f"{row['name']} was already sent. Upload it again to send it again.")
         if row["scan_status"] in BLOCKED:
             raise Invalid(f"{row['name']} is blocked (virus scan or erased) and can't be sent.")
-    emailed = (detail["channel"] == "email" or detail["source"] == WEB_FORM_SOURCE) and detail[
-        "source"
-    ] != DEMO_SOURCE
+    emailed, _ = await email_service.reply_delivery(s, detail)
     if emailed and sum(int(row["size"]) for row in rows.values()) > EMAIL_TOTAL_MAX:
         mb = EMAIL_TOTAL_MAX // (1024 * 1024)
         raise Invalid(f"Files on an emailed reply can be at most {mb} MB together.")

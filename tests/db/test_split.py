@@ -234,3 +234,28 @@ async def test_deleting_the_source_keeps_the_split_record(
     row = (await sql(sm, w["ws"], "SELECT source_ticket_id FROM hd_split"))[0]
     assert row["source_ticket_id"] is None
     assert (await client.get(f"{T}/{out['ticket_id']}", headers=w["h"])).status_code == 200
+
+
+async def test_a_split_moves_what_time_passed_rules_count_from(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    """Messages move by UPDATE, which the anchor trigger doesn't see: the split refreshes
+    both tickets (migration 0128)."""
+    sm = app_sessionmaker
+    w = await desk(client, sm)
+    tid, m = await conversation(client, sm, w)
+    q = ("SELECT awaiting_customer_since IS NOT NULL AS waiting, unanswered_since IS NOT NULL "
+         "AS unanswered, "
+         "last_reply_id FROM hd_ticket WHERE id = :t")  # fmt: skip
+    assert await sql(sm, w["ws"], q, t=tid) == [
+        {"waiting": False, "unanswered": True, "last_reply_id": UUID(m["Which order?"])}
+    ]
+    out = ok(await client.post(f"{T}/{tid}/split", headers=w["neha"],
+                               json={"message_ids": [m["Order 7 also"]]}), 201)  # fmt: skip
+    # The source now ends with our reply; the new ticket is an unanswered customer message.
+    assert await sql(sm, w["ws"], q, t=tid) == [
+        {"waiting": True, "unanswered": False, "last_reply_id": UUID(m["Which order?"])}
+    ]
+    assert await sql(sm, w["ws"], q, t=out["ticket_id"]) == [
+        {"waiting": False, "unanswered": True, "last_reply_id": None}
+    ]

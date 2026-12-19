@@ -1,0 +1,30 @@
+[
+  {"id": 101, "name": "Refunds are high", "active": true, "position": 1,
+   "conditions": [{"name": "condition_set_1", "match_type": "all", "properties": [
+     {"resource_type": "ticket", "field_name": "subject_or_description", "operator": "contains", "value": ["refund"]},
+     {"resource_type": "ticket", "field_name": "source", "operator": "in", "value": [1]}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "priority", "value": 3}, {"field_name": "add_tag", "value": ["refund"]}]},
+  {"id": 102, "name": "Billing to the billing team", "active": false, "position": 2,
+   "conditions": [{"name": "condition_set_1", "match_type": "any", "properties": [
+     {"resource_type": "ticket", "field_name": "subject", "operator": "contains", "value": ["invoice"]},
+     {"resource_type": "ticket", "field_name": "subject", "operator": "contains", "value": ["billing"]}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "group_id", "value": 5}, {"field_name": "status", "value": 5}]},
+  {"id": 103, "name": "Tell the CRM", "active": true, "position": 3,
+   "conditions": [{"name": "condition_set_1", "match_type": "all", "properties": [
+     {"resource_type": "ticket", "field_name": "priority", "operator": "in", "value": [4]}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "trigger_webhook", "request_type": "POST",
+                "url": "https://crm.example.com/hook?api_key=sk_live_abcdef123456",
+                "auth_header": {"api_key": "sk_live_abcdef123456"}, "content_type": "JSON"},
+               {"field_name": "responder_id", "value": 5}]},
+  {"id": 104, "name": "Two sets", "active": true, "position": 4,
+   "conditions": [
+     {"name": "condition_set_1", "match_type": "all", "properties": [
+       {"resource_type": "ticket", "field_name": "subject", "operator": "contains", "value": ["a"]}]},
+     {"name": "condition_set_2", "match_type": "all", "properties": [
+       {"resource_type": "ticket", "field_name": "subject", "operator": "contains", "value": ["b"]}]}],
+   "operator": "condition_set_1 OR condition_set_2",
+   "actions": [{"field_name": "priority", "value": 2}]}
+]

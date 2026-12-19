@@ -1,0 +1,4 @@
+[
+ {"id": 7, "name": "Acme Ltd", "domains": ["acme.example", "Acme.co"], "description": "Our oldest customer", "custom_fields": {"industry": "Retail", "account_no": null}},
+ {"id": 8, "name": "Globex", "domains": [], "description": null, "custom_fields": {}}
+]

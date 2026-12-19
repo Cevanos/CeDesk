@@ -13,7 +13,7 @@ import pytest
 from cedesk import egress
 from cedesk.helpdesk.domain import imports as rules
 from cedesk.helpdesk.domain.imports import RateLimited, SourceConnector, SourceError
-from cedesk.helpdesk.service.imports import zendesk
+from cedesk.helpdesk.service.imports import zendesk, zendesk_parse
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "imports" / "zendesk"
 SECRET = "SECRET-TOKEN-123"
@@ -51,6 +51,12 @@ class Desk:
             return httpx.Response(200, json=fx("groups"))
         if path == "/api/v2/ticket_fields.json":
             return httpx.Response(200, json=fx("ticket_fields"))
+        if path in (
+            "/api/v2/user_fields.json",
+            "/api/v2/organization_fields.json",
+            "/api/v2/organizations.json",
+        ):
+            return httpx.Response(200, json=fx(path.rsplit("/", 1)[1][:-5]))
         if path == "/api/v2/users.json":
             return httpx.Response(200, json=fx("users_end_2" if after else "users_end"))
         if path == "/api/v2/users/show_many.json":
@@ -616,3 +622,94 @@ def test_files_on_the_account_host_get_the_oauth_token() -> None:
     got = run(c.fetch(rules.Attachment("x", "https://acme.zendesk.com/attachments/x"), 100))  # type: ignore[attr-defined]
     assert got == b"pdf"
     assert desk.requests[-1].headers["authorization"] == "Bearer tok-1"
+
+
+# Import plan Phase 5: definitions, companies, contact custom values, historical assignee
+
+
+def test_field_definitions_cover_tickets_users_and_organizations() -> None:
+    c = connector()
+    assert isinstance(c, rules.FieldSource) and isinstance(c, rules.CompanySource)
+    defs = {(d.entity, d.key): d for d in run(c.field_definitions())}
+    assert defs[("ticket", "Plan")].kind == "tagger"
+    assert ("plan_gold", "Gold plan") in defs[("ticket", "Plan")].choices
+    assert defs[("contact", "tier")].label == "Customer tier"
+    assert defs[("contact", "account_code")].kind == "regexp"
+    assert defs[("company", "employees")].kind == "integer"
+
+
+def test_companies_keep_domains_description_and_values() -> None:
+    acme, globex = run(connector().companies())
+    assert (acme.name, acme.domains) == ("Acme Ltd", ("acme.example", "acme.co"))
+    assert acme.description == "Oldest customer\n\nPays yearly"
+    assert dict(acme.fields) == {"industry": "Retail", "employees": 120}
+    assert globex.description is None and dict(globex.fields) == {"employees": "many"}
+
+
+def test_contacts_carry_their_custom_values_with_dropdown_labels() -> None:
+    first = run(connector().page("contacts", None))
+    assert dict(first.items[0].attributes) == {
+        "tier": "Gold", "vip_since": "2023-04-01", "account_code": "AC-1",
+    }  # fmt: skip
+
+
+def test_a_ticket_keeps_its_assignees_name() -> None:
+    tickets, _ = all_tickets(connector())
+    named = [t for t in tickets if t.assignee_email]
+    assert named and all(t.assignee_name for t in named)
+
+
+def test_restricted_articles_are_drafts_and_the_solved_time_is_read() -> None:
+    def change(request: httpx.Request) -> httpx.Response | None:
+        path = request.url.path
+        if path == "/api/v2/help_center/articles.json":
+            data = fx("articles")
+            data["articles"][0]["user_segment_id"] = 7
+            return httpx.Response(200, json=data)
+        if path == "/api/v2/incremental/tickets/cursor.json":
+            data = fx("incremental_changed")
+            data["tickets"][0]["status"] = "solved"
+            data["metric_sets"] = [{"ticket_id": 105, "solved_at": "2025-04-01T09:00:00Z"}]
+            return httpx.Response(200, json=data)
+        return None
+
+    c = connector(Desk(change))
+    assert not run(c.page("articles", None)).items[0].published
+    assert isinstance(c, rules.ChangeSource)
+    [ticket] = run(c.changed_tickets(datetime(2025, 5, 1, tzinfo=UTC), None)).items
+    assert ticket.resolved_at == datetime(2025, 4, 1, 9, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ({"author_id": -1, "via": {"channel": "rule", "source": {"rel": "trigger"}}},
+         ("agent", zendesk_parse.SYSTEM_AUTHOR, None)),
+        ({"author_id": -1, "via": {"channel": "system"}},
+         ("agent", zendesk_parse.SYSTEM_AUTHOR, None)),
+        ({"author_id": 55, "via": {"channel": "rule", "source": {"rel": "automation"}}},
+         ("agent", zendesk_parse.SYSTEM_AUTHOR, None)),
+        ({"author_id": 56, "via": {"channel": "web"}}, ("agent", zendesk.DELETED_USER, None)),
+    ],
+)  # fmt: skip
+def test_a_trigger_or_automation_comment_is_named_as_zendesk_not_a_deleted_user(
+    raw: dict[str, Any], want: tuple[str, str, None]
+) -> None:
+    d = zendesk_parse.Directory("acme.zendesk.com", {}, {}, {})
+    assert zendesk_parse.author(d, raw, requester_id=7) == want
+
+
+def test_a_sync_lists_tickets_deleted_at_the_source() -> None:
+    def change(request: httpx.Request) -> httpx.Response | None:
+        if request.url.path == "/api/v2/incremental/tickets/cursor.json":
+            data = fx("incremental_changed")
+            gone = {**data["tickets"][0], "id": 999, "status": "deleted"}
+            data["tickets"] = [*data["tickets"], gone]
+            return httpx.Response(200, json=data)
+        return None
+
+    c = connector(Desk(change))
+    assert isinstance(c, rules.ChangeSource)
+    page = run(c.changed_tickets(datetime(2025, 5, 1, tzinfo=UTC), None))
+    assert "999" not in [t.external_id for t in page.items]
+    assert page.gone == {"999": "deleted"}

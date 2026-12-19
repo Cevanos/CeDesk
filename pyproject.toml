@@ -73,7 +73,10 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-markers = ["db: needs the test Postgres (docker compose up -d db)"]
+markers = [
+    "db: needs the test Postgres (docker compose up -d db)",
+    "slow: minutes long; runs only with CEDESK_SLOW_TESTS=1",
+]
 # python3-saml still calls datetime.utcnow(); nothing for us to change.
 filterwarnings = ["ignore::DeprecationWarning:onelogin.*"]
 

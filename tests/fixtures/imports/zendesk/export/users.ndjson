@@ -1,0 +1,6 @@
+{"id": 1, "name": "Ann Customer", "email": "Ann@Example.org", "role": "end-user", "phone": "+1 555 0100", "organization_id": 801, "active": true, "url": "https://acme.zendesk.com/api/v2/users/1.json"}
+{"id": 2, "name": "Bo", "email": null, "role": "end-user", "phone": null, "organization_id": null, "active": true, "url": "https://acme.zendesk.com/api/v2/users/2.json"}
+{"id": 3, "name": "Cy", "email": "cy@example.org", "role": "end-user", "phone": null, "organization_id": null, "active": true, "url": "https://acme.zendesk.com/api/v2/users/3.json"}
+{"id": 9, "name": "Sam Agent", "email": "sam@acme.test", "role": "admin", "phone": null, "organization_id": null, "active": true, "url": "https://acme.zendesk.com/api/v2/users/9.json"}
+{"id": 10, "name": "Lee Agent", "email": "lee@acme.test", "role": "agent", "phone": null, "organization_id": null, "active": true, "url": "https://acme.zendesk.com/api/v2/users/10.json"}
+{"id": 13, "name": "Former Agent", "email": "former@acme.test", "role": "agent", "phone": null, "organization_id": null, "active": false, "url": "https://acme.zendesk.com/api/v2/users/13.json"}

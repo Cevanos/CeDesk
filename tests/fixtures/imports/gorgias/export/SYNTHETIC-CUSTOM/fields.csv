@@ -1,0 +1,4 @@
+Field ID,Field name,Field type,Object type,Choices
+77,Order number,text,ticket,
+78,VIP level,dropdown,customer,gold;silver;bronze
+79,Order number,number,ticket,

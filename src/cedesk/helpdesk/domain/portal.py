@@ -10,8 +10,11 @@ import hashlib
 import hmac
 import re
 import secrets
+from collections.abc import Sequence
 from datetime import timedelta
 from uuid import UUID
+
+from cedesk.helpdesk.domain import attachments as file_rules
 
 CODE_LIFETIME = timedelta(minutes=10)
 CODE_TRIES = 5  # wrong codes before that code stops working
@@ -238,3 +241,40 @@ def notice_email(contact: str, agent: str, workspace_name: str, label: str, link
         f"Read it and reply here: {link}\n\n"
         f"You'll be asked for a sign-in code sent to this email address.\n"
     )
+
+
+# Files a customer attaches (portal)
+
+FILES_PER_MESSAGE = 5
+FILE_MAX_BYTES = 10 * 1024 * 1024
+FILES_TOTAL_MAX = 20 * 1024 * 1024
+FILES_PER_HOUR = 30  # per customer, a storage guard
+FORM_MAX_BYTES = FILES_TOTAL_MAX + 1024 * 1024  # the files and the form around them
+FORM_PARTS_MAX = FILES_PER_MESSAGE + 10
+BLOCKED_EXTENSIONS = (
+    "exe", "bat", "cmd", "com", "scr", "msi", "js", "vbs", "ps1", "jar", "sh",
+    "hta", "lnk", "pif", "reg", "dll", "wsf", "vbe", "jse", "cpl", "msp", "apk",
+)  # fmt: skip
+
+
+def check_files(
+    files: Sequence[file_rules.ReceivedFile], max_file_bytes: int = FILE_MAX_BYTES
+) -> str | None:
+    """What is wrong with the files a customer sent with a message, in words they can act
+    on; None when they are fine."""
+    if len(files) > FILES_PER_MESSAGE:
+        return f"Attach at most {FILES_PER_MESSAGE} files to one message."
+    total = 0
+    for file in files:
+        name = file_rules.clean_name(file.name)
+        if not file.data:
+            return f"{name} is empty."
+        if len(file.data) > max_file_bytes:
+            return f"{name} is larger than {max_file_bytes // (1024 * 1024)} MB."
+        shown = name.rstrip(". ")  # Windows ignores a trailing dot or space: "a.exe." is a program
+        if "." in shown and shown.rpartition(".")[2].lower() in BLOCKED_EXTENSIONS:
+            return f"{name} can't be attached: this type of file isn't allowed."
+        total += len(file.data)
+    if total > FILES_TOTAL_MAX:
+        return f"Files can be at most {FILES_TOTAL_MAX // (1024 * 1024)} MB together."
+    return None

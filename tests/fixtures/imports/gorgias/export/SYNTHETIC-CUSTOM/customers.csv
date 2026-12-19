@@ -1,0 +1,5 @@
+Customer ID,Name,Email,Notes,VIP level
+1,Ann Lee,ann@example.com,Prefers email,gold
+9,Cy Doe,cy@example.com,Called twice about returns,
+9,Cy Doe (copy),cy@example.com,A second row for the same customer,
+12,Ed No Email,,,silver

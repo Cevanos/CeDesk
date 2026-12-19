@@ -41,7 +41,6 @@ from cedesk.helpdesk.domain import webhooks as webhook_rules
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.automation import RunState
 from cedesk.helpdesk.domain.permissions import Action, Scope
-from cedesk.helpdesk.domain.placeholders import render
 from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import Channel, Priority, Sentiment, Status, carry_over
 from cedesk.helpdesk.repo import auth as auth_repo
@@ -51,7 +50,7 @@ from cedesk.helpdesk.repo import contacts as contact_repo
 from cedesk.helpdesk.repo import rules as rule_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo import webhooks as webhook_repo
-from cedesk.helpdesk.service import children, followers, routing, sla
+from cedesk.helpdesk.service import children, followers, routing, sla, ticket_links
 from cedesk.helpdesk.service import email as email_service
 from cedesk.helpdesk.service.auth import Sessionmaker, member_access
 from cedesk.helpdesk.service.catalog import field_defs
@@ -60,7 +59,7 @@ from cedesk.helpdesk.service.members import require
 
 logger = logging.getLogger("cedesk.automation")
 
-WEB_FORM_SOURCE = "web_form"  # as service/messages.py: web form tickets are emailed
+NO_EMAIL_LINE = "Automatic email not sent: the customer has no email address available."
 WEBHOOK_EVENT = "automation.webhook"
 _ID_SPACE = uuid5(NAMESPACE_URL, "https://cedesk/automation-webhook")
 
@@ -113,8 +112,9 @@ class Pending:
 
 def rule_from_row(row: Mapping[Any, Any]) -> engine.Rule:
     return engine.parse_rule(
-        row["id"], row["name"], row["event"], row["conditions"], row["actions"]
-    )
+        row["id"], row["name"], row["event"], row["conditions"], row["actions"],
+        row.get("timer"),
+    )  # fmt: skip
 
 
 async def enabled_rules(s: AsyncSession, event: engine.Event) -> list[LoadedRule]:
@@ -169,12 +169,40 @@ async def known(s: AsyncSession, conditions: Sequence[engine.Condition],
     hooks = sorted({a.webhook_id for a in actions if isinstance(a, engine.CallWebhook)})
     segments = sorted(engine.segments_named(conditions))
     asks_fields = any(isinstance(c, engine.ContactFieldIs) for c in conditions)
+    named = sorted(engine.rules_named(conditions))
     return engine.Known(
         members=await repo.active_member_ids(s, members) if members else frozenset(),
         webhooks=await repo.ids_in(s, "hd_webhook", hooks) if hooks else frozenset(),
         segments=await repo.ids_in(s, "hd_segment", segments) if segments else frozenset(),
         fields=await repo.field_keys(s) if asks_fields else frozenset(),
+        timers=await rule_timers(s, named) if named else {},
     )
+
+
+async def rule_timers(
+    s: AsyncSession, rule_ids: Sequence[UUID]
+) -> dict[UUID, engine.Anchor | None]:
+    """What each of these rules counts from (None: not a time_passed rule). A rule that
+    no longer exists is left out."""
+    found: dict[UUID, engine.Anchor | None] = {}
+    for row in await repo.rule_timers(s, rule_ids):
+        since = row["timer"].get("since") if isinstance(row["timer"], Mapping) else None
+        try:
+            anchor = engine.Anchor(str(since)) if row["event"] == "time_passed" else None
+        except ValueError:
+            anchor = None
+        found[UUID(str(row["id"]))] = anchor
+    return found
+
+
+async def check_rule_ran(s: AsyncSession, rule: engine.Rule) -> None:
+    """A rule's `rule_ran` conditions must name another time_passed rule that counts
+    from the same kind of moment."""
+    named = sorted(engine.rules_named(rule.conditions))
+    if not named:
+        return
+    for problem in engine.rule_ran_problems(rule, await rule_timers(s, named)):
+        raise Invalid(problem.replace("was deleted", "doesn't exist"))
 
 
 def may_call_webhooks(caller: Caller, actions: Sequence[engine.Action]) -> None:
@@ -279,10 +307,12 @@ async def build_facts(
     now: datetime,
     to_address: str | None = None,
     new_message: str | None = None,
+    anchor_at: datetime | None = None,
 ) -> engine.Facts:
     """What conditions look at. The costly facts are read only when a condition asks.
     Text conditions read the subject and every customer message, except on a customer
-    reply: only `new_message`, so a word said once does not match every later reply."""
+    reply: only `new_message`, so a word said once does not match every later reply.
+    `anchor_at`: the moment a time-passed rule counts from (what `rule_ran` asks about)."""
     ticket_id = detail["id"]
     kinds = {type(c) for c in conditions}
     if event is engine.Event.customer_replied and new_message is not None:
@@ -298,6 +328,15 @@ async def build_facts(
     if engine.TimeSince in kinds:
         last_customer, last_agent = await repo.reply_times(s, ticket_id)
     needs_sla = engine.SlaIn in kinds
+    last_reply_by = None
+    if engine.LastReplyBy in kinds:
+        last_reply_by = reply_by(await repo.last_reply(s, ticket_id))
+    named = sorted(engine.rules_named(conditions))
+    rules_ran = (
+        await repo.ran_for_moment(s, ticket_id, anchor_at, named)
+        if named and anchor_at is not None
+        else frozenset()
+    )
     return engine.Facts(
         text=text or "",
         channel=Channel(detail["channel"]),
@@ -307,7 +346,9 @@ async def build_facts(
             else to_address
         ),
         sentiment=Sentiment(detail["sentiment"]) if detail["sentiment"] else None,
-        sla=sla.state(detail, await sla.config(s)).current.state if needs_sla else None,
+        sla=view.current.state
+        if needs_sla and (view := sla.state(detail, await sla.config(s)))
+        else None,
         contact_vip=bool(detail["contact_vip"]),
         attributes=attributes,
         segments=await segments_of(s, detail["contact_id"], engine.segments_named(conditions)),
@@ -315,7 +356,18 @@ async def build_facts(
         created_at=detail["created_at"],
         last_customer_at=last_customer,
         last_agent_at=last_agent,
+        anchor_at=anchor_at,
+        last_reply_by=last_reply_by,
+        rules_ran=rules_ran,
     )
+
+
+def reply_by(found: tuple[str, bool] | None) -> engine.ReplyBy | None:
+    """The AI: sent by the AI, or a Cevanos chat's AI (`ai`); else a person."""
+    if found is None:
+        return None
+    kind, sent_by_ai = found
+    return engine.ReplyBy.ai if sent_by_ai or kind == "ai" else engine.ReplyBy.human
 
 
 async def build_targets(s: AsyncSession, actions: Sequence[engine.Action]) -> engine.Targets:
@@ -385,8 +437,28 @@ async def blocked(
     depth: int,
     now: datetime,
 ) -> str | None:
+    found = await verdict(
+        s, ticket_id, rule_id=rule_id, flow_id=flow_id, per_hour=per_hour, per_day=per_day,
+        depth=depth, now=now,
+    )  # fmt: skip
+    return found.reason if found else None
+
+
+async def verdict(
+    s: AsyncSession,
+    ticket_id: UUID,
+    *,
+    rule_id: UUID | None = None,
+    flow_id: UUID | None = None,
+    per_hour: int,
+    per_day: int,
+    depth: int,
+    now: datetime,
+) -> guard.Verdict | None:
+    """Why the run may not go ahead, and whether a later try may (`blocked` for the
+    reason alone)."""
     if depth > guard.MAX_DEPTH:
-        return guard.blocked_reason(
+        return guard.verdict(
             at_depth=depth, counts=guard.Counts(0, 0, 0), per_hour=per_hour, per_day=per_day
         )
     day = now - timedelta(days=1)
@@ -399,7 +471,7 @@ async def blocked(
         ),
         last_day=await repo.recent_runs(s, rule_id=rule_id, flow_id=flow_id, since=day),
     )
-    return guard.blocked_reason(at_depth=depth, counts=counts, per_hour=per_hour, per_day=per_day)
+    return guard.verdict(at_depth=depth, counts=counts, per_hour=per_hour, per_day=per_day)
 
 
 def _outward(effects: Sequence[engine.Effect]) -> bool:
@@ -661,14 +733,19 @@ async def carry_out(
     demo = detail["source"] == DEMO_SOURCE
     for effect, who in effects:
         if isinstance(effect, engine.SendEmail):
-            await _send_email(s, workspace_id, detail, effect.body)
+            message_id = await _send_email(s, workspace_id, detail, effect.body)
+            # A rule run links the reply it queued, so its log shows the delivery (a
+            # workflow run's steps are its path, so it doesn't).
+            if message_id is not None and who.kind == "rule":
+                await repo.add_run_email(s, who.run_id, message_id)
         elif isinstance(effect, engine.CallWebhook) and not demo:
             await _queue_webhook(s, workspace_id, detail, effect.webhook_id, who, now)
 
 
 async def _send_email(
     s: AsyncSession, workspace_id: UUID, detail: Mapping[Any, Any], body: str
-) -> None:
+) -> UUID | None:
+    """The automatic reply's message id; None when nothing was sent."""
     _attributes, erased = await repo.contact_state(s, detail["contact_id"])
     if erased:  # nobody to write to (privacy erase)
         await ticket_repo.insert_message(
@@ -676,10 +753,10 @@ async def _send_email(
             body="Automatic email not sent: the customer's data was erased.",
             author_member_id=None, author_name=None,
         )  # fmt: skip
-        return
+        return None
     workspace = await auth_repo.workspace_row(s)
     sender = str(workspace["name"]) if workspace and workspace["name"] else guard.SENDER
-    await post_workspace_reply(s, workspace_id, detail, body, sender)
+    return await post_workspace_reply(s, workspace_id, detail, body, sender, automatic=True)
 
 
 async def post_workspace_reply(
@@ -689,29 +766,40 @@ async def post_workspace_reply(
     text: str,
     sender_name: str,
     *,
+    automatic: bool,
     ai_label: str | None = None,
 ) -> UUID:
-    """A reply from the workspace (an automation, auto-close's notice), sent the way an
-    agent's reply is: emailed on email and web-form tickets (never demo ones), and through
-    the outbox to the portal and the Cevanos chat. It does not stop the first-reply SLA
-    clock: no person answered."""
-    body = render(
-        text,
-        customer_name=str(detail["contact_name"]),
-        agent_name=sender_name,
-        fields=detail["fields"],
-    )
+    """A reply from the workspace (an automation, auto-close's notice, the AI on its own),
+    sent the way an agent's reply is (`email.reply_delivery`; an `automatic` one also on
+    other tickets, to the customer's registered address; never demo ones), and
+    through the outbox to the portal and the Cevanos chat. It does not stop the
+    first-reply SLA clock: no person answered. `automatic`: an automation wrote it (not the
+    AI answering), so it never starts or restarts a timer rule's clock."""
+    body = await ticket_links.fill(s, text, detail, sender_name)
     message_id = await ticket_repo.insert_message(
         s, workspace_id=workspace_id, ticket_id=detail["id"], kind="agent", body=body,
-        author_member_id=None, author_name=sender_name[:120],
+        author_member_id=None, author_name=sender_name[:120], automatic=automatic,
     )  # fmt: skip
-    emailed = (detail["channel"] == "email" or detail["source"] == WEB_FORM_SOURCE) and detail[
-        "source"
-    ] != DEMO_SOURCE
+    emailed, not_emailed = await email_service.reply_delivery(s, detail)
+    if not_emailed:  # an imported ticket that must not or can't be emailed
+        await ticket_repo.insert_message(
+            s, workspace_id=workspace_id, ticket_id=detail["id"], kind="system",
+            body=not_emailed, author_member_id=None, author_name=None,
+        )  # fmt: skip
+    elif automatic and not emailed and detail["source"] != DEMO_SOURCE:
+        emailed = True
+        _attributes, erased = await repo.contact_state(s, detail["contact_id"])
+        if erased or not str(detail["contact_email"] or "").strip():
+            await ticket_repo.insert_message(
+                s, workspace_id=workspace_id, ticket_id=detail["id"], kind="system",
+                body=NO_EMAIL_LINE, author_member_id=None, author_name=None,
+            )  # fmt: skip
+            emailed = False
     if emailed:
         await email_service.queue_reply(
-            s, workspace_id, detail, message_id, body, sender_name, ai_label=ai_label
-        )
+            s, workspace_id, detail, message_id, body, sender_name,
+            ai_label=ai_label, automatic=automatic,
+        )  # fmt: skip
     await outbox.add(
         s,
         workspace_id,

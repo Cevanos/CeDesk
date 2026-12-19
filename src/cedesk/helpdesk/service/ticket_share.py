@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import portal as portal_rules
 from cedesk.helpdesk.domain import ticket_share as rules
 from cedesk.helpdesk.domain.audit import Area
@@ -175,6 +176,11 @@ async def _send_invite(
     header_id = rules.notice_header_id(ticket_id, contact_id, now.date(), sender.address)
     if await portal_repo.notice_queued(s, header_id):
         return  # one per ticket and person per day
+    text = rules.invite_email(
+        str(workspace["name"]),
+        ticket_label,
+        portal_rules.ticket_link(base_url, str(workspace["slug"]), ticket_id),
+    )
     await email_repo.enqueue(
         s,
         customer.workspace_id,
@@ -187,11 +193,8 @@ async def _send_invite(
         to=[address],
         cc=[],
         subject=rules.invite_subject(ticket_label),
-        body=rules.invite_email(
-            str(workspace["name"]),
-            ticket_label,
-            portal_rules.ticket_link(base_url, str(workspace["slug"]), ticket_id),
-        ),
+        body=text,
+        body_html=layout.render_card(brand=str(workspace["name"]), tag=ticket_label, text=text),
         header_message_id=header_id,
         in_reply_to=None,
         references=[],

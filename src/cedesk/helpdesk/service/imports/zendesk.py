@@ -43,7 +43,8 @@ Endpoints (all GET but the token request):
 - replies: `/api/v2/macros.json?active=true`, those with a `comment_value` action.
 
 Decisions:
-- tickets with status `deleted` are skipped (the export includes them);
+- tickets with status `deleted` are skipped (the export includes them); on a sync their CeDesk
+  copy is closed with a note;
 - a comments request that answers 404 (archived or deleted since) keeps the ticket, with its
   description as its one customer message, noted `incomplete` (P0-2);
 - a ticket's history is read up to `_HISTORY_PAGES` pages of 100 comments (1,000,000); past
@@ -63,7 +64,8 @@ Decisions:
 - custom fields keep 0 and false (C5); a dropdown's or multi-select's stored tag is shown as
   its option's label (`custom_field_options` `value` -> `name`);
 - CSAT: good -> 5, bad -> 1, offered/unoffered -> none;
-- `resolved_at` is `updated_at` for solved/closed tickets (the export has no solved time);
+- `resolved_at` of a solved or closed ticket is the sideloaded `metric_sets.solved_at`, else
+  `updated_at` (an export file has no solved time);
 - also kept: `type` -> `ticket_type`; `collaborator_ids` + `email_cc_ids` -> `cc` and
   `follower_ids` -> `followers` (as emails); `problem_id` -> a `parent` link (an incident's
   problem); `due_at` (a task's due date) -> `sla_due_at`; the agent URL
@@ -100,11 +102,11 @@ token is accepted on `content_url` downloads like an API token; the incremental 
 10 requests per minute.
 """
 
+import dataclasses
 import hashlib
 import re
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -122,33 +124,37 @@ from cedesk.helpdesk.domain.imports import (
     Category,
     Contact,
     Counts,
-    Csat,
     Group,
-    Link,
-    Message,
     Page,
+    RateLimited,
     RecordGone,
     Reply,
+    SourceCompany,
     SourceConnector,
     SourceError,
+    SourceField,
     SourceRules,
     Ticket,
 )
+from cedesk.helpdesk.service.imports import zendesk_parse as parse
 from cedesk.helpdesk.service.imports.http import SourceHttp, basic, bearer, segment, when
+from cedesk.helpdesk.service.imports.zendesk_parse import (
+    AGENT_ROLES,
+    DELETED_USER,
+    STATUS_MAP,
+    UNKNOWN_ROLE,
+    Directory,
+    as_int,
+)
+
+__all__ = ["DELETED_USER", "STATUS_MAP", "ZendeskConnector", "auth_from", "make"]
 
 LABEL = "Zendesk"
-STATUS_MAP = {
-    "new": "open", "open": "open", "pending": "pending", "hold": "pending",
-    "solved": "resolved", "closed": "resolved",
-}  # fmt: skip
-_AGENT_ROLES = ("agent", "admin")
-_UNKNOWN_ROLE = "unknown"  # a user Zendesk returns nothing for, even with include_deleted
-DELETED_USER = "Deleted user"
 _SIZE = rules.PAGE_MAX
 _HISTORY_PAGES = 10_000  # comments pages of one ticket (x100): a safety limit, counted if hit
 _LIST_PAGES = 100_000  # small lists are read to their end; this only stops a looping cursor
 _BATCH = 100  # show_many takes at most 100 ids
-_SKIPPED_STATUS = "deleted"
+_SKIPPED_STATUS = parse.SKIPPED_STATUS
 TOKEN_PATH = "/oauth/tokens"  # noqa: S105 (a URL path, not a secret)
 TOKEN_SCOPE = "read"  # noqa: S105 (an OAuth scope name, not a secret)
 TOKEN_MARGIN = 120  # seconds before expiry at which the token is fetched again
@@ -163,21 +169,6 @@ WHERE = (
 # Access tokens got with client credentials, kept for this process: sha256(host, id, secret)
 # -> (token, monotonic time it is fetched again). Never logged.
 _TOKENS: dict[str, tuple[str, float]] = {}
-
-
-@dataclass(frozen=True)
-class _User:
-    name: str
-    email: str | None
-    role: str
-    phone: str | None = None
-    organization_id: int | None = None
-
-
-@dataclass(frozen=True)
-class _Field:
-    title: str
-    options: Mapping[str, str] = field(default_factory=dict)  # stored tag -> label
 
 
 def _after(data: Any) -> str | None:
@@ -202,46 +193,6 @@ def _text(value: Any) -> str:
 
 def _plain(html: str) -> str:
     return re.sub(r"[ \t]+", " ", re.sub(r"<[^>]+>", "", re.sub(r"<br\s*/?>|</p>", "\n", html)))
-
-
-def _channel(raw: str | None) -> str:
-    low = (raw or "").lower()
-    if low.startswith(("sunshine_conversations", "native_messaging")):
-        return "chat"
-    if low in ("web_widget", "help_center", "mobile", "mobile_sdk"):
-        return "web"
-    return rules.channel(low)
-
-
-def _int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _obj(value: Any) -> Mapping[str, Any]:
-    return value if isinstance(value, Mapping) else {}
-
-
-def _address(value: Any) -> str | None:
-    """An email address from `via.source` data: a string, or an object with `address`."""
-    if isinstance(value, Mapping):
-        value = value.get("address")
-    if isinstance(value, str) and "@" in value:
-        return value.strip().lower()
-    return None
-
-
-def _addresses(values: Any) -> list[str]:
-    out: list[str] = []
-    for item in values if isinstance(values, list) else []:
-        found = _address(item)
-        if found and found not in out:
-            out.append(found)
-    return out
 
 
 def _now() -> float:
@@ -345,10 +296,15 @@ class ZendeskConnector:
         self._token_http = SourceHttp(
             host, headers={}, guard=guard, transport=transport, label=LABEL
         )
-        self._users: dict[int, _User] = {}
+        self._users: dict[int, parse.User] = {}
         self._orgs: dict[int, str] = {}
-        self._fields: dict[int, _Field] | None = None
+        self._fields: dict[int, parse.Field] | None = None
+        self._defs: list[SourceField] | None = None
         self.failures = rules.RecordFailures()  # tickets that keep failing (P0-2)
+
+    def _directory(self, fields: Mapping[int, parse.Field] | None = None) -> Directory:
+        """What the shared mapping looks up: this connector's caches (filled by API calls)."""
+        return Directory(self._host, self._users, self._orgs, fields or self._fields or {})
 
     # Calls
 
@@ -390,7 +346,7 @@ class ZendeskConnector:
 
     async def check(self) -> AccountInfo:
         me = (await self._get("/api/v2/users/me.json")).get("user") or {}
-        if me.get("role") not in _AGENT_ROLES:
+        if me.get("role") not in AGENT_ROLES:
             raise SourceError(
                 "These credentials belong to an end-user. Use an agent's or an Admin's.",
                 permanent=True,
@@ -480,19 +436,49 @@ class ZendeskConnector:
 
     def _keep_orgs(self, data: Any) -> None:
         for org in (data.get("organizations") if isinstance(data, Mapping) else None) or []:
-            oid = _int(org.get("id")) if isinstance(org, Mapping) else None
+            oid = as_int(org.get("id")) if isinstance(org, Mapping) else None
             if oid is not None and org.get("name"):
                 self._orgs[oid] = str(org["name"])
 
-    def _contact(self, external_id: str, user: _User | None, org_id: Any = None) -> Contact:
-        oid = (user.organization_id if user else None) or _int(org_id)
-        return Contact(
-            external_id,
-            user.email if user else None,
-            (user.name if user else "") or "Unknown",
-            phone=user.phone if user else None,
-            organization=self._orgs.get(oid) if oid is not None else None,
-        )
+    def _contact(self, external_id: str, user: parse.User | None) -> Contact:
+        return parse.contact(self._directory(), external_id, user)
+
+    # Phase 5: field definitions, companies, contact custom values
+
+    async def field_definitions(self) -> list[SourceField]:
+        """Ticket, user and organization fields (`/ticket_fields`, `/user_fields`,
+        `/organization_fields`). A list the key may not read is left out."""
+        if self._defs is None:
+            found: list[SourceField] = []
+            for path, key, make in (
+                ("/api/v2/ticket_fields.json", "ticket_fields", parse.ticket_field),
+                ("/api/v2/user_fields.json", "user_fields",
+                 lambda r: parse.custom_field("contact", r)),
+                ("/api/v2/organization_fields.json", "organization_fields",
+                 lambda r: parse.custom_field("company", r)),
+            ):  # fmt: skip
+                try:
+                    rows = await self._list(path, key)
+                except SourceError as exc:
+                    if not exc.permanent or isinstance(exc, RateLimited):
+                        raise
+                    continue
+                found += [make(r) for r in rows if isinstance(r, Mapping) and "id" in r]
+            self._defs = found
+        return self._defs
+
+    async def _defs_of(self, entity: str) -> dict[str, SourceField]:
+        return {f.key: f for f in await self.field_definitions() if f.entity == entity}
+
+    async def companies(self) -> list[SourceCompany]:
+        defs = await self._defs_of("company")
+        try:  # a key that may not list organizations gets none, never a stopped run
+            rows = await self._list("/api/v2/organizations.json", "organizations")
+        except SourceError as exc:
+            if isinstance(exc, RateLimited) or not exc.permanent:
+                raise
+            return []
+        return [parse.company(r, defs) for r in rows if isinstance(r, Mapping) and "id" in r]
 
     async def _contacts(self, cursor: Mapping[str, Any] | None) -> Page[Contact]:
         data = await self._get(
@@ -506,9 +492,12 @@ class ZendeskConnector:
         )
         self._keep_orgs(data)
         items = []
+        defs = await self._defs_of("contact")
         for raw in data.get("users") or []:
             user = self._remember(raw)
-            items.append(self._contact(str(raw["id"]), user))
+            found = self._contact(str(raw["id"]), user)
+            values = parse.custom_values(raw.get("user_fields"), defs)
+            items.append(dataclasses.replace(found, attributes=values) if values else found)
         token = _after(data)
         return Page(items, {"after": token} if token else None)
 
@@ -542,7 +531,12 @@ class ZendeskConnector:
                     title=rules.subject(raw.get("title")),
                     body=markdown.from_html(str(raw.get("body") or "")),
                     category=category,
-                    published=not raw.get("draft", False),
+                    # Restricted to some users: a draft here, never public.
+                    published=not (
+                        raw.get("draft")
+                        or raw.get("user_segment_id")
+                        or raw.get("user_segment_ids")
+                    ),
                 )
             )
         token = _after(data)
@@ -594,10 +588,12 @@ class ZendeskConnector:
             params = dict(first)
         data = await self._get(
             "/api/v2/incremental/tickets/cursor.json",
-            {**params, "per_page": _SIZE, "include": "organizations"},
+            {**params, "per_page": _SIZE, "include": "organizations,metric_sets"},
         )
         self._keep_orgs(data)
-        raw_tickets = [t for t in data.get("tickets") or [] if t.get("status") != _SKIPPED_STATUS]
+        listed = data.get("tickets") or []
+        gone = {str(t["id"]): "deleted" for t in listed if t.get("status") == _SKIPPED_STATUS}
+        raw_tickets = [t for t in listed if t.get("status") != _SKIPPED_STATUS]
         fields = await self._ticket_fields()
         comments: dict[int, list[Mapping[str, Any]]] = {}
         for t in raw_tickets:
@@ -609,13 +605,21 @@ class ZendeskConnector:
         raw_tickets = [t for t in raw_tickets if int(t["id"]) in comments]
         ids: set[int] = set()
         for t in raw_tickets:
-            ids.update(_people(t))
-            ids.update(i for c in comments[int(t["id"])] if (i := _int(c.get("author_id"))))
+            ids.update(parse.people(t))
+            ids.update(i for c in comments[int(t["id"])] if (i := as_int(c.get("author_id"))))
         await self._resolve(ids)
-        items = [self._ticket(t, comments[int(t["id"])], fields) for t in raw_tickets]
+        d = self._directory(fields)
+        solved = {
+            as_int(m.get("ticket_id")): when(m.get("solved_at"))
+            for m in data.get("metric_sets") or []
+        }
+        items = [
+            parse.ticket(d, t, comments[int(t["id"])], self.failures, solved.get(int(t["id"])))
+            for t in raw_tickets
+        ]
         after = data.get("after_cursor")
         done = bool(data.get("end_of_stream")) or not after
-        return Page(items, None if done else {"cursor": str(after)})
+        return Page(items, None if done else {"cursor": str(after)}, gone)
 
     async def _comments(self, ticket_id: int) -> list[Mapping[str, Any]]:
         out: list[Mapping[str, Any]] = []
@@ -646,178 +650,15 @@ class ZendeskConnector:
             )  # fmt: skip
         return out
 
-    def _emails(self, ids: Any) -> list[str]:
-        out: list[str] = []
-        for raw in ids if isinstance(ids, list) else []:
-            uid = _int(raw)
-            user = self._users.get(uid) if uid is not None else None
-            if user is not None and user.email and user.email not in out:
-                out.append(user.email)
-        return out
-
-    def _ticket(
-        self,
-        raw: Mapping[str, Any],
-        comments: Sequence[Mapping[str, Any]],
-        fields: Mapping[int, _Field],
-    ) -> Ticket:
-        tid = str(raw["id"])
-        first_comment = when(comments[0].get("created_at")) if comments else None
-        created = rules.dated(
-            self.failures, "ticket", tid,
-            when(raw.get("created_at")), when(raw.get("updated_at")), first_comment,
-        )  # fmt: skip
-        updated = when(raw.get("updated_at"))
-        raw_status = str(raw.get("status") or "")
-        requester_id = _int(raw.get("requester_id"))
-        requester = self._users.get(requester_id) if requester_id else None
-        contact = self._contact(str(requester_id or 0), requester, raw.get("organization_id"))
-        messages = [
-            m for c in comments if (m := self._message(c, created, requester_id)) is not None
-        ]
-        if not messages and raw.get("description"):
-            messages = [Message("customer", rules.body(raw["description"]), created)]
-        assignee_id = _int(raw.get("assignee_id"))
-        assignee = self._users.get(assignee_id) if assignee_id else None
-        cc = self._emails(raw.get("collaborator_ids"))
-        cc += [e for e in self._emails(raw.get("email_cc_ids")) if e not in cc]
-        problem = _int(raw.get("problem_id"))
-        return Ticket(
-            external_id=tid,
-            subject=rules.subject(raw.get("subject") or raw.get("raw_subject")),
-            status=raw_status,
-            created_at=created,
-            requester=contact,
-            messages=messages,
-            priority=raw.get("priority"),
-            channel=_channel((raw.get("via") or {}).get("channel")),
-            group_id=str(raw["group_id"]) if raw.get("group_id") else None,
-            assignee_email=assignee.email if assignee else None,
-            tags=[str(t) for t in raw.get("tags") or []],
-            fields=self._field_values(raw.get("custom_fields"), fields),
-            updated_at=updated,
-            resolved_at=updated if rules.status(raw_status, STATUS_MAP) == "resolved" else None,
-            csat=self._csat(raw.get("satisfaction_rating")),
-            ticket_type=str(raw["type"]) if raw.get("type") else None,
-            source_url=f"https://{self._host}/agent/tickets/{segment(tid)}",
-            cc=cc,
-            followers=self._emails(raw.get("follower_ids")),
-            links=[Link("parent", str(problem))] if problem else [],
-            sla_due_at=when(raw.get("due_at")),
-        )
-
-    @staticmethod
-    def _field_values(raw: Any, fields: Mapping[int, _Field]) -> dict[str, Any]:
-        """Custom field values under their titles. 0 and False are values (C5); only None
-        and "" are left out. A dropdown's stored tag becomes its option's label."""
-        out: dict[str, Any] = {}
-        for cf in raw if isinstance(raw, list) else []:
-            fid = _int(cf.get("id")) if isinstance(cf, Mapping) else None
-            found = fields.get(fid) if fid is not None else None
-            if found is None:
-                continue
-            value = cf.get("value")
-            if isinstance(value, list):
-                value = ", ".join(found.options.get(str(v), str(v)) for v in value)
-            elif isinstance(value, str) and value in found.options:
-                value = found.options[value]
-            if value is None or value == "":
-                continue
-            out[found.title] = value
-        return out
-
-    def _author(
-        self, raw: Mapping[str, Any], requester_id: int | None
-    ) -> tuple[str, str | None, str | None]:
-        """(kind for a public comment, author name, author email). See the module docstring
-        for how a user Zendesk returned nothing for is placed (C14)."""
-        author_id = _int(raw.get("author_id"))
-        user = self._users.get(author_id) if author_id is not None else None
-        if user is not None and user.role != _UNKNOWN_ROLE:
-            kind = "agent" if user.role in _AGENT_ROLES else "customer"
-            return kind, user.name or None, user.email
-        via = _obj(raw.get("via"))
-        sender = _address(_obj(via.get("source")).get("from"))
-        if author_id is not None and author_id == requester_id:
-            return "customer", None, sender
-        if str(via.get("channel") or "") == "email":
-            return "customer", None, sender
-        return "agent", DELETED_USER, None
-
-    def _message(
-        self, raw: Mapping[str, Any], fallback: datetime, requester_id: int | None
-    ) -> Message | None:
-        at = rules.first_date(when(raw.get("created_at"))) or fallback
-        text = rules.body(raw.get("plain_body") or raw.get("body"))
-        attachments = self._attachments(raw.get("attachments"))
-        if not text and not attachments:
-            rules.loss("message_without_text")
-            return None
-        kind, name, email = self._author(raw, requester_id)
-        if raw.get("public") is False:
-            kind = "note"
-        source = _obj(_obj(raw.get("via")).get("source"))
-        to_part, from_part = _obj(source.get("to")), _obj(source.get("from"))
-        to = [a for a in [_address(to_part.get("address"))] if a]
-        to += [a for a in _addresses(from_part.get("original_recipients")) if a not in to]
-        return Message(
-            kind=kind,
-            body=text,
-            created_at=at,
-            external_id=str(raw["id"]) if raw.get("id") is not None else None,
-            author_name=name,
-            author_email=email,
-            attachments=attachments,
-            to=to,
-            cc=_addresses(to_part.get("email_ccs")),
-        )
-
-    @staticmethod
-    def _attachments(raw: Any) -> list[Attachment]:
-        out: list[Attachment] = []
-        for item in raw if isinstance(raw, list) else []:
-            if not isinstance(item, Mapping):
-                continue
-            url = str(item.get("content_url") or "")
-            if not url.startswith("https://"):
-                continue
-            size = item.get("size")
-            out.append(
-                Attachment(
-                    name=str(item.get("file_name") or "file"),
-                    url=url,
-                    size=size if isinstance(size, int) and not isinstance(size, bool) else None,
-                    mime=str(item["content_type"]) if item.get("content_type") else None,
-                )
-            )
-        return out
-
     async def fetch(self, attachment: Attachment, limit: int) -> bytes | None:
         """The credentials go only to the account's host; a file served elsewhere is read
         without them (`SourceHttp.download`)."""
         return await (await self._api()).download(attachment.url, limit)
 
-    @staticmethod
-    def _csat(raw: Any) -> Csat | None:
-        if not isinstance(raw, Mapping):
-            return None
-        score = str(raw.get("score") or "")
-        if score.startswith("good"):
-            return Csat(5, raw.get("comment") or None)
-        if score.startswith("bad"):
-            return Csat(1, raw.get("comment") or None)
-        return None  # offered / unoffered
-
     # Users and fields
 
-    def _remember(self, raw: Mapping[str, Any]) -> _User:
-        user = _User(
-            str(raw.get("name") or ""),
-            (str(raw["email"]).strip().lower() if raw.get("email") else None),
-            str(raw.get("role") or "end-user"),
-            phone=str(raw["phone"]).strip() if raw.get("phone") else None,
-            organization_id=_int(raw.get("organization_id")),
-        )
+    def _remember(self, raw: Mapping[str, Any]) -> parse.User:
+        user = parse.user_of(raw)
         self._users[int(raw["id"])] = user
         return user
 
@@ -836,34 +677,15 @@ class ZendeskConnector:
             for raw in data.get("users") or []:
                 self._remember(raw)
             for i in batch:
-                self._users.setdefault(i, _User("", None, _UNKNOWN_ROLE))
+                self._users.setdefault(i, parse.User("", None, UNKNOWN_ROLE))
 
-    async def _ticket_fields(self) -> dict[int, _Field]:
+    async def _ticket_fields(self) -> dict[int, parse.Field]:
         if self._fields is None:
-            found: dict[int, _Field] = {}
+            found: dict[int, parse.Field] = {}
             for f in await self._list("/api/v2/ticket_fields.json", "ticket_fields"):
-                options = {
-                    str(o["value"]): str(o.get("name") or o["value"])
-                    for o in f.get("custom_field_options") or []
-                    if isinstance(o, Mapping) and o.get("value") is not None
-                }
-                found[int(f["id"])] = _Field(
-                    str(f.get("title") or f.get("raw_title") or f["id"]), options
-                )
+                found[int(f["id"])] = parse.field_of(f)
             self._fields = found
         return self._fields
-
-
-def _people(raw: Mapping[str, Any]) -> set[int]:
-    """Every user id a ticket names: requester, assignee, CCs, followers."""
-    out: set[int] = set()
-    for key in ("requester_id", "assignee_id"):
-        if uid := _int(raw.get(key)):
-            out.add(uid)
-    for key in ("collaborator_ids", "email_cc_ids", "follower_ids"):
-        values = raw.get(key)
-        out.update(i for v in (values if isinstance(values, list) else []) if (i := _int(v)))
-    return out
 
 
 def auth_from(credentials: Mapping[str, str]) -> _Auth:

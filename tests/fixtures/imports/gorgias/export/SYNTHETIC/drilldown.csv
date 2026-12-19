@@ -1,0 +1,4 @@
+﻿A link to the ticket,Ticket ID,Initial channel,Last used integration name,Last used integration type,Created by an agent,Subject,Creation date,Closed date,Survey score,Assignee name,Assignee email,Customer email,Customer name,First response time,Resolution time,Messages sent during the period,Ticket handle time,Message text
+https://acme.gorgias.com/app/ticket/300,300,chat,Chat,chat,false,Return label,2025-04-01T09:00:00+02:00,2025-04-02T09:00:00+02:00,4,Old Agent,old.agent@acme.com,cy@example.com,Cy Doe,00:10:00,24:00:00,2,00:12:00,I need a return label
+https://acme.gorgias.com/app/ticket/300,300,chat,Chat,chat,false,Return label,2025-04-01T09:00:00+02:00,2025-04-02T09:00:00+02:00,4,Old Agent,old.agent@acme.com,cy@example.com,Cy Doe,00:10:00,24:00:00,2,00:12:00,Here it is
+https://acme.gorgias.com/app/ticket/302,302,email,,,false,Only in analytics,2025-04-06 12:00:00,,,,,di@example.com,Di,,,1,00:01:00,Hello?

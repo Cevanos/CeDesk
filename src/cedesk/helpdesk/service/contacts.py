@@ -8,6 +8,8 @@ notes (2.2), attribute values (2.3) and the activity timeline (2.7).
 - Attribute values: the right to change ticket fields (`change_fields`), as the
   customer's name and VIP flag. Checked against the workspace's contact fields.
 - Adding a customer by hand (without a ticket): `change_fields` too; the email is the key.
+- Changing a customer's email: `merge_contacts`, as whoever holds the address gets the
+  customer's portal access.
 - Audit entries name the contact by id and hold no customer words: a note's text and an
   attribute's value never go into the log (it can't be changed later, md S11).
 - The timeline's ticket items follow the caller's team scope (a team-only role sees only
@@ -20,9 +22,11 @@ from datetime import date, datetime
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import campaigns as campaign_rules
 from cedesk.helpdesk.domain import companies as company_rules
 from cedesk.helpdesk.domain import contact_fields as field_rules
 from cedesk.helpdesk.domain import contacts as rules
@@ -32,11 +36,13 @@ from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.contact_fields import ContactField, ContactFieldKind
 from cedesk.helpdesk.domain.contacts import ContactFilters, ContactSort
 from cedesk.helpdesk.domain.paging import CursorError
-from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.permissions import Action, Scope
 from cedesk.helpdesk.domain.portal import normalise_email
+from cedesk.helpdesk.repo import campaigns as campaign_repo
 from cedesk.helpdesk.repo import companies as company_repo
 from cedesk.helpdesk.repo import contact_fields as field_repo
 from cedesk.helpdesk.repo import contacts as repo
+from cedesk.helpdesk.repo import portal as portal_repo
 from cedesk.helpdesk.repo.contacts import Row
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service import scope as scope_rules
@@ -46,6 +52,13 @@ from cedesk.helpdesk.service.members import require
 
 NOT_FOUND = "Customer not found."
 NOTE_NOT_FOUND = "Note not found."
+TEAM_LIMITED = "Your role is limited to one team, so it can't change a customer's email."
+WRONG_ADDRESS = "Not sent: the customer's old address was wrong."
+EMAIL_CHANGED = "The customer's email address changed."
+EMAIL_RACE = "This customer or address changed just now. Reload and try again."
+# The person's own choice (or an Admin's about them) follows them to a new address; a
+# bounce is about the old address only.
+CARRIED_SUPPRESSIONS = ("unsubscribed", "complaint", "manual")
 LATEST_NOTES = 5
 
 
@@ -341,6 +354,83 @@ async def create_contact(
         )
         latest = await repo.notes(s, contact_id, after=None, limit=LATEST_NOTES)
         return ContactDetail(await _get(s, contact_id), defs, latest)
+
+
+async def change_email(
+    sm: Sessionmaker, caller: Caller, contact_id: UUID, *, email: str, keep_old_address: bool
+) -> ContactDetail:
+    """Gives the customer another main address. `keep_old_address`: they moved, so mail
+    from the old one still finds them and queued emails go out as written; otherwise it was
+    wrong, is dropped, and emails still waiting go to the new one. Their portal sign-ins
+    end, and campaign emails still waiting are skipped. Not for a team-limited role: the
+    address opens all the customer's tickets in the portal, other teams' too."""
+    require(caller, Action.merge_contacts)
+    if caller.access.scope is not Scope.all:
+        raise Forbidden(TEAM_LIMITED)
+    address = normalise_email(email)
+    if address is None:
+        raise Invalid("Enter a valid email address.")
+    if address.endswith(rules.ERASED_DOMAIN):
+        raise Invalid("This address can't be used.")
+    try:
+        async with workspace_session(sm, caller.workspace_id) as s:
+            old = str((await _get(s, contact_id))["email"])
+            # The portal's sign-in takes these locks before it touches the contact, so
+            # they come first here too.
+            for one in sorted({old, address}):
+                await portal_repo.lock_email(s, caller.workspace_id, one)
+            contact = await _get(s, contact_id, lock=True)
+            if contact["erased_at"] is not None:
+                raise Invalid("This customer was erased.")
+            if contact["email"] != old:
+                raise Conflict(EMAIL_RACE)
+            if address != old:
+                await _move_email(s, caller, contact_id, old, address, keep_old_address)
+            latest = await repo.notes(s, contact_id, after=None, limit=LATEST_NOTES)
+            return ContactDetail(await _get(s, contact_id), await fields(s), latest)
+    except IntegrityError as exc:  # a ticket or an email made a contact with it just now
+        raise Conflict(EMAIL_RACE) from exc
+
+
+async def _move_email(
+    s: AsyncSession, caller: Caller, contact_id: UUID, old: str, new: str, keep_old: bool
+) -> None:
+    ws = caller.workspace_id
+    found = (await repo.by_emails(s, [new])).get(new)
+    if found is not None and found["id"] != contact_id:
+        raise _exists(found["id"])
+    await repo.delete_alias(s, contact_id, new)  # one of their own addresses, now the main one
+    await repo.set_email(s, contact_id, new)
+    if keep_old:
+        await repo.add_alias(s, ws, contact_id, old)
+    else:
+        await repo.expire_survey_links(s, contact_id)
+        await repo.redirect_ticket_emails(s, contact_id, old, new, WRONG_ADDRESS)
+    await repo.end_portal_access(s, contact_id, old)
+    old_hash = campaign_rules.email_hash(ws, old)
+    for entry in await campaign_repo.suppressions_for_hashes(s, [old_hash]):
+        if entry["reason"] in CARRIED_SUPPRESSIONS:
+            await campaign_repo.suppress(
+                s,
+                ws,
+                email_hash=campaign_rules.email_hash(ws, new),
+                email=new,
+                reason=entry["reason"],
+                source=entry["source"],
+                campaign_id=entry["campaign_id"],
+                created_by=entry["created_by"],
+            )
+    await campaign_repo.skip_queued(s, contact_id, EMAIL_CHANGED)
+    # Never an address (customer data, md S11).
+    await audit.record(
+        s,
+        caller,
+        Area.contacts,
+        "email_changed",
+        contact_target(contact_id),
+        target_id=contact_id,
+        detail={"kept_old": keep_old},
+    )
 
 
 # ---- notes ----------------------------------------------------------------------------

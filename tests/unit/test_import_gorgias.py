@@ -228,7 +228,10 @@ def test_changed_tickets_ask_newest_first_and_stop_at_an_older_one() -> None:
     page = run(c.changed_tickets(SINCE, None))
     assert seen[0].url.path == "/api/tickets"
     assert seen[0].url.params["order_by"] == "updated_datetime:desc"
+    assert seen[0].url.params["limit"] == str(gorgias.TICKET_LIMIT)  # fits one rate window
     assert [t.external_id for t in page.items] == ["200"]  # spam skipped, 202 and 203 too old
+    assert page.gone == {"201": "spam"}  # so the sync resolves the copy imported before
+    assert "trashed" not in seen[0].url.params  # trashed ones are listed, to be resolved too
     assert page.cursor is None  # the stop: "t9" is not followed
     assert {r.method for r in seen} == {"GET"}
 

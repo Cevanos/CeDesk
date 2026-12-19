@@ -25,6 +25,7 @@ from cedesk.db import workspace_session
 from cedesk.dnscheck import LookupFailed, TxtLookup
 from cedesk.helpdesk.domain import audit as audit_rules
 from cedesk.helpdesk.domain import email as rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import email_providers as provider_rules
 from cedesk.helpdesk.domain import email_verify as verify
 from cedesk.helpdesk.domain import inbound, paging
@@ -33,13 +34,15 @@ from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.placeholders import render
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
+from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import attachments as file_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import email as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.email import Row
-from cedesk.helpdesk.service import audit
+from cedesk.helpdesk.service import audit, ticket_links
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.email_route import address_of, route_for
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
@@ -54,6 +57,9 @@ logger = logging.getLogger("cedesk.email")
 MAX_ADDRESSES = 20
 TAKEN = "That address is already used, in this workspace or another one."
 NO_ADDRESS_LINE = "Not emailed: add a support email address in Settings first."
+NO_CUSTOMER_ADDRESS_LINE = "Not emailed: this customer has no email address."
+INTERNAL_LINE = "Not emailed: this Intercom ticket may be internal (no message from the customer)."
+WEB_FORM_SOURCE = "web_form"  # web tickets from the public form (agents' own are `web` too)
 LEASE_SECONDS = 300  # longer than one SMTP attempt can take
 BATCH = 20
 # A Microsoft send can take up to 90 s (microsoft_mail.MicrosoftMailer) and the worker sends one
@@ -226,6 +232,11 @@ async def send_test(sm: Sessionmaker, caller: Caller, address_id: UUID) -> str:
         # Microsoft (a conversation email).
         route = route_for(_stored(row), conversation=True, fallback=None)
         assert route is not None  # an address was given
+        text = rules.with_signature(
+            "This is a test from CeDesk. If you can read it, replies from this address "
+            "will reach your customers.",
+            signature,
+        )
         await repo.enqueue(
             s,
             caller.workspace_id,
@@ -239,11 +250,8 @@ async def send_test(sm: Sessionmaker, caller: Caller, address_id: UUID) -> str:
             to=[me],
             cc=[],
             subject="CeDesk test email",
-            body=rules.with_signature(
-                "This is a test from CeDesk. If you can read it, replies from this address "
-                "will reach your customers.",
-                signature,
-            ),
+            body=text,
+            body_html=layout.render_card(brand=route.name, tag="", text=text),
             header_message_id=rules.new_message_id(str(row["address"])),
             in_reply_to=None,
             references=[],
@@ -283,6 +291,11 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
             raise Conflict("A check was sent less than a minute ago. Wait for it first.")
         address = str(row["address"])
         route = route_for(address_of(row), conversation=True, fallback=None)
+        text = (
+            f"CeDesk sent this to {address} to check that emails to it reach CeDesk. "
+            "Nothing to do: when it arrives through your forwarding (or the mailbox "
+            "CeDesk reads), the address shows as verified. It makes no ticket."
+        )
         email_id = await repo.enqueue(
             s,
             caller.workspace_id,
@@ -293,11 +306,8 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
             to=[address],
             cc=[],
             subject=verify.CODE_SUBJECT.format(code=code),
-            body=(
-                f"CeDesk sent this to {address} to check that emails to it reach CeDesk. "
-                "Nothing to do: when it arrives through your forwarding (or the mailbox "
-                "CeDesk reads), the address shows as verified. It makes no ticket."
-            ),
+            body=text,
+            body_html=layout.render_card(brand="CeDesk", tag="", text=text),
             header_message_id=rules.new_message_id(address),
             in_reply_to=None,
             references=[],
@@ -410,6 +420,26 @@ async def reply_cc(s: AsyncSession, ticket_id: UUID, customer: str) -> list[str]
     return rules.cc_for_reply(first_cc, ours, customer)
 
 
+async def reply_delivery(s: AsyncSession, detail: Mapping[Any, Any]) -> tuple[bool, str | None]:
+    """Whether a reply on this ticket is emailed, and the line to leave on an imported ticket
+    when it can't be. Emailed: email and web form tickets, imported tickets (the old help desk
+    emailed those customers), and tickets split from any of these."""
+    if detail["source"] == DEMO_SOURCE:
+        return False, None
+    if detail["channel"] == "email" or detail["source"] == WEB_FORM_SOURCE:
+        return True, None
+    origin = await repo.reply_origin(s, detail["id"], [*IMPORT_SOURCES, WEB_FORM_SOURCE])
+    if origin is None:
+        return False, None
+    address = str(detail["contact_email"] or "").strip()
+    if origin["erased"] or not address or address.endswith(".invalid"):
+        return False, NO_CUSTOMER_ADDRESS_LINE
+    # Intercom's back-office and tracker tickets are internal: the customer wrote nothing.
+    if origin["source"] == "intercom" and not origin["customer_wrote"]:
+        return False, INTERNAL_LINE
+    return True, None
+
+
 async def queue_reply(
     s: AsyncSession,
     workspace_id: UUID,
@@ -419,11 +449,13 @@ async def queue_reply(
     who: str,
     *,
     ai_label: str | None = None,
+    automatic: bool = False,
 ) -> None:
     """Inside the reply's transaction: queues the email for a reply on an email ticket, and
     records its headers on the message so the customer's answer threads back. With no
     support address yet, the ticket gets a system line instead. `ai_label`: the reply was
-    sent by the AI (plan G7): the email says so above the signature."""
+    sent by the AI (plan G7): the email says so above the signature. `automatic`: a rule,
+    a workflow or auto-close wrote it, so its HTML is the notice layout, not a reply's."""
     ticket_id = detail["id"]
     addresses = [_stored(r) for r in await repo.list_addresses(s)]
     first, first_cc, last = await repo.customer_emails(s, ticket_id)
@@ -461,6 +493,35 @@ async def queue_reply(
         agent_name=who,
         fields=detail["fields"],
     )
+    link, link_label = rules.reply_link(
+        email_ticket=rules.is_email_ticket(str(detail["channel"]), detail.get("source")),
+        address=route.reply_to or route.address,
+        subject=subject,
+        portal_link=await ticket_links.portal_link(s, ticket_id) or None,
+    )
+    if automatic:
+        body_html = layout.render_notice(
+            body=body,
+            brand_name=route.name,
+            subject=str(detail["subject"]),
+            ticket_label=label(detail["number"]),
+            status=detail.get("status"),
+            signature=signature,
+            link=link,
+            ai_label=ai_label,
+            link_label=link_label,
+        )
+    else:
+        body_html = layout.render_reply(
+            body=body,
+            agent_name=who,
+            brand_name=route.name,
+            signature=signature,
+            ticket_label=label(detail["number"]),
+            link=link,
+            ai_label=ai_label,
+            link_label=link_label,
+        )
     await repo.enqueue(
         s,
         workspace_id,
@@ -475,6 +536,7 @@ async def queue_reply(
         cc=cc,
         subject=subject,
         body=rules.with_signature(f"{body}\n\n({ai_label})" if ai_label else body, signature),
+        body_html=body_html,
         header_message_id=header_id,
         in_reply_to=in_reply_to,
         references=references,

@@ -429,6 +429,39 @@ async def test_an_archived_ticket_is_read_by_id() -> None:
     assert any("archived" in w for w in connect(Desk(routes)).warnings())
 
 
+async def test_an_archived_ticket_asks_no_live_rating_and_counts_what_it_lacks() -> None:
+    live = {
+        "id": 4,
+        "subject": "Live",
+        "status": 2,
+        "requester": {"id": 1, "name": "A"},
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-06-01T00:00:00Z",
+    }
+    dated = fixture("archived_3.json") | {
+        "id": 5, "stats": {"resolved_at": "2024-01-20T10:00:00Z", "closed_at": None},
+    }  # fmt: skip
+    routes = base_routes() | {
+        "/api/v2/tickets": ticket_list([live]),
+        "/api/v2/tickets/archived/3": fixture("archived_3.json"),
+        "/api/v2/tickets/archived/3/conversations": fixture("archived_3_conversations.json"),
+        "/api/v2/tickets/archived/5": dated,
+        "/api/v2/tickets/archived/5/conversations": [],
+        "/api/v2/contacts/202": fixture("contact_202.json"),
+    }
+    desk = Desk(routes)
+    with rules.collecting(rules.Losses()) as losses:
+        items, _ = await drain(connect(desk), "tickets")
+    old = next(t for t in items if t.external_id == "3")
+    kept = next(t for t in items if t.external_id == "5")
+    assert old.csat is None and old.resolved_at is None
+    assert kept.csat is None and kept.resolved_at == datetime(2024, 1, 20, 10, tzinfo=UTC)
+    assert not [p for p in desk.paths() if "satisfaction_ratings" in p]
+    assert losses.counts["archived_no_rating"] == 2
+    assert losses.counts["archived_no_resolved_at"] == 1
+    assert "csat_unavailable" not in losses.counts
+
+
 def refuse_archive(request: httpx.Request) -> httpx.Response | None:
     if request.url.path.startswith("/api/v2/tickets/archived/"):
         return httpx.Response(403, json={"code": "require_feature", "message": "not on plan"})
@@ -1062,3 +1095,237 @@ async def test_a_ticket_deleted_after_it_was_listed_has_no_view_and_is_still_rea
     }  # no view route: a 404
     items, _ = await drain(connect(Desk(routes), archived=False), "tickets")
     assert list(items[0].messages[0].attachments) == []
+
+
+# Import plan Phase 4: service account, permissions, fields, statuses, companies, authors
+
+
+def phase4_routes(me: str = "agents_me_service.json", **more: Any) -> dict[str, Any]:
+    routes: dict[str, Any] = {
+        **base_routes(),
+        "/api/v2/agents/me": fixture(me),
+        "/api/v2/roles": fixture("roles.json"),
+        "/api/v2/tickets": ticket_list([row(1, datetime(2024, 3, 1, tzinfo=UTC))]),
+        "/api/v2/contacts": [{"id": 1, "name": "A"}],
+        "/api/v2/companies": fixture("companies_1.json"),
+        "/api/v2/solutions/categories": fixture("solution_categories.json"),
+        "/api/v2/canned_response_folders": fixture("canned_folders.json"),
+        "/api/v2/ticket_fields": fixture("ticket_fields.json"),
+        "/api/v2/contact_fields": fixture("contact_fields.json"),
+        "/api/v2/company_fields": fixture("company_fields.json"),
+    }
+    routes.update(more)
+    return routes
+
+
+def refused(status: int = 403) -> Route:
+    return lambda r: httpx.Response(status, json={"code": "access_denied"})
+
+
+async def test_a_service_account_key_is_recognised_and_every_area_probed() -> None:
+    desk = Desk(phase4_routes())
+    info = await connect(desk).check()
+    assert info.name == "acme.freshdesk.com"
+    assert info.credential_kind == "service_account" and info.admin is False
+    assert dict(info.permissions) == {
+        "tickets": True, "archived_tickets": True, "contacts": True, "companies": True,
+        "agents": True, "groups": True, "knowledge_base": True, "canned_responses": True,
+        "ticket_fields": True, "contact_fields": True, "company_fields": True,
+    }  # fmt: skip
+    assert "service account: recommended" in info.notes[0]
+    assert {r.method for r in desk.seen} == {"GET"}  # probing never writes
+
+
+async def test_a_personal_agent_key_is_warned_about_not_refused() -> None:
+    info = await connect(Desk(phase4_routes("agents_me_agent.json"))).check()
+    assert info.credential_kind == "agent" and info.admin is False
+    assert "person's agent account (sam@example.com): not recommended" in info.notes[0]
+
+
+async def test_an_admin_key_is_warned_about() -> None:
+    info = await connect(Desk(phase4_routes("agents_me_admin.json"))).check()
+    assert info.credential_kind == "agent" and info.admin is True
+    assert any("administrator rights: not recommended" in n for n in info.notes)
+
+
+async def test_an_unknown_kind_is_not_guessed_and_roles_refused_is_unknown_admin() -> None:
+    me = {"id": 5, "contact": {"email": "x@example.com"}}
+    info = await connect(Desk(phase4_routes(**{"/api/v2/agents/me": me,
+                                               "/api/v2/roles": refused()}))).check()  # fmt: skip
+    assert info.credential_kind == "unknown" and info.admin is None
+    assert "couldn't tell" in info.notes[0]
+
+
+async def test_missing_permissions_are_named_before_the_import() -> None:
+    desk = Desk(phase4_routes(**{"/api/v2/companies": refused(),
+                                 "/api/v2/canned_response_folders": refused(),
+                                 "/api/v2/tickets/archived/1": refused()}))  # fmt: skip
+    info = await connect(desk).check()
+    readable = dict(info.permissions)
+    assert readable["companies"] is False and readable["canned_responses"] is False
+    assert readable["archived_tickets"] is False and readable["tickets"] is True
+    said = " ".join(info.notes)
+    assert "refused this key: archived tickets, companies, canned responses" in said
+    assert "will NOT be imported" in said
+
+
+async def test_a_temporary_error_while_probing_is_raised_not_reported_as_refused() -> None:
+    desk = Desk(phase4_routes(**{"/api/v2/companies": refused(503)}))
+    with pytest.raises(SourceError) as exc:
+        await connect(desk).check()
+    assert not exc.value.permanent
+
+
+def test_credential_kinds() -> None:
+    assert fd.credential_kind({"agent_type": 8}) == "service_account"
+    assert fd.credential_kind({"type": "Service Account"}) == "service_account"
+    assert fd.credential_kind({"agent_type": 3}) == "agent"
+    assert fd.credential_kind({"type": "collaborator"}) == "agent"
+    assert fd.credential_kind({}) == "unknown"
+    assert set(rules.CREDENTIAL_KINDS) == {"service_account", "agent", "unknown"}
+
+
+async def test_field_definitions_are_read_and_normalised() -> None:
+    fields = await connect(Desk(phase4_routes())).field_definitions()
+    by = {(f.entity, f.key): f for f in fields}
+    status = by[("ticket", "status")]
+    assert status.default and ("6", "Waiting on Customer") in status.choices
+    assert by[("ticket", "priority")].choices[0] == ("1", "Low")
+    plan = by[("ticket", "cf_plan")]
+    assert (plan.external_id, plan.label, plan.kind, plan.default) == (
+        "10", "Plan", "custom_dropdown", False,
+    )  # fmt: skip
+    assert plan.choices == (("Free", "Free"), ("Gold plan", "Gold plan"))
+    assert by[("contact", "tier")].choices == (("Gold", "Gold"), ("Silver", "Silver"))
+    assert by[("company", "industry")].label == "Industry"
+    assert len(fields) == 10
+
+
+async def test_refused_field_definitions_are_warned_about() -> None:
+    c = connect(Desk(phase4_routes(**{"/api/v2/company_fields": refused()})))
+    fields = await c.field_definitions()
+    assert not [f for f in fields if f.entity == "company"]
+    assert any("field definitions of: company" in w for w in c.warnings())
+
+
+async def test_custom_statuses_are_found_for_the_admin_to_map() -> None:
+    found = await connect(Desk(phase4_routes())).custom_statuses()
+    assert [(s.code, s.label) for s in found] == [
+        ("6", "Waiting on Customer"), ("7", "Waiting on Third Party"),
+    ]  # fmt: skip
+    assert isinstance(connect(Desk(phase4_routes())), rules.StatusSource)
+    assert rules.unmapped_statuses(found, {"6": "pending"}) == [found[1]]
+    assert rules.unmapped_statuses(found, {"6": "pending", "7": "pending"}) == []
+    assert not any("come in as open" in w for w in connect(Desk({})).warnings())
+
+
+def test_the_status_map_option_accepts_only_cedesk_states() -> None:
+    chosen = rules.options({"status_map": {"6": "pending", " 7 ": "resolved"}})
+    assert chosen.status_map == {"6": "pending", "7": "resolved"}
+    assert chosen.as_json()["status_map"] == {"6": "pending", "7": "resolved"}
+    for bad in ({"6": "open-ish"}, {"6": None}, ["6"]):
+        with pytest.raises(rules.BadOptions):
+            rules.options({"status_map": bad})
+
+
+async def test_companies_are_read_in_full() -> None:
+    companies = await connect(Desk(phase4_routes())).companies()
+    acme = companies[0]
+    assert (acme.external_id, acme.name, acme.domains, acme.description) == (
+        "7", "Acme Ltd", ("acme.example", "acme.co"), "Our oldest customer",
+    )  # fmt: skip
+    assert acme.fields == {"industry": "Retail"}
+    assert companies[1].domains == () and companies[1].description is None
+
+
+async def test_contacts_keep_other_emails_and_custom_values() -> None:
+    contacts = [{"id": 3, "name": "Ann", "email": "Ann@Example.org",
+                 "other_emails": ["ann.b@example.org", "ann@example.org"],
+                 "custom_fields": {"tier": "Gold", "vip_since": None}}]  # fmt: skip
+    items, _ = await drain(connect(Desk(phase4_routes(**{"/api/v2/contacts": contacts}))),
+                           "contacts")  # fmt: skip
+    (ann,) = items
+    assert ann.email == "ann@example.org" and list(ann.other_emails) == ["ann.b@example.org"]
+    assert ann.attributes == {"tier": "Gold"}
+
+
+async def test_a_deleted_agents_messages_keep_a_name_and_never_make_a_member() -> None:
+    conv = [{"id": 900, "body_text": "Old reply", "incoming": False, "private": False,
+             "user_id": 77, "created_at": "2024-01-02T10:00:00Z"},
+            {"id": 901, "body_text": "Older reply", "incoming": False, "private": False,
+             "user_id": 78, "created_at": "2024-01-02T11:00:00Z"}]  # fmt: skip
+    routes = ticket_routes({
+        "/api/v2/tickets/1/conversations": conv,
+        "/api/v2/contacts/77": {"id": 77, "name": "Old Agent", "email": "Old@Acme.example"},
+    })  # fmt: skip
+    losses = rules.Losses()
+    with rules.collecting(losses):
+        items, _ = await drain(connect(Desk(routes)), "tickets")
+    by_id = {m.external_id: m for m in items[0].messages}
+    assert (by_id["900"].kind, by_id["900"].author_name, by_id["900"].author_email) == (
+        "agent", "Old Agent", "old@acme.example",
+    )  # fmt: skip
+    assert (by_id["901"].author_name, by_id["901"].author_email) == (fd.FORMER_AGENT, None)
+    assert losses.counts.get("author_unknown") == 1
+
+
+async def test_a_requesters_portal_reply_is_theirs_though_freshdesk_marks_it_not_incoming() -> None:
+    conv = [{"id": 910, "body_text": "Any news?", "incoming": False, "private": False,
+             "user_id": 201, "created_at": "2024-01-02T10:00:00Z"}]  # fmt: skip
+    desk = Desk(ticket_routes({"/api/v2/tickets/1/conversations": conv}))
+    items, _ = await drain(connect(desk), "tickets")
+    (reply,) = [m for m in items[0].messages if m.external_id == "910"]
+    assert (reply.kind, reply.author_name, reply.author_email) == (
+        "customer", "Ann", "ann@example.org",
+    )  # fmt: skip
+    assert "/api/v2/contacts/201" not in desk.paths()  # never looked up as a former agent
+
+
+async def test_a_reply_from_someone_cced_keeps_their_own_name() -> None:
+    conv = [{"id": 920, "body_text": "Me too", "incoming": True, "private": False,
+             "user_id": 300, "from_email": "Ben Cole <Ben@Example.org>",
+             "created_at": "2024-01-02T10:00:00Z"},
+            {"id": 921, "body_text": "And me", "incoming": True, "private": False,
+             "user_id": 301, "from_email": "cara@example.org",
+             "created_at": "2024-01-02T11:00:00Z"},
+            {"id": 922, "body_text": "Thanks", "incoming": True, "private": False,
+             "user_id": 201, "from_email": "Annie <ann@example.org>",
+             "created_at": "2024-01-02T12:00:00Z"}]  # fmt: skip
+    items, _ = await drain(
+        connect(Desk(ticket_routes({"/api/v2/tickets/1/conversations": conv}))), "tickets"
+    )
+    by_id = {m.external_id: m for m in items[0].messages}
+    assert (by_id["920"].author_name, by_id["920"].author_email) == ("Ben Cole", "ben@example.org")
+    assert (by_id["921"].author_name, by_id["921"].author_email) == (
+        "cara@example.org", "cara@example.org",
+    )  # fmt: skip
+    assert (by_id["922"].author_name, by_id["922"].author_email) == ("Ann", "ann@example.org")
+
+
+async def test_an_outbound_tickets_description_is_the_agents_email_to_the_requester() -> None:
+    outbound = {**fixture("ticket_1.json"), "source": 10, "to_emails": None}
+    routes = {**base_routes(), "/api/v2/tickets": ticket_list([outbound])}
+    items, _ = await drain(connect(Desk(routes)), "tickets")
+    first = items[0].messages[0]
+    assert (first.kind, first.body) == ("agent", "Where is it?")
+    assert (first.author_name, first.author_email) == ("Sam Agent", "sam@example.com")
+    assert list(first.to) == ["ann@example.org"]
+    assert items[0].channel == "email"
+
+
+async def test_a_phone_tickets_description_is_the_agents_private_note() -> None:
+    phone = {**fixture("ticket_1.json"), "source": 3}
+    routes = {**base_routes(), "/api/v2/tickets": ticket_list([phone])}
+    items, _ = await drain(connect(Desk(routes)), "tickets")
+    first = items[0].messages[0]
+    assert (first.kind, first.body) == ("note", "Where is it?")
+    assert (first.author_name, first.author_email) == ("Sam Agent", "sam@example.com")
+    assert list(first.to) == [] and list(first.cc) == []
+    assert items[0].channel == "phone"
+
+
+async def test_every_documented_source_code_has_a_channel() -> None:
+    assert {rules.channel(fd._SOURCE[code]) for code in range(1, 14)} <= {
+        "email", "portal", "phone", "chat", "web",
+    }  # fmt: skip
+    assert rules.channel(fd._SOURCE[11]) == "web" and rules.channel(fd._SOURCE[12]) == "chat"

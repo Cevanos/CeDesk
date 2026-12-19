@@ -32,8 +32,9 @@ class MessageIn(Body):
     kind: MessageKind = Field(description="reply: to the customer. note: team only.")
     body: MessageText = Field(
         default="",
-        description="Replies fill {{customer.first_name}}, {{customer.name}}, {{agent.name}} "
-        'and {{fields.<key>}} ("—" when empty). May be empty only when sending files.',
+        description="Replies fill {{customer.first_name}}, {{customer.name}}, {{agent.name}}, "
+        "{{fields.<key>}} and {{ticket.link}} (the customer's page for this ticket in the "
+        'portal) ("—" when empty). May be empty only when sending files.',
     )
     mention_ids: list[UUID] = Field(
         default=[], max_length=20, description="Notes only: members to notify."

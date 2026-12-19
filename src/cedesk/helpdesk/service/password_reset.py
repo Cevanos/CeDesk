@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import auth as rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain.email import new_message_id
 from cedesk.helpdesk.repo import auth as repo
 from cedesk.helpdesk.repo import email as email_repo
@@ -73,6 +74,8 @@ async def forgot_password(
             token_hash=rules.token_hash(token),
             expires_at=now + rules.RESET_LIFETIME,
         )
+        brand = str(workspace_row["name"]) if workspace_row else slug
+        text = rules.reset_email(str(member["name"]), brand, rules.reset_link(app_url, token))
         await email_repo.enqueue(
             s,
             workspace_id,
@@ -86,11 +89,8 @@ async def forgot_password(
             to=[str(member["email"])],
             cc=[],
             subject=SUBJECT,
-            body=rules.reset_email(
-                str(member["name"]),
-                str(workspace_row["name"]) if workspace_row else slug,
-                rules.reset_link(app_url, token),
-            ),
+            body=text,
+            body_html=layout.render_card(brand=brand, tag="", text=text),
             header_message_id=new_message_id(sender.address),
             in_reply_to=None,
             references=[],

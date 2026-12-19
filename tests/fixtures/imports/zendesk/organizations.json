@@ -1,0 +1,4 @@
+{"organizations":[
+{"id":31,"name":"Acme Ltd","domain_names":["acme.example","Acme.co"],"details":"Oldest customer","notes":"Pays yearly","organization_fields":{"industry":"Retail","employees":120}},
+{"id":32,"name":"Globex","domain_names":[],"details":null,"notes":"","organization_fields":{"industry":null,"employees":"many"}}],
+"meta":{"has_more":false,"after_cursor":null},"links":{"next":null}}

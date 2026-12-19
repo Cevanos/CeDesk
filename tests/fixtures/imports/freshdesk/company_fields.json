@@ -1,0 +1,4 @@
+[
+ {"id": 30, "name": "name", "label": "Company Name", "type": "default_name", "default": true},
+ {"id": 31, "name": "industry", "label": "Industry", "type": "custom_dropdown", "default": false, "choices": ["Retail", "Software"]}
+]

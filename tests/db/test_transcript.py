@@ -39,7 +39,7 @@ async def setup(client: AsyncClient, sm: Sm, *, address: bool = True) -> dict[st
 
 async def outgoing(sm: Sm, w: dict[str, Any]) -> list[Any]:
     rows = await sql(sm, w["ws"],
-                     "SELECT to_addresses, subject, body_text, sensitive, from_address "
+                     "SELECT to_addresses, subject, body_text, sensitive, from_address, body_html "
                      "FROM hd_email_out WHERE ticket_id = :t "
                      "AND subject LIKE 'Conversation transcript%' "
                      "ORDER BY created_at", t=w["t"])  # fmt: skip
@@ -60,13 +60,14 @@ async def test_the_customer_gets_only_what_they_saw(
     )
     got = ok(await client.post(X(w["t"]), headers=w["neha"], json={}), 202)
     assert got == {"to": "priya@example.com", "to_customer": True, "messages": 2}
-    [(to, subject, body, sensitive, sender)] = await outgoing(app_sessionmaker, w)
+    [(to, subject, body, sensitive, sender, html)] = await outgoing(app_sessionmaker, w)
     assert to == ["priya@example.com"] and sensitive is True
     assert sender == f"help@{w['slug']}.test"
     assert "Torn shirt" in subject and "T-" in subject
     assert "PUBLIC-customer" in body and "PUBLIC-reply" in body
     assert body.index("PUBLIC-customer") < body.index("PUBLIC-reply")
     assert "SECRET" not in body and "Ticket created" not in body
+    assert "PUBLIC-customer" in html and "PUBLIC-reply" in html and "SECRET" not in html
     assert "Transcript emailed to the customer by Neha" in await lines(client, w, w["t"])
     entry = (await audit(client, w, "tickets"))[0]
     assert entry["action"] == "transcript_sent" and entry["actor_name"] == "Neha"

@@ -10,6 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 NAME_MAX = 80
@@ -55,6 +56,21 @@ def reply_subject(subject: str, label: str) -> str:
     if f"[{label}]" not in base:
         base = f"{base} [{label}]"
     return f"Re: {base}"
+
+
+def is_email_ticket(channel: str, source: str | None) -> bool:
+    """Customers of email and web-form tickets hear back by email."""
+    return channel == "email" or source == "web_form"
+
+
+def reply_link(
+    *, email_ticket: bool, address: str, subject: str, portal_link: str | None
+) -> tuple[str | None, str]:
+    """The button of a ticket email: on an email ticket "reply by email" (a mailto to our
+    address, with the ticket label in the subject); elsewhere the ticket's portal page."""
+    if email_ticket:
+        return f"mailto:{address}?subject={quote(subject, safe='')}", "Reply by email"
+    return portal_link, "View conversation"
 
 
 def addresses_in(value: Any) -> list[str]:

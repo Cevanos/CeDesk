@@ -25,8 +25,8 @@ from cedesk.helpdesk.repo import catalog as catalog_repo
 from cedesk.helpdesk.repo import portal as repo
 from cedesk.helpdesk.service import tickets
 from cedesk.helpdesk.service.auth import Sessionmaker
+from cedesk.helpdesk.service.email import WEB_FORM_SOURCE
 from cedesk.helpdesk.service.errors import Invalid, NotFound, TooManyAttempts
-from cedesk.helpdesk.service.messages import WEB_FORM_SOURCE
 from cedesk.helpdesk.service.portal_tickets import check_customer_type
 
 logger = logging.getLogger("cedesk.web_form")

@@ -9,11 +9,13 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
+
 Row = RowMapping
 
 _FACTS = (
     "SELECT t.id, t.priority, t.channel, t.created_at, t.first_reply_at, t.resolved_at, "
-    "c.vip FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id"
+    "t.source, t.sla_started_at, c.vip FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id"
 )
 
 
@@ -256,16 +258,17 @@ async def newly_breached(
     session: AsyncSession, now: datetime, limit: int, imported: Sequence[str] = ()
 ) -> Sequence[Row]:
     """Open tickets whose current clock ran out and haven't been alerted for it. Locked
-    (SKIP LOCKED), so two workers never alert the same ticket. Tickets imported from another
-    help desk (`imported`: the import source names) are never alerted: their times come from
-    the old desk, as the team report already treats them."""
+    (SKIP LOCKED), so two workers never alert the same ticket. A ticket imported from another
+    help desk (`imported`: the import source names) is left out until its SLA has started
+    here (`sla_started_at`)."""
     result = await session.execute(
         text(
             "SELECT t.id, t.number, t.subject, t.sla_due_at, t.first_reply_at, t.assignee_id, "
             "t.team_id FROM hd_ticket t WHERE t.status <> 'resolved' "
             "AND t.merged_into_id IS NULL AND t.sla_due_at <= :now "
             "AND t.sla_alerted_due IS DISTINCT FROM t.sla_due_at "
-            "AND NOT coalesce(t.source = ANY(CAST(:imported AS text[])), false) "
+            "AND NOT (coalesce(t.source = ANY(CAST(:imported AS text[])), false) "
+            "AND t.sla_started_at IS NULL) "
             "ORDER BY t.sla_due_at LIMIT :limit FOR UPDATE OF t SKIP LOCKED"
         ),
         {"now": now, "limit": limit, "imported": list(imported)},
@@ -291,6 +294,44 @@ async def active_members(session: AsyncSession, member_ids: Sequence[UUID]) -> s
         text("SELECT id FROM member WHERE id = ANY(:ids) AND is_active"), {"ids": list(member_ids)}
     )
     return {UUID(str(v)) for v in result.scalars().all()}
+
+
+async def start_clock(
+    session: AsyncSession,
+    ticket_id: UUID,
+    at: datetime | None = None,
+    replied_at: datetime | None = None,
+) -> None:
+    """From `at`, else now. The first start stays. Leaves `updated_at` alone.
+    `replied_at`: the first reply already given, for a ticket that has none."""
+    await session.execute(
+        text(
+            "UPDATE hd_ticket SET sla_started_at = coalesce(:at, now()), "
+            "first_reply_at = coalesce(first_reply_at, :replied) "
+            "WHERE id = :id AND sla_started_at IS NULL"
+        ),
+        {"id": ticket_id, "at": at, "replied": replied_at},
+    )
+
+
+async def undo_start(session: AsyncSession, ticket_id: UUID, at: datetime) -> None:
+    """A merge that is undone takes back the start it gave (`at`): the ticket starts at its
+    own first email or portal message or with another ticket still merged into it, else not
+    at all."""
+    await session.execute(
+        text(
+            "UPDATE hd_ticket SET sla_started_at = least("
+            "(SELECT min(m.created_at) FROM hd_message m "
+            "WHERE m.ticket_id = :id AND m.kind = 'customer' "
+            "AND (m.email IS NOT NULL OR m.author_contact_id IS NOT NULL)), "
+            "(SELECT min(coalesce(o.sla_started_at, o.created_at)) FROM hd_merge g "
+            "JOIN hd_ticket o ON o.id = g.source_id "
+            "WHERE g.target_id = :id AND g.undone_at IS NULL AND g.source_status <> 'resolved' "
+            "AND (o.sla_started_at IS NOT NULL OR NOT coalesce(o.source = ANY(:imports), false)))) "
+            "WHERE id = :id AND sla_started_at = :at"
+        ),
+        {"id": ticket_id, "at": at, "imports": list(IMPORT_SOURCES)},
+    )
 
 
 async def mark_alerted(session: AsyncSession, ticket_ids: Sequence[UUID]) -> None:

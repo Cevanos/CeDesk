@@ -3,6 +3,454 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-18: HubSpot: a customer's additional email addresses are imported
+
+No migration, no API change. A HubSpot contact's additional emails (`hs_additional_emails`)
+are imported as the contact's other addresses, so mail from one of them lands on the same
+customer. One that belongs to another contact is left there and counted as an alias conflict.
+Customers already imported are not updated.
+Zendesk is not changed: its API documents no bulk way to read a user's other addresses.
+
+## 2026-12-18: A bad attachment link is the Admin's choice, not a crash
+
+No migration. Additive. An attachment link that is not a web address at all (`https://[x`)
+used to make the upload check, or a run, fail with a 500. Now:
+
+- `POST /imports/uploads/{id}/complete` takes an optional body `{"accept": ["<code>"]}`. No
+  body is the same as before. A code that is not offered as acceptable answers 422.
+- An entry in `problems` may carry `code` and `acceptable`. For Zendesk and Intercom exports
+  whose attachment links are not web addresses, the check answers 422 with
+  `code: "bad_attachment_links"`, `acceptable: true`. Calling `complete` again with
+  `{"accept": ["bad_attachment_links"]}` continues: the links stay as plain text on their
+  tickets and are not copied; the check reports them as a warning.
+- Use a new `Idempotency-Key` for the call that adds `accept`: a key is tied to its body.
+- API sources need no choice: such a link is kept as a link and shown in the run report.
+
+## 2026-12-17: Import fixes, second batch (behaviour change)
+
+No migration and no API shape change. New report counters: `tag_renamed`, `tag_dropped`,
+`stage_unknown`, `archived_no_rating`, `archived_no_resolved_at` (losses) and
+`closed_at_source` (sync counts).
+
+- Worker: each workspace with imports or syncs due gets a share of every pass, so one long
+  import no longer holds up other workspaces.
+- An import the source keeps rate-limiting fails after 24 hours with a clear message and can be
+  resumed. Starting or resuming is refused (409) while another connection to the same account
+  is importing or syncing.
+- New credentials are checked by the account's address or stable id; when CeDesk can't tell
+  which account they reach it refuses them. Help Scout no longer refuses another user of the
+  same account.
+- A sync no longer changes a ticket merged in CeDesk: its new messages, and a rating the
+  survivor lacks, go to the ticket it was merged into. A ticket the source marks spam, trashed
+  or deleted (Zendesk, Gorgias; Help Scout spam) is resolved with a line saying why, and its
+  SLA due time is cleared. A sync that gave up after 24 hours of rate limits starts afresh on
+  its next look.
+- Zendesk: a first message imported without its id (comments unreadable) isn't added twice
+  later. Only messages an import kept without an id are matched, each once: a note or reply
+  written in CeDesk is never taken for a source message.
+- Tags in other scripts are no longer dropped: accents are removed (café → cafe), a tag CeDesk
+  can't hold gets a short stable code (`tag-1a2b3c4d`), and two long tags stay separate. A
+  field name over 40 characters gets the same key on every ticket. These rules apply to runs
+  started from now on: a run or sync started before keeps its old names, so its tag and field
+  mappings and field decisions still match, and a new run reuses a contact or company field
+  an earlier import made under its old name. A new run over tickets imported before renames
+  their changed tags and fields once, with an "Updated from" line. A run's `options` now
+  carry `names`, the naming rules it uses.
+- AI mapping suggestions work with over 1,000 groups (or 1,000 teams, 500 ticket fields); the
+  rest are mapped by hand.
+- HubSpot: the ticket description is no longer shown as the customer's words (a copy of the
+  first email is dropped; other text is an internal "Ticket description" note); inbox comments
+  on email tickets are imported; the requester is the contact who sent the first email (or one
+  labelled primary); a stage HubSpot no longer lists is resolved when the ticket has a closed
+  date, else open, and counted.
+- Zoho Desk: Canada, Saudi Arabia, UK and China data centres can connect (hosts from Zoho's
+  documentation, not yet tried on a live account). A public comment by the customer is a
+  customer message.
+- Freshdesk: archived tickets don't ask for a rating the archive can't give, so a refusal can't
+  turn ratings off for the whole run; a missing rating or resolved date is counted.
+- Help Scout: a record deleted or merged during an import no longer makes the next page skip one.
+- Intercom: text sent with an assignment is kept as an internal note that starts "Sent with
+  an assignment in Intercom (may have been a reply to the customer):", since Intercom doesn't
+  say whether it reached the customer. A ticket that is also a conversation no longer shows
+  its first message twice; the preview warns its count may be high.
+
+## 2026-12-17: One Zendesk account per workspace, API connections included
+
+No migration. `POST /imports/connections/{id}/run` on a Zendesk API connection now answers
+409 when the workspace already holds data imported from a different Zendesk account by
+another API connection, as it already did when that data came from an export. Before, two
+API connections to different Zendesk accounts were not compared, and their tickets with the
+same number were taken for one ticket. A second connection to the same account is still
+allowed. A workspace that already imported two Zendesk accounts by API gets the 409 on its
+next run of either.
+
+## 2026-12-17: Help desk sign-in: the app finishes the connection (breaking for the app)
+
+No migration. A consent link from `POST /imports/oauth/{source}/start` sent to someone else
+could connect that person's Help Scout, HubSpot or Zoho Desk account to the sender's
+workspace, because the callback saved the connection with no sign-in. Now:
+
+- `GET /imports/oauth/{source}/callback` saves nothing. It redirects to
+  `<app_url>/settings/imports?import_oauth=finish&source=<source>[&connection=<id>]#state=...&code=...[&location=...]`
+  (or, as before, `import_oauth=expired` or `denied`).
+- New `POST /imports/oauth/{source}/finish` (Admin): `{state, code, location?}` from that
+  fragment, signed in. Answers `{result, connection_id}` with the results the redirect used to
+  carry, plus `wrong_member`: the link was started by another member or in another workspace,
+  and nothing is saved. A member who lost Admin answers 403. A code works once: sending it
+  again answers `refused`.
+- The app must handle `import_oauth=finish`: post the fragment, clear it from the address bar,
+  then show `result` as before.
+
+## 2026-12-17: Import fixes (behaviour change)
+
+No migration and no API shape change. Data already imported doesn't change.
+
+- Restricted help articles (Zendesk, Freshdesk, Zoho, Help Scout) are imported as drafts.
+- With card redaction on, `full-message.txt` has card numbers removed too.
+- A sync no longer unassigns a ticket, or removes its team, for a person or group CeDesk
+  doesn't know.
+- A CSV with a quote that is never closed, or with a column twice, is refused. NUL characters
+  are removed. A requester without a usable email gets a contact of their own per ticket.
+- A team deleted during an import no longer stops the run; a broken file link is kept as a link.
+- `sync/stop` on a failed run deletes the stored credentials, so it can't be resumed. They
+  stay if a later run is using the connection. Another failed run on that connection then
+  can't be resumed either.
+- Zendesk tickets take their solved time. Help Scout replies under review aren't imported,
+  hidden ones are notes. Gorgias messages lose the quoted thread (forwards keep it), and
+  ones that failed to send are notes.
+- Card numbers are removed from imported rating comments when redaction is on. A rating of
+  an erased customer is never written over.
+- Imported again: a link to a ticket imported since is added (a removed link stays removed;
+  tickets imported before this change get none) and a changed rating is updated. The report
+  counts field values left out because two fields were mapped to one.
+
+## 2026-12-17: Replies on imported tickets are emailed (behaviour change)
+
+No migration and no API shape change.
+
+- A reply (agent, scheduled, automatic or AI) on an imported ticket of any channel is now
+  emailed to the customer, with the portal link. So is a reply on a ticket split from an
+  imported or web form ticket. Replies written earlier are not sent. The emailed files limit
+  applies to these replies too.
+- Not emailed, with a system line on the ticket: a customer who is erased or has no email
+  address, and an Intercom ticket the customer never wrote on.
+- A reply to an old help desk email picks among same-subject imported tickets by its numbers:
+  the old ticket number written as `#2222` or an order number decides, and a ticket whose subject
+  carries a different number is left out.
+- CSV imports: a status word CeDesk doesn't know is now listed in discovery's `statuses` and
+  must be mapped in `status_map` before a run with tickets can start (it used to import as
+  open).
+- Help Scout forwards are imported as internal notes. Already imported ones don't change.
+
+## 2026-12-17: SLAs on imported tickets start when the customer writes again
+
+Migration `0131`. A ticket imported from another help desk now has `sla: null` until its
+customer sends a new message to CeDesk (email, portal, chat or API; a plain thank-you on a
+resolved ticket doesn't count); until then `GET /tickets/{id}/sla-explanation` is 404. The clocks count from that message, so an already answered
+ticket runs its resolution clock and an unanswered one its first-reply clock. From then on it
+gets breach alerts and counts as breaching. SLA met % and average times still leave imported
+tickets out, and auto-close and time-based rules still skip them. Messages brought in by
+running an import again don't start a clock. On deploy, an unresolved imported ticket whose
+customer already sent an email or portal reply starts from the first of them (older portal
+replies don't record their writer, so those start at the next message). Merging a
+ticket with a running SLA into one without gives it that SLA; undoing the merge takes it back.
+
+## 2026-12-16: A customer's email address can be changed (additive)
+
+No migration. New `PUT /contacts/{contact_id}/email` with `email` and `keep_old_address` (both
+required). Needs the right to merge customers, and a role that isn't limited to one team. `true`:
+the customer changed address, and the old one stays on them as another address. `false`: the old
+address was wrong; it is dropped, rating links already mailed for their tickets stop working, and
+ticket emails still waiting go to the new address (surveys and transcripts are not sent). Either way their portal sign-ins and unused
+codes end, queued campaign emails are skipped and an unsubscribe follows to the new address.
+409 when another customer has the address (`details[0].contact_id`: offer a merge). Also: a
+bounce of a customer's extra address no longer keeps them out of campaigns.
+
+## 2026-12-16: Connect Help Scout, HubSpot and Zoho Desk with their sign-in page (additive)
+
+No migration. An Admin can now connect Help Scout by approving CeDesk's own Help Scout app on
+Help Scout's sign-in page, instead of creating an app and pasting its id and secret.
+
+- `GET /imports/oauth`: per source (`helpscout`, `hubspot`, `zoho`), whether it can be connected
+  this way on this server, and why not. Off until the server sets
+  `CEDESK_IMPORT_<SOURCE>_CLIENT_ID` and `_CLIENT_SECRET`.
+- `POST /imports/oauth/{source}/start` (Admin): `{connection_id?, settings?}` returns
+  `{authorize_url}` (works 15 minutes). With `connection_id`, an open connection is reconnected:
+  new tokens, and they must reach the same account.
+- `GET /imports/oauth/{source}/callback`: opened by the vendor, not by an app. Redirects to
+  `<app_url>/settings/imports?import_oauth=<result>&source=<source>&connection=<id>`; results:
+  connected, denied, expired, refused, wrong_account, account_taken, pick_org,
+  unsupported_region, try_again, unavailable.
+- A connection made this way has `credentials_hint: null` (its tokens change on renewal). The
+  tokens are encrypted like any credential and never returned.
+- Help Scout connections (both ways) now keep the Help Scout account id (`companyId`): a
+  workspace that already imported one Help Scout account refuses another (409 on connect, as for
+  Intercom). Imported tickets now keep the Help Scout assignee's name in `source_assignee`.
+- The legacy way (`POST /imports/connections` with `app_id` and `app_secret`) is unchanged.
+- HubSpot: the same flow installs CeDesk's multi-account app on the portal with read-only scopes
+  (`crm.objects.tickets.read`, `crm.objects.contacts.read`, `crm.objects.owners.read`,
+  `sales-email-read`, `files.read`; optional calls, meetings, conversations). Tokens come from
+  HubSpot's 2026-03 token API. HubSpot connections (both ways) keep the portal id: a second
+  portal is refused (409). The assignee's owner name is kept in `source_assignee`. A private
+  app token (`token`) still connects as before.
+- Zoho Desk: the same flow with CeDesk's own Zoho client (`access_type=offline`). The data centre
+  comes from the `location` Zoho sends back (us, eu, in, au, jp); CA, SA and UK answer
+  `unsupported_region` until their Desk hosts are confirmed. An account with several
+  organisations answers `pick_org`: start again with `settings.org_id`. Zoho connections (both
+  ways) keep the organisation id: a second organisation is refused (409). The assignee's name is
+  kept in `source_assignee`. The Self Client way (client id, secret, refresh token) still works.
+
+## 2026-12-16: Upload parts no longer need `X-Content-SHA256` (additive)
+
+No migration. `PUT /imports/uploads/{id}/files/{i}/parts/{n}`: the `X-Content-SHA256` header is now
+optional. Browsers compute SHA-256 (`crypto.subtle`) only on secure pages (HTTPS or localhost), so
+on a server reached over plain HTTP the front end couldn't send it and every upload failed before
+a byte was sent. When the header is sent it is checked exactly as before (422 when it is not 64 hex
+characters or doesn't match the bytes); left out, the part is kept under the hash the server
+computes itself. Retries, the 409 for other bytes, `received`, and the whole-file `sha256` on
+complete are unchanged. Without the header nothing checks that the bytes weren't changed on the
+way, so clients that can hash (any HTTPS page) should keep sending it.
+
+## 2026-12-15: Every system email has a designed HTML part
+
+No schema or API change, and no word of any email changes: the plain-text part and the subject of
+every email stay exactly as they were. The portal's sign-in code and "new reply" emails, the shared
+ticket invite, the satisfaction survey (the five grades as one row of five links), the conversation
+transcript, scheduled reports, security alerts, side conversations, the password reset and sign-up
+code emails, and the address test and check emails now carry an HTML part in the same card layout as
+ticket replies. The HTML of emails that hold a secret (codes, reset and rating links, transcripts) is
+removed once the email is sent or fails, like its text, and is left out of the archive. A resent
+bounced reply keeps its HTML.
+
+## 2026-12-15: Automatic emails reach every customer; the email button follows the channel
+
+No schema or API change. An automatic message (a rule's Send email, an auto-close notice) is now
+emailed to the customer's registered address on every channel, not only on email and web-form
+tickets (never on demo tickets or for an erased customer; a customer with no address gets a line on
+the ticket). The portal's "new reply" email is skipped for such a message, so there is one email.
+In ticket emails the button is "Reply by email" (to the support address, ticket label in the
+subject) on email and web-form tickets, and "View conversation" (the portal) on the others.
+
+## 2026-12-15: Customers can attach files in the portal (additive)
+
+**Migration 0130** (`hd_portal_settings.customer_files`, on by default).
+
+- New `POST /portal/tickets/with-files` and `POST /portal/tickets/{id}/messages/with-files`
+  (`multipart/form-data`): the same fields as the JSON routes plus up to 5 files in `files`
+  (10 MB each, 20 MB together; programs and scripts such as `.exe` and `.js` are refused; 30 files
+  per customer per hour). Nothing is saved when a file is refused: 403 (switched off or view-only),
+  413 (form over about 21 MB), 422 (the file, with the reason), 429 (`Retry-After`). The JSON routes
+  are unchanged. A reply with a file is never treated as a thank-you, so it reopens a resolved ticket.
+- `GET /portal/me` now also returns `files` (`enabled`, `max_files`, `max_file_bytes`,
+  `max_total_bytes`, `blocked_extensions`).
+- `GET/PUT /portal-settings` gain `customer_files`. A PUT without it keeps the saved value.
+
+## 2026-12-15: Import fixes from the final pre-push review (no route or field changes)
+
+- `POST /imports/rule-files/zendesk`: a file nested too deeply is a 422, not a 500. Entries
+  that are not rules, and `sla_policies` in the file, are named in `sla_note`.
+- Rule previews (`items[].original`, report lines): the target, headers and body of webhook
+  and target actions are always `[removed]`. Freshdesk `subject is …` (an exact match) is
+  refused instead of being broadened to "contains"; a Zendesk "requester replied" draft
+  notes that CeDesk runs it only on Open or Pending tickets.
+- Freshdesk: a key that can't read the ticket fields can't start a ticket import (custom
+  statuses can't be checked). A key that can't read companies imports contacts without one,
+  with a warning, as before Phase 5 (the run no longer stops). A sync stops, naming the
+  status, when a status nobody mapped appears.
+- Zendesk: a key that can't list organizations no longer stops the run. An API import is
+  refused next to an earlier export whose account can't be told.
+- Uploads: a ZIP's member count and directory size are checked before it is opened; a
+  worker check that keeps failing goes back to `receiving` with a problem after 3 tries.
+- Companies: values a company field can't hold are counted (`field_value_rejected`) and
+  added once to a description the company already has.
+
+## 2026-12-14: Big uploads are checked by the worker (import plan 1.F1)
+
+- `POST /imports/uploads/{id}/complete`: an upload over 256 MiB is no longer read inside
+  the request. It answers **202** with the new state `checking`; the worker reads every file
+  (SHA-256 and the format's checks) and the client polls `GET /imports/uploads/{id}` until
+  it is `complete`, or back to `receiving` with `problems`. Uploads up to 256 MiB are
+  unchanged (checked in the request, 200 or 422).
+- While `checking`, parts can't change (409) and the connection can't be used (409).
+
+## 2026-12-14: Rules migration for Zendesk and Freshdesk (import plan Phase 7)
+
+No migration. Nothing becomes a live rule: every path saves DISABLED Sandbox drafts.
+
+- `POST /imports/connections/{id}/rules` now also works on a **Freshdesk** connection
+  (automation types 1, 3, 4) and converts **Zendesk automations** whose timer is "hours since
+  created" into `time_passed` drafts (other automations stay `report_only`).
+- Items gain `kind` values `ticket_creation`, `hourly`, `ticket_update`, plus
+  `compatibility` (`full`, `review`, `unsupported`) and `original` (the source rule's
+  conditions and actions, credentials replaced by `[removed]`). The response gains
+  `source_total` (= sum of `totals`). `sla_note` also says when a Freshdesk type was refused.
+- New `POST /imports/rule-files/zendesk`: a Zendesk triggers/automations JSON file as the
+  body (max 5 MB → 413, 2,000 rules), same conversion and preview. Admin only (403 first).
+- An action holding a credential is refused ("contains a credential") on every source.
+
+## 2026-12-14: Custom fields, company metadata, historical assignees (import plan Phase 5)
+
+**Migration 0129** (company metadata). One new refusal (the field plan, below).
+
+- `hd_company` gains `domains`, `description`, `attributes`; new table `hd_company_field`
+  (same shape, limits and RLS as `hd_contact_field`). `CompanyOut` (every company route)
+  gains `domains`, `description`, `attributes`.
+- `POST /imports/connections/{id}/dry-run` gains `fields`: every custom field the source
+  defines (Zendesk API and export, Freshdesk), with `status` (`builtin`, `exact`,
+  `needs_choice`, `unsupported`, `over_limit`), `target_key`, `target_kind`, `allowed`.
+- Run options take `field_plan`: `"entity:key" -> keep | text | select | tags | skip`.
+  **New refusal:** a run with contacts or tickets is refused with 422 while a field from the
+  last dry run needs a choice; a run that finds a new undecided field before its first page
+  fails before anything is written. Sources without definitions are unchanged.
+- The run creates only approved contact and company fields (reused when the key and kind
+  exist; another kind gets `<key>_src`; never changed). Contact custom values are stored when
+  the contact is created; company values fill only what's empty. Ticket values stay on the
+  ticket as before, converted as approved (checkbox to Yes/No, multi-select to tags, ...).
+- New loss keys: `field_value_rejected` (kept as text: contact note, company description,
+  ticket field `source_rejected`), `field_skipped`.
+- A new ticket whose source assignee isn't an active member keeps `source_assignee`
+  (`"Name <email>"`). No member is ever created.
+
+## 2026-12-14: Freshdesk service account and data completeness (import plan Phase 4)
+
+No migration. Additive, except one new refusal (custom statuses, below).
+
+- `ConnectionOut` gains `credential_kind` (`service_account`, `agent`, `unknown`; null when
+  the source can't tell, today every source but Freshdesk), `credential_admin` (bool or
+  null), `permissions` (`[{area, readable}]`, each area the import reads, probed with one GET)
+  and `credential_notes` (warnings for the Admin). Set on connect and on new credentials.
+  A personal or an admin key is warned about, never refused.
+- `GET /imports/connections/{id}/discover` gains `statuses` (`[{code, label}]`): ticket
+  statuses the Freshdesk account defines itself.
+- `POST /imports/connections/{id}/run` (and the dry run) take `status_map`: a source status
+  code -> `open`, `pending` or `resolved`. **New refusal:** a run with tickets is refused
+  with 422 while a status from `statuses` is unmapped, and a run that finds a new unmapped
+  status before its first page fails with a message naming it, before anything is written.
+  Before, such tickets came in as open.
+- Contacts: a source's other email addresses (Freshdesk, Gorgias, Help Scout, Zoho) are now
+  saved as the contact's aliases. One already belonging to another contact is left there
+  and counted under the new loss key `alias_conflict`; contacts are never merged.
+- Freshdesk contacts keep their custom field values; a message by a deleted Freshdesk agent
+  keeps the name Freshdesk has for them, or "Former agent" (counted under `author_unknown`).
+  No member is ever created.
+- The connection settings keys `credential_check` and `custom_statuses` are the server's:
+  sent by a caller, they are dropped.
+
+## 2026-12-14: The Zendesk export importer (import plan Phase 3, off by default)
+
+No migration. Behind `CEDESK_IMPORT_ZENDESK_EXPORT` (default `false`) and
+`CEDESK_IMPORT_FILE_UPLOADS`. Additive, except one new refusal (last item).
+
+- `POST /imports/uploads` accepts `{"source": "zendesk", "format": "zendesk-export-v1"}`:
+  Zendesk's full JSON export (tickets with comments, users, organizations; optionally groups
+  and ticket fields), as NDJSON, JSON arrays, a saved API response, or one ZIP. While the
+  setting is off this format is refused (422) like any unknown format.
+- `UploadOut` gains `report`: the format's discovery report once the upload is checked
+  (empty for formats without one).
+- New loss keys in a run's `counts.losses`: `comments_absent` (tickets Zendesk exported
+  without comments; each is also an `incomplete` failure), `author_unknown` (messages whose
+  author isn't in the users file), `record_unsupported`.
+- A Zendesk attachment the importer is refused (sign-in needed) now notes its ticket
+  `incomplete` ("Files kept as links instead of copies") for the export importer. Other
+  importers are unchanged: they never raise that reason.
+- One Zendesk account per workspace, for now: a Zendesk run (`POST
+  /imports/connections/{id}/run`) is refused with 409, and an export upload's completion with
+  422, when the workspace already holds data imported from a different Zendesk account
+  (only exports were compared with API connections at first; two API connections are
+  compared too since 2026-12-17).
+  Temporary: removed with account-scoped identity (import plan Phase 5).
+
+## 2026-12-14: How long import connections keep credentials and files (import plan Phase 2)
+
+No migration. Additive: nothing existing changes shape.
+
+- `ConnectionOut` (every response that returns a connection, including an upload's
+  `connection`) gains `credentials_stored`, `credentials_until`, `files_until`,
+  `sync_warn_at` and `sync_extensions`. The dates are when the server closes the connection:
+  7 days after the last change if never run, 48 hours after the last part for an upload never
+  completed, 14 days after a failed run, a sync's maximum (90 days, or 7 days without a
+  successful look). `null` while a run is in progress or nothing is stored.
+- New `GET /imports/connections/{id}` (Admin): one connection with those fields.
+- New `POST /imports/connections/{id}/extend-sync` (Admin, audited `sync_extended`): a syncing
+  connection's maximum moves 30 days later. 409 when it isn't syncing, is closed or was
+  extended 12 times.
+- The worker's sweep runs in `report` mode by default (`CEDESK_IMPORT_LIFECYCLE`): it only
+  audits `lifecycle_due`. In `enforce` mode it closes due connections: a `credentials_deleted`
+  event with `detail.reason` (`unused`, `upload_abandoned`, `failed_expired`, `sync_stale`,
+  `sync_max`, `finished`) and an `auto_closed` audit entry; a stopped sync also gets a
+  `sync_stopped` event with the reason. `/close` and sync-stop behave as before.
+
+## 2026-12-14: Uploaded export files (import plan Phase 1, off by default)
+
+No migration. Behind `CEDESK_IMPORT_FILE_UPLOADS` (default `off`): while it is off every route
+below answers 404. No export format is offered yet, so on a server today `POST
+/imports/uploads` refuses every format; the routes are the shared machinery later formats use.
+Admin only. Additive: nothing existing changes shape.
+
+- `POST /imports/uploads` `{source, format, files: [{name, size}]}` (201): starts an upload.
+  Its id is also its connection's id. Accepts `Idempotency-Key`.
+- `PUT /imports/uploads/{id}/files/{i}/parts/{n}`: the part's bytes
+  (`application/octet-stream`; every part of a file but its last is exactly `part_size`),
+  with `X-Content-SHA256` (hex). The same bytes again: 200 with `replayed: true`. Other bytes
+  for a received part: 409. Wrong checksum or length: 422. Over the part size: 413.
+- `GET /imports/uploads/{id}`: the files, the parts that arrived (`received`), the problems;
+  after a browser reload, send only the missing parts.
+- `POST /imports/uploads/{id}/complete`: every part must have arrived; each file is read once
+  (its SHA-256 and the format's checks). Without problems the upload is `complete` and its
+  connection is discovered, dry run and run like any other. With problems: 422, kept on the
+  upload. Accepts `Idempotency-Key`.
+- `DELETE /imports/uploads/{id}` (204): abandons it; the parts are deleted and the connection
+  closed. Again: 204.
+- An upload still `receiving` is refused (409) by discover, dry run, run, the report and the
+  rule import. Uploaded files can't keep syncing (`sync: true` is 422). Their parts are
+  deleted when the run ends, or on `/close`, as a CSV file is.
+- ZIP files are read in place: absolute paths, `..`, drive letters, links, encrypted and
+  nested ZIPs are refused, as are members that expand too much (checked from the directory
+  and again while inflating). XML with a DOCTYPE or entity declarations is refused. JSON
+  records are at most 64 MiB and 200 levels deep.
+
+## 2026-12-13: {{ticket.link}} placeholder
+
+Replies (agents', macros, saved and scheduled replies), rule and workflow emails and
+auto-close's notice can now use `{{ticket.link}}`: the customer's page for that ticket in the
+portal (`<portal_url>/<workspace slug>/tickets/<ticket id>`, the same link as the portal's
+"new reply" email), where they read and answer it after signing in with an emailed code.
+It becomes "—" when no link can be made. Campaigns have no ticket, so it stays as written
+there. Additive: no shape changes, only field descriptions.
+
+## 2026-12-12: Time-passed rules
+
+Migrations 0127 (resolved chats, from Cevanos) and 0128. A rule can run when time has passed
+since a moment on the ticket, e.g. "3 minutes after our last reply, if the customer hasn't
+answered, email them a reminder". Additive: nothing existing changes shape.
+
+- Rules: new event `time_passed`, which needs `timer`:
+  `{"since": "our_reply" | "customer_message" | "created", "minutes": 1..525600,
+  "unit": "minutes" | "hours" | "days"}` (`minutes` is the length; `unit` is only how it
+  is shown, and `minutes` must be whole units). Other events refuse a timer.
+  `PATCH /rules/{id}`: leave `timer` out to keep it; moving a rule to another event drops it.
+- `our_reply`: our last public reply (an agent's or the AI's), while the customer hasn't
+  answered it. `customer_message`: the customer's first message we haven't answered.
+  Notes, system lines and automatic replies (from rules, workflows, auto-close) move
+  neither, so a reminder doesn't restart its own timer. `created`: the ticket's creation.
+- New read-only `active_since` on rules: a time-passed rule only counts moments on or after
+  it. It is set when the rule is switched on, and again when its event or timer changes
+  while on. Nothing is backfilled.
+- The worker checks once a minute. A rule runs once per ticket and moment, on or after its
+  time, as long as its conditions match then; resolved, merged and imported tickets are
+  left out. The per-ticket cap and the hourly and daily limits hold a run for now (logged
+  once as `blocked`, tried again later); loop protection gives the moment up.
+- New conditions: `last_reply_by` (`{"by": ["human", "ai"]}`, any event) and `rule_ran`
+  (`{"rule_id", "negate"}`, time-passed rules only: that rule ran for this same moment; it
+  must name another time-passed rule counting from the same kind of moment).
+- Run log (`GET /automation/runs`): new `anchor_at` (the moment a time-passed run counted
+  from) and `emails` (the replies a rule run queued: status, attempts, error, sent and
+  bounce details). A failed email is retried on its own row; the rule never reruns for it.
+- Rule test mode (`POST /rules/test`, `/rules/{id}/test`): new `timer` for time-passed
+  rules: `state` (ineligible, no_moment, before_active, not_due, ran, due), `reason` in
+  plain words, `anchor_at`, `due_at`.
+- `time_passed` is not a workflow trigger.
+
 ## 2026-12-10: A customer's chat files reach the ticket
 
 Files a customer sends in a Cevanos chat are copied onto the ticket: the chat's history at

@@ -145,3 +145,23 @@ async def test_a_closed_connection_cant_take_new_credentials(
     r = await new_key(im, w, conn, "new-key-2222")
     assert r.status_code == 409 and "closed" in r.json()["error"]["message"]
     await end_runs(sm, w["ws"])
+
+
+async def test_close_deletes_through_the_shared_helper_as_before(
+    im: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    """Import plan Phase 2 moved `/close` onto `delete_connection_secrets`: the same event
+    (no reason: an Admin did it), the same audit entry, and a second close changes nothing."""
+    sm = app_sessionmaker
+    _, _, w, conn, _ = await revoked_run(im, sm)
+    r = await im.post(f"{I}/connections/{conn['id']}/close", headers=w["admin"])
+    assert r.status_code == 204
+    again = await im.post(f"{I}/connections/{conn['id']}/close", headers=w["admin"])
+    assert again.status_code == 204
+    [event] = await sql(sm, w["ws"], "SELECT * FROM hd_import_event "
+                        "WHERE kind = 'credentials_deleted'")  # fmt: skip
+    assert event["detail"] == {} and event["member_id"] is not None
+    assert len(await sql(sm, w["ws"], "SELECT 1 FROM hd_audit WHERE action = 'closed'")) == 1
+    [row] = await sql(sm, w["ws"], "SELECT * FROM hd_import_connection WHERE id = :i",
+                      i=conn["id"])  # fmt: skip
+    assert row["state"] == "closed" and row["credentials_sealed"] is None

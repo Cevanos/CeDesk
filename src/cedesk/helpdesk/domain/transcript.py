@@ -28,18 +28,14 @@ def _who(row: Mapping[Any, Any], customer_name: str) -> str:
     return str(row["author_name"] or "Support")
 
 
-def body(
-    *,
-    ticket_label: str,
-    ticket_subject: str,
-    customer_name: str,
-    messages: Sequence[Mapping[Any, Any]],
-) -> tuple[str, int]:
-    """(the email's text, how many messages it holds). `messages`: public ones, oldest
-    first, each with kind, author_name, body, created_at and `files` (names). When the
-    text would pass MAX_CHARS the newest messages are kept and a line says how many
-    earlier ones were left out."""
-    blocks: list[str] = []
+def entries(
+    *, customer_name: str, messages: Sequence[Mapping[Any, Any]]
+) -> tuple[list[tuple[str, str]], int]:
+    """(("who · when", text) per message, oldest first; how many earlier ones were left
+    out). `messages`: public ones, oldest first, each with kind, author_name, body,
+    created_at and `files` (names). When the text would pass MAX_CHARS the newest
+    messages are kept."""
+    kept: list[tuple[str, str]] = []
     used = 0
     for row in reversed(messages):
         when = row["created_at"].astimezone(UTC).strftime("%d %b %Y %H:%M UTC")
@@ -47,18 +43,34 @@ def body(
         files = [str(f) for f in row.get("files") or []]
         if files:
             text += ("\n" if text else "") + "Files: " + ", ".join(files)
-        block = f"{_who(row, customer_name)} · {when}\n{text}"
-        if used + len(block) > MAX_CHARS and blocks:
+        who = f"{_who(row, customer_name)} · {when}"
+        if used + len(who) + 1 + len(text) > MAX_CHARS and kept:
             break
-        blocks.append(block)
-        used += len(block)
-    left_out = len(messages) - len(blocks)
-    head = f"{ticket_subject} [{ticket_label}]"
-    parts = [head, "=" * min(len(head), 70)]
+        kept.append((who, text))
+        used += len(who) + 1 + len(text)
+    return list(reversed(kept)), len(messages) - len(kept)
+
+
+def head(ticket_label: str, ticket_subject: str) -> str:
+    return f"{ticket_subject} [{ticket_label}]"
+
+
+def body(
+    *,
+    ticket_label: str,
+    ticket_subject: str,
+    customer_name: str,
+    messages: Sequence[Mapping[Any, Any]],
+) -> tuple[str, int]:
+    """(the email's text, how many messages it holds). When the text would pass MAX_CHARS
+    the newest messages are kept and a line says how many earlier ones were left out."""
+    kept, left_out = entries(customer_name=customer_name, messages=messages)
+    title = head(ticket_label, ticket_subject)
+    parts = [title, "=" * min(len(title), 70)]
     if left_out:
         parts.append(f"({left_out} earlier messages are not included.)")
-    parts += list(reversed(blocks))
-    return "\n\n".join(parts) + "\n", len(blocks)
+    parts += [f"{who}\n{text}" for who, text in kept]
+    return "\n\n".join(parts) + "\n", len(kept)
 
 
 def domain_of(address: str) -> str:

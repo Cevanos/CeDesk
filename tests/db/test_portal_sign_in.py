@@ -71,6 +71,7 @@ async def test_an_emailed_code_signs_a_new_customer_in(
     assert email["sensitive"] is True and email["ticket_id"] is None  # wiped once sent
     assert email["subject"] == "Your sign-in code for Test support"
     code = code_in(email)
+    assert f">{code}</div>" in email["body_html"]  # the code box
 
     r = await enter(client, w["slug"], "priya.shah@example.org", f"{code[:3]} {code[3:]}")
     assert r.status_code == 200, r.text

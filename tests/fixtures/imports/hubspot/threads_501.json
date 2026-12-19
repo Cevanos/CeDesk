@@ -1,0 +1,19 @@
+{
+ "results": [
+  {
+   "id": "7101",
+   "createdAt": "2025-03-01T10:00:00Z",
+   "status": "OPEN",
+   "originalChannelId": "1002",
+   "originalChannelAccountId": "251020",
+   "latestMessageTimestamp": "2025-03-01T10:45:00Z",
+   "spam": false,
+   "inboxId": "147959634",
+   "associatedContactId": "501",
+   "archived": false,
+   "threadAssociations": {
+    "associatedTicketId": "101"
+   }
+  }
+ ]
+}
