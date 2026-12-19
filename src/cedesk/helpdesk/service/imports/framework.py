@@ -49,11 +49,12 @@ makes the next look due at once; `sync-stop` turns it off and deletes the creden
 
 import asyncio
 import contextlib
+import itertools
 import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -64,7 +65,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cedesk.crypto import CannotOpen, Sealer
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import companies as company_rules
+from cedesk.helpdesk.domain import import_fields as plan_rules
+from cedesk.helpdesk.domain import import_files as file_rules
+from cedesk.helpdesk.domain import import_lifecycle as life
 from cedesk.helpdesk.domain import import_map as map_rules
+from cedesk.helpdesk.domain import import_oauth as oauth_rules
 from cedesk.helpdesk.domain import import_readiness as readiness
 from cedesk.helpdesk.domain import import_verify as verify
 from cedesk.helpdesk.domain import imports as rules
@@ -73,6 +78,7 @@ from cedesk.helpdesk.domain import saved_replies as reply_rules
 from cedesk.helpdesk.domain.attachments import clean_mime, clean_name, object_key
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
+from cedesk.helpdesk.domain.import_files import BadExport
 from cedesk.helpdesk.domain.imports import (
     Article,
     ChangeSource,
@@ -100,8 +106,21 @@ from cedesk.helpdesk.service import audit, sla, triage
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound, TooLarge, Unavailable
 from cedesk.helpdesk.service.idempotency import Idempotency, begin, remember
+from cedesk.helpdesk.service.imports import (
+    api_accounts,
+    field_plan,
+    gorgias_account,
+    gorgias_parse,
+    intercom_account,
+    zendesk_account,
+)
+from cedesk.helpdesk.service.imports import gorgias_export as _gorgias_export  # registers it
+from cedesk.helpdesk.service.imports import intercom_export as _intercom_export  # registers it
+from cedesk.helpdesk.service.imports import zendesk_export as _zendesk_export  # registers it
 from cedesk.helpdesk.service.imports.connectors import build_connector
 from cedesk.helpdesk.service.imports.csv_source import MAX_BYTES, BadFile, CsvConnector
+from cedesk.helpdesk.service.imports.file_source import open_file_source
+from cedesk.helpdesk.service.imports.oauth_tokens import Coordinate, OAuthApp, Renew
 from cedesk.helpdesk.service.members import require
 from cedesk.storage import ObjectMissing, ObjectStore
 
@@ -120,6 +139,49 @@ class Importers:
     store: ObjectStore
     build: Build
     retry: rules.RetryPolicy = field(default_factory=rules.RetryPolicy)
+    limits: file_rules.Limits = field(default_factory=file_rules.Limits)
+    lifecycle: life.Policy = field(default_factory=life.Policy)
+    # `CEDESK_IMPORT_ZENDESK_EXPORT`: offer the Zendesk export importer (import plan Phase 3).
+    # Off: starting an upload in its format is refused; the API importer is not affected.
+    zendesk_export: bool = False
+    # `CEDESK_IMPORT_INTERCOM_EXPORT`: offer the Intercom export importer (Intercom plan I-3).
+    # Off: starting an upload in its format is refused; the Intercom API importer is not
+    # affected.
+    intercom_export: bool = False
+    # `CEDESK_IMPORT_GORGIAS_EXPORT`: offer the Gorgias export importer (Gorgias plan G-4).
+    # Off: starting an upload in its format is refused; the Gorgias API importer is not
+    # affected.
+    gorgias_export: bool = False
+    # CeDesk's own OAuth apps at Help Scout, HubSpot and Zoho Desk (`CEDESK_IMPORT_<SOURCE>_
+    # CLIENT_ID` / `_SECRET`, remaining importers plan): what renews an OAuth connection's
+    # tokens. A source without one is connected only the legacy way.
+    oauth_apps: Mapping[str, OAuthApp] = field(default_factory=dict)
+
+
+def oauth_apps(settings: Any) -> dict[str, OAuthApp]:
+    """The OAuth apps configured in `Settings` (a source with no id or no secret: none)."""
+    out: dict[str, OAuthApp] = {}
+    for source in oauth_rules.SOURCES:
+        client_id = str(getattr(settings, f"import_{source}_client_id", "") or "").strip()
+        secret = getattr(settings, f"import_{source}_client_secret", None)
+        value = secret.get_secret_value().strip() if secret is not None else ""
+        if client_id and value:
+            out[source] = OAuthApp(client_id, value)
+    return out
+
+
+def lifecycle_policy(settings: Any) -> life.Policy:
+    """How long connections keep credentials and files, from `Settings.import_*_days/hours`
+    (import plan Phase 2; raises ValueError on a bad combination, so a bad setting stops the
+    process at start)."""
+    return life.Policy(
+        unused=timedelta(days=settings.import_unused_days),
+        upload_abandon=timedelta(hours=settings.import_upload_abandon_hours),
+        failed_keep=timedelta(days=settings.import_failed_keep_days),
+        sync_stale=timedelta(days=settings.import_sync_stale_days),
+        sync_warn=timedelta(days=settings.import_sync_warn_days),
+        sync_max=timedelta(days=settings.import_sync_max_days),
+    )
 
 
 def retry_policy(settings: Any) -> rules.RetryPolicy:
@@ -132,20 +194,48 @@ def retry_policy(settings: Any) -> rules.RetryPolicy:
     )
 
 
+def file_limits(settings: Any) -> file_rules.Limits:
+    """The limits of uploaded export files from `Settings.import_*` (raises ValueError on a
+    bad combination, so a bad setting stops the process at start)."""
+    return file_rules.Limits(
+        part_bytes=settings.import_upload_part_bytes,
+        upload_max_bytes=settings.import_upload_max_bytes,
+        zip_max_members=settings.import_zip_max_members,
+        zip_max_ratio=settings.import_zip_max_ratio,
+        zip_max_uncompressed=settings.import_zip_max_uncompressed,
+    )
+
+
 def make_importers(
     secret_key: str,
     store: ObjectStore,
     build: Build | None = None,
     retry: rules.RetryPolicy | None = None,
+    limits: file_rules.Limits | None = None,
+    lifecycle: life.Policy | None = None,
+    zendesk_export: bool = False,
+    intercom_export: bool = False,
+    gorgias_export: bool = False,
+    oauth_apps: Mapping[str, OAuthApp] | None = None,
 ) -> Importers:
+    chosen = limits or file_rules.Limits()
+    apps = dict(oauth_apps or {})
+
     async def default(
         source: str, settings: Mapping[str, Any], secret: str | None
     ) -> SourceConnector:
+        # Uploaded export files first (import plan Phase 1): a file-mode connection may carry
+        # any source's name; then a CSV file; then the source's API.
+        if file_rules.is_file_mode(settings):
+            return await open_file_source(store, settings, chosen, source)
         if source == "csv":
             return await CsvConnector.load(store, settings)
-        return await build_connector(source, settings, secret)
+        return await build_connector(source, settings, secret, oauth_apps=apps)
 
-    return Importers(Sealer(secret_key), store, build or default, retry or rules.RetryPolicy())
+    return Importers(
+        Sealer(secret_key), store, build or default, retry or rules.RetryPolicy(), chosen,
+        lifecycle or life.Policy(), zendesk_export, intercom_export, gorgias_export, apps,
+    )  # fmt: skip
 
 
 def _bound(workspace_id: UUID, connection_id: UUID) -> str:
@@ -163,6 +253,17 @@ class ConnectionView:
     state: str
     credentials_hint: str | None
     created_at: datetime
+    # Import plan Phase 2: whether credentials are stored, and until when (L-2..L-6).
+    credentials_stored: bool = False
+    credentials_until: datetime | None = None
+    files_until: datetime | None = None
+    sync_warn_at: datetime | None = None
+    sync_extensions: int = 0
+    # Import plan Phase 4: what "Test connection" found (sources that can tell).
+    credential_kind: str | None = None
+    credential_admin: bool | None = None
+    permissions: tuple[tuple[str, bool], ...] = ()
+    credential_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -180,6 +281,8 @@ class Discovery:
     groups: list[GroupView]
     status_map: Mapping[str, str]
     warnings: list[str]
+    # Import plan Phase 4: statuses the source defines that need the Admin's mapping.
+    statuses: list[rules.SourceStatus] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -187,6 +290,8 @@ class DryRun:
     will_create: dict[str, int]
     already_imported: dict[str, int]
     warnings: list[str]
+    # Phase 5: every custom field the source defines, with its outcome (empty: none known)
+    fields: list[plan_rules.Outcome] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -270,6 +375,11 @@ def result_word(state: str, sync_on: bool) -> str:
     return "running"
 
 
+# Each record a page counts lands in one of these: a ticket already here that changed moves
+# from `skipped` to `updated`; `incomplete` ones are also `created` or `updated`.
+ACCOUNTED: tuple[str, ...] = ("created", "updated", "skipped", "failed")
+
+
 def run_report(row: Mapping[Any, Any]) -> dict[str, Any]:
     """What a run brought and what it couldn't, for the Admin (P0-3): the open failures
     (listed one by one by `run_failures`), what was cut, linked or replaced (`losses`, each
@@ -282,7 +392,7 @@ def run_report(row: Mapping[Any, Any]) -> dict[str, Any]:
     reconciliation: dict[str, Any] = {}
     for kind in row["options"].get("kinds", rules.KINDS):
         mine = counts.get(kind) or {}
-        accounted = sum(int(mine.get(k) or 0) for k in ("created", "skipped", "failed"))
+        accounted = sum(int(mine.get(k) or 0) for k in ACCOUNTED)
         source = found.get(kind) if isinstance(found, Mapping) else None
         reconciliation[kind] = {
             "in_source": source,
@@ -298,10 +408,21 @@ def run_report(row: Mapping[Any, Any]) -> dict[str, Any]:
     }  # fmt: skip
 
 
+def counts_unknown(row: Mapping[Any, Any]) -> bool:
+    """The run asked the source for its counts and never got them: what was imported can't be
+    compared, so the run is never `complete` and the cutover can't say the counts match. A
+    run from before the counts were asked has no `discovered` at all: left as it was."""
+    counts: Mapping[str, Any] = row["counts"] or {}
+    return "discovered" in counts and counts["discovered"] is None
+
+
 def _outcome(row: Mapping[Any, Any], report: Mapping[str, Any]) -> str:
     losses = {item["key"]: item["count"] for item in report["losses"]}
     gaps = sum(int(r["difference"] or 0) for r in report["reconciliation"].values())
-    return rules.outcome(row["state"], report["open_failures"], losses, gaps)
+    found = rules.outcome(row["state"], report["open_failures"], losses, gaps)
+    if found == "complete" and counts_unknown(row):
+        return "complete_with_exceptions"
+    return found
 
 
 def _run_view(row: Mapping[Any, Any]) -> RunView:
@@ -330,7 +451,13 @@ def _run_view(row: Mapping[Any, Any]) -> RunView:
     )
 
 
-def _connection_view(row: Mapping[Any, Any]) -> ConnectionView:
+def _connection_view(
+    row: Mapping[Any, Any],
+    policy: life.Policy | None = None,
+    runs: Sequence[Mapping[Any, Any]] = (),
+) -> ConnectionView:
+    """`policy` and `runs`: to show until when its credentials and files are kept."""
+    shown = life.shown(row, runs, datetime.now(UTC), policy or life.Policy())
     return ConnectionView(
         id=row["id"],
         source=row["source"],
@@ -338,7 +465,85 @@ def _connection_view(row: Mapping[Any, Any]) -> ConnectionView:
         state=row["state"],
         credentials_hint=row["credentials_hint"],
         created_at=row["created_at"],
+        credentials_stored=shown.credentials_stored,
+        credentials_until=shown.credentials_until,
+        files_until=shown.files_until,
+        sync_warn_at=shown.sync_warn_at,
+        sync_extensions=shown.sync_extensions,
+        **_checked(row["settings"]),
     )
+
+
+CHECK_KEY = "credential_check"  # where a connection keeps what its credentials' check found
+
+
+def check_json(info: rules.AccountInfo) -> dict[str, Any]:
+    """What the source said about the credentials, kept on the connection (never a secret:
+    a kind, a yes/no and the names of the areas probed)."""
+    return {
+        "kind": info.credential_kind, "admin": info.admin,
+        "permissions": [[name, ok] for name, ok in info.permissions],
+        "notes": list(info.notes), "checked_at": datetime.now(UTC).isoformat(),
+    }  # fmt: skip
+
+
+def _checked(settings: Mapping[str, Any] | None) -> dict[str, Any]:
+    found = (settings or {}).get(CHECK_KEY)
+    found = found if isinstance(found, dict) else {}
+    return {
+        "credential_kind": found.get("kind"),
+        "credential_admin": found.get("admin"),
+        "permissions": tuple((str(n), bool(ok)) for n, ok in found.get("permissions") or []),
+        "credential_notes": tuple(str(n) for n in found.get("notes") or []),
+    }
+
+
+def connection_view(row: Mapping[Any, Any], policy: life.Policy | None = None) -> ConnectionView:
+    """A connection as the API shows it (for the upload service)."""
+    return _connection_view(row, policy)
+
+
+async def get_connection(
+    sm: Sessionmaker, importers: Importers, caller: Caller, connection_id: UUID
+) -> ConnectionView:
+    """One connection, with until when it keeps its credentials and files (Phase 2)."""
+    require(caller, Action.settings)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        row = await _connection(s, connection_id)
+        runs = await repo.connection_runs(s, connection_id)
+    return _connection_view(row, importers.lifecycle, runs)
+
+
+async def extend_sync(
+    sm: Sessionmaker, importers: Importers, caller: Caller, connection_id: UUID
+) -> ConnectionView:
+    """Keeps a syncing connection's credentials 30 days longer than its maximum (L-6).
+    Audited. Only while the connection syncs, and at most `EXTENSIONS_MAX` times."""
+    require(caller, Action.settings)
+    ws = caller.workspace_id
+    async with workspace_session(sm, ws) as s:
+        row = await _connection(s, connection_id, lock=True)
+        if row["state"] == "closed":
+            raise Conflict("This connection was closed. Connect again.")
+        if await repo.syncing_run(s, connection_id) is None:
+            raise Conflict("This connection isn't syncing; there is nothing to extend.")
+        if life.extensions(row["settings"]) >= life.EXTENSIONS_MAX:
+            raise Conflict("This sync was extended as often as allowed. Connect again.")
+        count = await repo.add_sync_extension(s, connection_id)
+        if count is None:
+            raise Conflict("This connection was closed. Connect again.")
+        await audit.record(
+            s, caller, Area.imports, "sync_extended", f"Import from {rules.label(row['source'])}",
+            target_id=connection_id, detail={"extensions": count, "days": life.EXTENSION.days},
+        )  # fmt: skip
+        found = await _connection(s, connection_id)
+        runs = await repo.connection_runs(s, connection_id)
+    return _connection_view(found, importers.lifecycle, runs)
+
+
+async def discard_files(store: ObjectStore, keys: Sequence[str]) -> None:
+    """Deletes stored objects best effort (an unreferenced object is harmless)."""
+    await _discard(store, keys)
 
 
 # Talking to a source from a request: its failures become the API's
@@ -355,10 +560,15 @@ async def _asked[T](call: Awaitable[T]) -> T:
         raise (Invalid(str(exc)) if exc.permanent else Unavailable(str(exc))) from None
     except BadFile as exc:
         raise Invalid(str(exc)) from None
+    except BadExport as exc:
+        raise Invalid(str(exc.problem)) from None
 
 
 async def _build(
-    importers: Importers, workspace_id: UUID, row: Mapping[Any, Any]
+    importers: Importers,
+    workspace_id: UUID,
+    row: Mapping[Any, Any],
+    sm: Sessionmaker | None = None,
 ) -> SourceConnector:
     """The connector for a stored connection. Raises what the source or the sealer raises:
     the worker decides what that means for a run, a request turns it into an API error."""
@@ -367,14 +577,64 @@ async def _build(
         secret = importers.sealer.open(
             row["credentials_sealed"], bound_to=_bound(workspace_id, row["id"])
         )
-    return await importers.build(row["source"], row["settings"], secret)
+    connector = await importers.build(row["source"], row["settings"], secret)
+    refresher = getattr(connector, "oauth_refresher", None)
+    if refresher is not None and sm is not None:
+        refresher.set_coordinate(_coordinator(sm, importers, workspace_id, row["id"]))
+    return connector
+
+
+def _coordinator(
+    sm: Sessionmaker, importers: Importers, workspace_id: UUID, connection_id: UUID
+) -> Coordinate:
+    """One OAuth renewal per connection at a time (`oauth_tokens` module notes): the row is
+    locked, the credentials stored now are read again and handed to `renew`, and what it
+    returns is sealed before the lock is let go. The source is asked inside this short
+    transaction; nothing else the framework does holds this row while it asks a source."""
+    bound_to = _bound(workspace_id, connection_id)
+    closed = "This connection was closed and its credentials deleted. Connect again."
+
+    async def coordinate(renew: Renew) -> Mapping[str, str]:
+        async with workspace_session(sm, workspace_id) as s:
+            row = await repo.connection(s, connection_id, lock=True)
+            if row is None or row["state"] == "closed" or row["credentials_sealed"] is None:
+                raise SourceError(closed, permanent=True)
+            try:
+                latest = json.loads(
+                    importers.sealer.open(row["credentials_sealed"], bound_to=bound_to)
+                )
+            except CannotOpen as exc:
+                raise SourceError(str(exc), permanent=True) from None
+            renewed = dict(await renew(latest))
+            if renewed != latest:
+                sealed = importers.sealer.seal(json.dumps(renewed), bound_to=bound_to)
+                if not await repo.replace_credentials(
+                    s, connection_id, sealed=sealed, hint=_hint(renewed)
+                ):
+                    raise SourceError(closed, permanent=True)
+            return renewed
+
+    return coordinate
+
+
+def _upload_finished(row: Mapping[Any, Any]) -> None:
+    """An upload whose parts are still coming in can't be read, run or listed as ready."""
+    state = file_rules.upload_state(row["settings"])
+    if state == "checking":
+        raise Conflict("This upload is still being checked. Try again when it is complete.")
+    if state == "receiving":
+        raise Conflict("This upload isn't complete yet. Send its last parts, then complete it.")
 
 
 async def _open(
-    importers: Importers, workspace_id: UUID, row: Mapping[Any, Any]
+    importers: Importers,
+    workspace_id: UUID,
+    row: Mapping[Any, Any],
+    sm: Sessionmaker | None = None,
 ) -> SourceConnector:
+    _upload_finished(row)
     try:
-        return await _asked(_build(importers, workspace_id, row))
+        return await _asked(_build(importers, workspace_id, row, sm))
     except CannotOpen as exc:
         raise Invalid(str(exc)) from None
     except ObjectMissing:
@@ -382,14 +642,22 @@ async def _open(
 
 
 async def open_connector(
-    importers: Importers, workspace_id: UUID, row: Mapping[Any, Any]
+    importers: Importers,
+    workspace_id: UUID,
+    row: Mapping[Any, Any],
+    sm: Sessionmaker | None = None,
 ) -> SourceConnector:
-    """Open a stored connection for another import service."""
-    return await _open(importers, workspace_id, row)
+    """Open a stored connection for another import service. `sm`: where an OAuth
+    connection's renewed tokens are saved (without it they live only as long as the
+    connector)."""
+    return await _open(importers, workspace_id, row, sm)
 
 
 def _hint(credentials: Mapping[str, Any]) -> str | None:
-    """The last 4 characters of the secret (never of an email address), to tell keys apart."""
+    """The last 4 characters of the secret (never of an email address), to tell keys apart.
+    None for an OAuth connection: its tokens change with every renewal."""
+    if oauth_rules.is_oauth(credentials):
+        return None
     for name in ("token", "api_key", "app_secret", "client_id", "access_token"):
         value = credentials.get(name)
         if isinstance(value, str) and value:
@@ -417,14 +685,34 @@ async def connect(
         raise Invalid("Pick one of: " + ", ".join(rules.AVAILABLE_SOURCES) + ".")
     ws, connection_id = caller.workspace_id, uuid4()
     secret = json.dumps(dict(credentials))
+    # What the server itself keeps in settings can't come from the caller (Phase 4).
+    settings = {k: v for k, v in settings.items() if k not in SERVER_KEYS and k not in FILE_KEYS}
     connector = await _asked(importers.build(source, settings, secret))
     info = await _asked(connector.check())
+    if info.credential_kind is not None or info.permissions:
+        settings = {**settings, CHECK_KEY: check_json(info)}
+    settings = intercom_account.bound(settings, info.account_id) or settings  # Phase I-2
+    if source == gorgias_account.SOURCE:  # a renamed Gorgias account (Phase G-2)
+        renamed = gorgias_account.answered_differs(settings, info.name)
+        if renamed:
+            raise Conflict(renamed)
+    settings = api_accounts.bound(source, settings, info.account_id) or settings
     sealed = importers.sealer.seal(secret, bound_to=_bound(ws, connection_id))
     async with workspace_session(sm, ws) as s:
         earlier = await begin(s, caller, idem)
         if earlier is not None:
             row = await repo.connection(s, earlier)
         else:
+            try:  # one Intercom workspace / Gorgias account per CeDesk workspace
+                await intercom_account.check(s, ws, connection_id, source, settings)
+                await gorgias_account.check(s, ws, connection_id, source, settings)
+                await api_accounts.check(s, ws, connection_id, source, settings)
+            except (
+                intercom_account.AccountClash,
+                gorgias_account.AccountClash,
+                api_accounts.AccountClash,
+            ) as exc:
+                raise Conflict(str(exc)) from None
             await repo.insert_connection(
                 s, connection_id=connection_id, workspace_id=ws, source=source,
                 label=info.name[:200] or rules.label(source), settings=settings, sealed=sealed,
@@ -441,7 +729,7 @@ async def connect(
             await remember(s, caller, idem, connection_id)
             row = await repo.connection(s, connection_id)
     assert row is not None
-    return _connection_view(row)
+    return _connection_view(row, importers.lifecycle)
 
 
 async def update_credentials(
@@ -463,6 +751,8 @@ async def update_credentials(
         row = await repo.connection(s, connection_id)
     if row is None:
         raise NotFound("No such connection.")
+    if file_rules.is_file_mode(row["settings"]):
+        raise Conflict("Uploaded files have no credentials. Upload the files again.")
     if row["source"] == "csv":
         raise Conflict("A CSV file has no credentials. Upload the file again.")
     if row["state"] == "closed":
@@ -470,11 +760,9 @@ async def update_credentials(
     secret = json.dumps(dict(credentials))
     connector = await _asked(importers.build(row["source"], row["settings"], secret))
     info = await _asked(connector.check())
-    if info.name and row["label"] and info.name[:200] != row["label"]:
-        raise Conflict(
-            f"These credentials are for another account ({info.name[:200]}). "
-            "Connect it as a new import."
-        )
+    refused = _credentials_refused(row, info)
+    if refused:
+        raise Conflict(refused)
     sealed = importers.sealer.seal(secret, bound_to=_bound(ws, connection_id))
     async with workspace_session(sm, ws) as s:
         locked = await repo.connection(s, connection_id, lock=True)
@@ -482,6 +770,25 @@ async def update_credentials(
             s, connection_id, sealed=sealed, hint=_hint(credentials)
         ):
             raise Conflict("This connection was closed and its credentials deleted. Connect again.")
+        settings = dict(locked["settings"] or {})
+        try:  # one Gorgias account per CeDesk workspace (Phase G-2)
+            await gorgias_account.check(s, ws, connection_id, row["source"], settings)
+        except gorgias_account.AccountClash as exc:
+            raise Conflict(str(exc)) from None
+        if info.credential_kind is not None or info.permissions:
+            settings[CHECK_KEY] = check_json(info)
+        upgraded = intercom_account.bound(settings, info.account_id)  # made before Phase I-2
+        if upgraded is None:
+            upgraded = api_accounts.bound(row["source"], settings, info.account_id)
+        if upgraded is not None:
+            try:
+                await intercom_account.check(s, ws, connection_id, row["source"], upgraded)
+                await api_accounts.check(s, ws, connection_id, row["source"], upgraded)
+            except (intercom_account.AccountClash, api_accounts.AccountClash) as exc:
+                raise Conflict(str(exc)) from None
+            settings = upgraded
+        if settings != dict(locked["settings"] or {}):
+            await repo.put_settings(s, connection_id, settings)
         await repo.add_event(
             s, ws, connection_id, "credentials_updated", member_id=caller.member_id,
             detail={"account": info.name[:200]},
@@ -492,8 +799,67 @@ async def update_credentials(
             detail={"account": info.name[:200]},
         )  # fmt: skip
         found = await repo.connection(s, connection_id)
+        runs = await repo.connection_runs(s, connection_id)
     assert found is not None
-    return _connection_view(found)
+    return _connection_view(found, importers.lifecycle, runs)
+
+
+# Sources whose every request goes to the address kept in the connection's settings: new
+# credentials can only reach that account (a key of another one is refused by it).
+HOST_BOUND: tuple[str, ...] = ("zendesk", "freshdesk", "gorgias")
+OTHER_ACCOUNT = "These credentials are for another account ({other}). Connect it as a new import."
+ACCOUNT_UNTOLD = (
+    "CeDesk can't tell which {source} account these credentials reach, so it can't make sure "
+    "they are for the account this connection was made for. Connect them as a new import."
+)
+
+
+def _generic(name: str | None, source: str) -> bool:
+    """A name that tells no account apart: empty, or only the source's own name."""
+    text = (name or "").strip().lower()
+    label = rules.label(source).lower()
+    return text in ("", label, f"{label} account")
+
+
+def _credentials_refused(row: Row, info: rules.AccountInfo) -> str | None:
+    """Why new credentials may not replace the connection's, else None. The account is the
+    address (host-bound sources), else the stable id when the connection has one (the new
+    credentials must give that id); with no stored id, the connection's name must equal a real
+    (non-generic) name the credentials give. Help Scout's name is the key's user, never the
+    account: an old connection there binds the id the credentials give."""
+    source, settings = row["source"], row["settings"]
+    if source in HOST_BOUND:  # the account is the address; a source answering for another
+        ours = _account_key(source, settings)
+        if source == gorgias_account.SOURCE:  # a renamed domain (Phase G-2)
+            theirs = gorgias_account.clean(info.name)
+            other = f"{theirs}.gorgias.com"
+        else:
+            theirs = other = info.name.strip().lower()[:200]
+        if theirs and ours and theirs != ours:
+            return OTHER_ACCOUNT.format(other=other)
+        return None
+    untold = ACCOUNT_UNTOLD.format(source=rules.label(source))
+    if source == intercom_account.SOURCE or source in api_accounts.BOUND_BY_ID:
+        if source == intercom_account.SOURCE:
+            kept = intercom_account.account_of(settings)
+            found = intercom_account.clean(info.account_id)
+            what = "workspace"
+        else:
+            kept = api_accounts.account_of(settings, source)
+            found = api_accounts.clean(info.account_id)
+            what = api_accounts.WHAT[source]
+        if kept is not None:
+            if found is None:
+                return untold
+            other = f"{info.name[:200]}, {what} {found}"
+            return None if kept == found else OTHER_ACCOUNT.format(other=other)
+        if source == "helpscout":
+            return None if found is not None else untold
+    if _generic(row["label"], source) or _generic(info.name, source):
+        return untold
+    if info.name[:200] != row["label"]:
+        return OTHER_ACCOUNT.format(other=info.name[:200])
+    return None
 
 
 async def upload_csv(
@@ -552,7 +918,7 @@ async def upload_csv(
     if replayed:  # the first request's file is the one kept
         await importers.store.delete(key)
     assert row is not None
-    return _connection_view(row)
+    return _connection_view(row, importers.lifecycle)
 
 
 async def _connection(s: AsyncSession, connection_id: UUID, *, lock: bool = False) -> Row:
@@ -572,17 +938,51 @@ async def close_connection(
         row = await _connection(s, connection_id, lock=True)
         if await repo.active_run(s, connection_id) is not None:
             raise Conflict("A run is in progress on this connection.")
-        file_key = row["settings"].get("file_key")
-        if await repo.close_connection(s, connection_id):
-            await repo.add_event(
-                s, ws, connection_id, "credentials_deleted", member_id=caller.member_id
-            )
+        if await delete_connection_secrets(s, ws, connection_id, member_id=caller.member_id):
             await audit.record(
                 s, caller, Area.imports, "closed", f"Import from {rules.label(row['source'])}",
                 target_id=connection_id,
             )  # fmt: skip
-    if file_key:
-        await importers.store.delete(str(file_key))
+    await delete_files(importers.store, row)
+
+
+async def delete_connection_secrets(
+    s: AsyncSession,
+    workspace_id: UUID,
+    connection_id: UUID,
+    *,
+    reason: str | None = None,
+    run_id: UUID | None = None,
+    member_id: UUID | None = None,
+) -> bool:
+    """Closes the connection: its credentials (and the reference to its file) are deleted
+    and a `credentials_deleted` event says so, with `reason` when the server did it (import
+    plan Phase 2). The one way `/close`, sync-stop and the lifecycle sweep delete them. False
+    when it was already closed. Stored files are deleted by the caller after the commit
+    (`delete_files`), so a rolled-back close never loses them."""
+    if not await repo.close_connection(s, connection_id):
+        return False
+    await repo.add_event(
+        s, workspace_id, connection_id, "credentials_deleted", run_id=run_id,
+        member_id=member_id, detail={"reason": reason} if reason else None,
+    )  # fmt: skip
+    return True
+
+
+async def delete_files(store: ObjectStore, conn: Mapping[Any, Any]) -> None:
+    """Deletes what a connection was uploaded with, once it is closed: a CSV file (as
+    before: an error surfaces), or the parts of uploaded export files (import plan Phase 1),
+    best effort, so one storage hiccup never stops the rest. Nothing for an API connection."""
+    settings = conn["settings"] or {}
+    if file_rules.is_file_mode(settings):
+        await _discard(store, file_rules.stored_keys(settings))
+        _zendesk_export.forget_index(settings)  # its lookup cache on this host, if any
+        _intercom_export.forget_index(settings)
+        _gorgias_export.forget_index(settings)
+        return
+    key = settings.get("file_key")
+    if key and conn["source"] == "csv":  # only `upload_csv` sets it
+        await store.delete(str(key))
 
 
 # Discover and dry run
@@ -612,17 +1012,62 @@ async def discover(
     if row["state"] == "closed":
         raise Conflict("This connection was closed. Connect again.")
     # The source is asked outside any transaction: it may be slow.
-    connector = await _open(importers, ws, row)
+    connector = await _open(importers, ws, row, sm)
     counts = await _asked(connector.discover())
     groups = await _asked(connector.groups())
+    statuses = await _custom_statuses(connector)
     async with workspace_session(sm, ws) as s:
         views = await _group_views(s, groups)
+        if statuses is not None:
+            await _remember_statuses(s, connection_id, statuses)
     return Discovery(
         counts=counts,
         group_name=rules.GROUP_NAMES.get(row["source"], "Groups"),
         groups=views,
         status_map=dict(connector.status_map),
         warnings=_warnings(connector),
+        statuses=list(statuses or []),
+    )
+
+
+STATUSES_KEY = "custom_statuses"  # the source's own statuses, as discovery last found them
+DECIDED_KEY = "field_plan_decided"  # Phase 5: {run_id, decisions} of the connection's run
+SERVER_KEYS = (CHECK_KEY, STATUSES_KEY, field_plan.OPEN_KEY, DECIDED_KEY,
+               intercom_account.ACCOUNT_KEY, intercom_account.DECLARED_KEY)  # fmt: skip
+# Keys only the server writes for uploaded files: a caller's API connection can never claim
+# stored objects (closing it deletes what these name: review finding 1.F2).
+FILE_KEYS = ("file_key", "mode", "upload", "files", "validation", "lifecycle")
+
+
+async def _custom_statuses(
+    connector: Any, *, worker: bool = False
+) -> list[rules.SourceStatus] | None:
+    """None: the source has no statuses of its own. `worker`: the source's own errors are
+    raised as they are, so the run pauses or retries on them (not the API's errors)."""
+    if not isinstance(connector, rules.StatusSource):
+        return None
+    call = connector.custom_statuses()
+    return list(await call) if worker else list(await _asked(call))
+
+
+async def _remember_statuses(
+    s: AsyncSession, connection_id: UUID, statuses: Sequence[rules.SourceStatus]
+) -> None:
+    """Kept on the connection so `start_run` can refuse an unmapped one without asking the
+    source (the worker asks again before the first page anyway)."""
+    row = await repo.connection(s, connection_id, lock=True)
+    if row is None:
+        return
+    found = [{"code": st.code, "label": st.label} for st in statuses]
+    if (row["settings"] or {}).get(STATUSES_KEY) != found:
+        await repo.put_settings(s, connection_id, {**row["settings"], STATUSES_KEY: found})
+
+
+def _unmapped_message(missing: Sequence[rules.SourceStatus]) -> str:
+    names = ", ".join(f"{st.label} ({st.code})" for st in missing[:10])
+    return (
+        f"Map every custom ticket status before importing ({names}): pick open, pending or "
+        "resolved for each in status_map. CeDesk never makes them open on its own."
     )
 
 
@@ -646,7 +1091,7 @@ async def source_names(
         row = await _connection(s, connection_id)
     if row["state"] == "closed":
         raise Conflict("This connection was closed. Connect again.")
-    connector = await _open(importers, ws, row)
+    connector = await _open(importers, ws, row, sm)
     groups = await _asked(connector.groups())
     page = await _asked(connector.page("tickets", None))
     tags: dict[str, int] = {}
@@ -701,13 +1146,18 @@ async def dry_run(
     async with workspace_session(sm, ws) as s:
         row = await _connection(s, connection_id)
         chosen = await _checked_options(s, raw_options)
-    connector = await _open(importers, ws, row)
+    connector = await _open(importers, ws, row, sm)
     found = await _asked(connector.discover())
     source_groups = await _asked(connector.groups())
+    defs = await _asked(field_plan.definitions(connector))
+    outcomes: list[plan_rules.Outcome] = []
     async with workspace_session(sm, ws) as s:
         groups = await _group_views(s, source_groups)
         have = await repo.mapped_counts(s, row["source"])
         have_tickets = await repo.ticket_count(s, row["source"])
+        if defs is not None:
+            outcomes = field_plan.check(defs, await field_plan.existing(s))
+            await _remember_open_fields(s, connection_id, outcomes)
     already = {
         "contacts": have.get("contact", 0),
         "tickets": have_tickets,
@@ -726,13 +1176,35 @@ async def dry_run(
             for g in groups
             if chosen.team_map.get(g.external_id) is None
         ]
+        missing = rules.unmapped_statuses(
+            await _custom_statuses(connector) or [], chosen.status_map
+        )
+        if missing:  # the run itself would be refused
+            warnings.append(_unmapped_message(missing))
+    if {"contacts", "tickets"} & set(chosen.kinds):
+        try:
+            plan_rules.decide(outcomes, chosen.field_plan)
+        except plan_rules.PlanError as exc:  # the run itself would be refused
+            warnings.append(str(exc))
     return DryRun(
         will_create={
             k: max(0, discovered[k] - already[k]) if k in chosen.kinds else 0 for k in rules.KINDS
         },
         already_imported={k: already[k] if k in chosen.kinds else 0 for k in rules.KINDS},
         warnings=warnings,
+        fields=outcomes,
     )
+
+
+async def _remember_open_fields(
+    s: AsyncSession, connection_id: UUID, outcomes: Sequence[plan_rules.Outcome]
+) -> None:
+    row = await repo.connection(s, connection_id, lock=True)
+    if row is None:
+        return
+    found = field_plan.open_refs(outcomes)
+    if (row["settings"] or {}).get(field_plan.OPEN_KEY) != found:
+        await repo.put_settings(s, connection_id, {**row["settings"], field_plan.OPEN_KEY: found})
 
 
 def _estimate_warnings(
@@ -776,7 +1248,7 @@ async def pre_migration_report(
         row = await _connection(s, connection_id)
     if row["state"] == "closed":
         raise Conflict("This connection was closed. Connect again.")
-    connector = await _open(importers, ws, row)
+    connector = await _open(importers, ws, row, sm)
     found = await _asked(connector.discover())
     groups = await _asked(connector.groups())
     async with workspace_session(sm, ws) as s:
@@ -817,6 +1289,7 @@ async def cutover(sm: Sessionmaker, caller: Caller, run_id: UUID) -> Cutover:
         last_sync_at=row["last_sync_at"],
         open_failures=report["open_failures"],
         missing=sum(int(r["difference"] or 0) for r in report["reconciliation"].values()),
+        counts_unknown=counts_unknown(row),
         unknown_agent_messages=int(tickets.get("unknown_agent_messages") or 0),
         open_without_team=without_team,
         verified_addresses=addresses,
@@ -830,6 +1303,45 @@ async def cutover(sm: Sessionmaker, caller: Caller, run_id: UUID) -> Cutover:
 
 
 # Start and read a run
+
+
+def _account_key(source: str, settings: Mapping[str, Any] | None) -> str | None:
+    """The source account a connection reads, by each source's own guard; None: unknown."""
+    if source == zendesk_account.SOURCE:
+        return zendesk_account.account_of(settings)
+    if source == intercom_account.SOURCE:
+        return intercom_account.account_of(settings)
+    if source == gorgias_account.SOURCE:
+        return gorgias_account.account_of(settings)
+    if api_accounts.guarded(source):
+        return api_accounts.account_of(settings, source)
+    return None
+
+
+ACCOUNT_BUSY = (
+    "Another connection to this {source} account ({other}) is importing or syncing. Start this "
+    "one when it has finished, or stop its sync first, so the two never write the same records "
+    "at once."
+)
+
+
+async def _account_idle(
+    s: AsyncSession, ws: UUID, connection_id: UUID, source: str, settings: Mapping[str, Any]
+) -> None:
+    """Refuses (409) while another connection of the source that may read the same account
+    has a run queued, running or syncing. Accounts are compared only when both are known; an
+    unknown one may be the same, so it refuses too. Under the source's account lock, so two
+    starts at once see each other. A CSV file is no account: never refused here."""
+    if source not in rules.AVAILABLE_SOURCES:
+        return
+    await repo.lock_source_accounts(s, ws, source)
+    ours = _account_key(source, settings)
+    for other in await repo.working_connections(s, source, other_than=connection_id):
+        theirs = _account_key(source, other["settings"])
+        if ours is not None and theirs is not None and ours != theirs:
+            continue
+        name = str(other["label"] or theirs or rules.label(source))[:200]
+        raise Conflict(ACCOUNT_BUSY.format(source=rules.label(source), other=name))
 
 
 async def start_run(
@@ -855,13 +1367,46 @@ async def start_run(
         row = await _connection(s, connection_id, lock=True)
         if row["state"] == "closed":
             raise Conflict("This connection was closed. Connect again.")
+        _upload_finished(row)
         chosen = await _checked_options(s, raw_options)
-        if sync and row["source"] not in rules.SYNC_SOURCES:
+        if sync and not rules.sync_allowed(row["source"], row["settings"]):
+            if file_rules.is_file_mode(row["settings"]):
+                raise Invalid("Uploaded files can't keep syncing: there is nothing to ask again.")
             raise Invalid("This source can't keep syncing: there is nothing to ask again.")
         if await repo.active_run(s, connection_id) is not None:
             raise Conflict("A run is already in progress on this connection.")
         if await repo.syncing_run(s, connection_id) is not None:
             raise Conflict("This connection is syncing. Stop the sync before starting again.")
+        try:  # one Zendesk account per workspace (D-18, zendesk_account.py)
+            await zendesk_account.check(s, ws, connection_id, row["source"], row["settings"])
+        except zendesk_account.AccountClash as exc:
+            raise Conflict(str(exc)) from None
+        try:  # one Intercom workspace per CeDesk workspace (Phase I-2, intercom_account.py)
+            await intercom_account.check(s, ws, connection_id, row["source"], row["settings"])
+        except intercom_account.AccountClash as exc:
+            raise Conflict(str(exc)) from None
+        try:  # one Gorgias account per CeDesk workspace (Phase G-2, gorgias_account.py)
+            await gorgias_account.check(s, ws, connection_id, row["source"], row["settings"])
+            await gorgias_account.check_idle(s, ws, connection_id, row["source"])
+        except gorgias_account.AccountClash as exc:
+            raise Conflict(str(exc)) from None
+        try:  # two connections made before either ran each passed the check at connect
+            await api_accounts.check(s, ws, connection_id, row["source"], row["settings"])
+        except api_accounts.AccountClash as exc:
+            raise Conflict(str(exc)) from None
+        await _account_idle(s, ws, connection_id, row["source"], row["settings"])
+        known = [rules.SourceStatus(str(x["code"]), str(x.get("label") or x["code"]))
+                 for x in (row["settings"] or {}).get(STATUSES_KEY) or []]  # fmt: skip
+        missing = rules.unmapped_statuses(known, chosen.status_map)
+        if missing and "tickets" in chosen.kinds:
+            raise Invalid(_unmapped_message(missing))
+        if {"contacts", "tickets"} & set(chosen.kinds):
+            try:
+                field_plan.check_stored(
+                    (row["settings"] or {}).get(field_plan.OPEN_KEY), chosen.field_plan
+                )
+            except plan_rules.PlanError as exc:
+                raise Invalid(str(exc)) from exc
         run_id = await repo.insert_run(
             s, workspace_id=ws, connection_id=connection_id, source=row["source"],
             options=chosen.as_json(), started_by=caller.member_id, sync_on=sync,
@@ -1136,6 +1681,8 @@ async def resume_run(
                 "Another run on this connection is in progress or syncing. Let it finish (or "
                 "stop the sync) before resuming this one."
             )
+        if conn is not None:
+            await _account_idle(s, ws, conn["id"], conn["source"], conn["settings"])
         if not await repo.resume(s, run_id):
             raise Conflict("This run is in progress.")
         detail = _resume_detail(row)
@@ -1160,6 +1707,9 @@ async def _csv_file_kept(sm: Sessionmaker, importers: Importers, ws: UUID, run_i
     async with workspace_session(sm, ws) as s:
         row = await repo.run(s, run_id)
         conn = None if row is None else await repo.connection(s, row["connection_id"])
+    if conn is not None and conn["state"] != "closed" and file_rules.is_file_mode(conn["settings"]):
+        await _parts_kept(importers.store, conn["settings"])
+        return
     key = None if conn is None or conn["source"] != "csv" else conn["settings"].get("file_key")
     if not key:
         return  # not a CSV, or the checks under the lock refuse it with their own words
@@ -1168,6 +1718,23 @@ async def _csv_file_kept(sm: Sessionmaker, importers: Importers, ws: UUID, run_i
     except ObjectMissing:
         raise Conflict(
             "This run's CSV file is no longer stored. Upload the file again and start a new "
+            "import: what is already here is skipped."
+        ) from None
+
+
+async def _parts_kept(store: ObjectStore, settings: Mapping[str, Any]) -> None:
+    """An uploaded export is resumed only while its parts are still stored: the first part of
+    each file is read (the rest are checked as the run reads them)."""
+    prefix = (settings.get("upload") or {}).get("prefix")
+    files = settings.get("files") or []
+    try:
+        if not prefix or not files:
+            raise ObjectMissing("no parts")
+        for i in range(len(files)):
+            await store.get(file_rules.part_key(str(prefix), i, 0))
+    except ObjectMissing:
+        raise Conflict(
+            "This run's uploaded files are no longer stored. Upload them again and start a new "
             "import: what is already here is skipped."
         ) from None
 
@@ -1190,6 +1757,10 @@ def _credentials_kept(importers: Importers, ws: UUID, conn: Mapping[Any, Any] | 
     )
     if conn is None or conn["state"] == "closed":
         raise gone
+    if file_rules.is_file_mode(conn["settings"]):
+        if file_rules.upload_state(conn["settings"]) != "complete":
+            raise gone
+        return
     if conn["source"] == "csv":
         if not conn["settings"].get("file_key"):
             raise gone
@@ -1248,7 +1819,8 @@ async def sync_stop(
     no access to the old help desk. While the first import is still running, only the sync
     is turned off; the credentials go when the import ends. A worker on the run keeps its
     lease; whichever of the stop and the import's end commits first, the other sees it (the
-    worker reads the run locked, the stop decides on the state its update returns)."""
+    worker reads the run locked, the stop decides on the state its update returns). On a
+    failed run the credentials go too, so it can't be resumed."""
     require(caller, Action.settings)
     ws = caller.workspace_id
     async with workspace_session(sm, ws) as s:
@@ -1265,11 +1837,15 @@ async def sync_stop(
         await audit.record(
             s, caller, Area.imports, "sync_stopped", f"Import from {label}", target_id=run_id
         )
-        if state == "done" and await repo.close_connection(s, row["connection_id"]):
-            await repo.add_event(
-                s, ws, row["connection_id"], "credentials_deleted", run_id=run_id,
-                member_id=caller.member_id,
-            )  # fmt: skip
+        # A later run may be using a failed run's connection: its key then stays.
+        in_use = state == "failed" and (
+            await repo.active_run(s, row["connection_id"])
+            or await repo.syncing_run(s, row["connection_id"])
+        )
+        if state in ("done", "failed") and not in_use:
+            await delete_connection_secrets(
+                s, ws, row["connection_id"], run_id=run_id, member_id=caller.member_id
+            )
         found = await repo.run(s, run_id)
     assert found is not None
     return _run_view(found)
@@ -1341,6 +1917,8 @@ class _Ctx:
     store: ObjectStore
     tag_map: Mapping[str, str | None] = field(default_factory=dict)
     field_map: Mapping[str, str | None] = field(default_factory=dict)
+    field_plan: Mapping[str, plan_rules.Decision] = field(default_factory=dict)  # Phase 5
+    names: int = rules.NAMES_NOW  # the run's tag and field naming rules (`rules.options`)
     update_existing: bool = False  # a sync look: tickets already here get their new messages
     cfg: triage.Config | None = None
     members: dict[str, Row | None] = field(default_factory=dict)
@@ -1350,35 +1928,86 @@ class _Ctx:
     have: dict[str, UUID] = field(default_factory=dict)  # source id -> ticket already here
     archived: set[str] = field(default_factory=set)  # source ids already in the archive (O3)
     ticket_ids: dict[str, UUID] = field(default_factory=dict)  # source id -> ticket id to use
-    seen: dict[UUID, tuple[set[str], set[tuple[str, int]]]] = field(default_factory=dict)
+    seen: dict[UUID, repo.MessageKeys] = field(default_factory=dict)
+    # Source id -> the ticket its CeDesk ticket was merged into (the survivor of the merge).
+    survivors: dict[str, UUID] = field(default_factory=dict)
     files: dict[int, list[_Kept | _Linked]] = field(default_factory=dict)  # by id(message)
     unresolved: set[str] = field(default_factory=set)  # this page's noted tickets (P0-2)
     file_notes: list[rules.Failure] = field(default_factory=list)  # files that couldn't be copied
+    # Gorgias plan G-8: tickets of this page whose message history can't be reconciled with
+    # what is here (source ids against synthetic ids): left exactly as they are.
+    blocked: set[str] = field(default_factory=set)
+    # This page's lines for the run's warnings (records left out by `_admit`, named).
+    warnings: list[str] = field(default_factory=list)
+    # A connector that never changes what an earlier import brought (`keeps_existing`: the
+    # Gorgias export, whose status may be inferred): existing tickets only gain messages.
+    keep_existing: bool = False
 
 
 async def run_due(
     sm: Sessionmaker, importers: Importers, *, budget: float = rules.BUDGET_SECONDS
 ) -> int:
-    """One slice of import work, at most `budget` seconds: takes runs that are due, one
-    workspace after another, and works each until the time is up. Returns how many runs
+    """One slice of import work, at most `budget` seconds, shared fairly: in rounds, each
+    workspace with work due gets one run worked for its share of the time left (never less
+    than `SHARE_MIN_SECONDS`), until the time is up or nothing is due. The pass starts at a
+    different workspace each time, and a workspace alternates its imports with its due sync
+    looks, so no workspace or sync waits behind another's long import. Returns how many runs
     it worked on. Run by the worker every pass; it does nothing when no import is due."""
     deadline = time.monotonic() + budget
     async with sm() as s, s.begin():
-        workspace_ids = await auth_repo.all_workspace_ids(s)
+        workspace_ids = sorted(await auth_repo.all_workspace_ids(s), key=str)
+    if not workspace_ids:
+        return 0
+    start = next(_PASSES) % len(workspace_ids)
+    waiting = workspace_ids[start:] + workspace_ids[:start]
     worked = 0
-    for workspace_id in workspace_ids:
-        while time.monotonic() < deadline:
-            now = datetime.now(UTC)
-            lease = now + timedelta(seconds=rules.LEASE_SECONDS)
-            async with workspace_session(sm, workspace_id) as s:
-                claimed = await repo.claim_due(s, now, lease)
-                if claimed is None:  # imports first; then a syncing run whose look is due
-                    claimed = await repo.claim_sync(s, now, lease)
-            if claimed is None:
+    while waiting and time.monotonic() < deadline:
+        due = [ws for ws in waiting if await _has_due(sm, ws)]
+        this_round = 0
+        for i, ws in enumerate(due):
+            left = deadline - time.monotonic()
+            if left <= 0:
                 break
+            share = min(left, max(left / (len(due) - i), SHARE_MIN_SECONDS))
+            claimed = await _claim(sm, ws, sync_first=ws in _SYNC_NEXT)
+            if claimed is None:
+                continue
+            if claimed["state"] == "done":  # a sync look: this workspace's import goes next
+                _SYNC_NEXT.discard(ws)
+            else:
+                _SYNC_NEXT.add(ws)
             worked += 1
-            await _work(sm, importers, claimed, deadline)
+            this_round += 1
+            await _work(sm, importers, claimed, time.monotonic() + share)
+        if this_round == 0:  # what looked due was taken by another worker meanwhile
+            break
+        waiting = due
     return worked
+
+
+SHARE_MIN_SECONDS = 5.0  # a workspace's turn in a pass is never shorter (a page gets read)
+_PASSES = itertools.count()  # each pass starts one workspace further along
+# Workspaces whose next turn tries a due sync look before an import (they just had one).
+_SYNC_NEXT: set[UUID] = set()
+
+
+async def _has_due(sm: Sessionmaker, workspace_id: UUID) -> bool:
+    async with workspace_session(sm, workspace_id) as s:
+        return await repo.has_due(s, datetime.now(UTC))
+
+
+async def _claim(sm: Sessionmaker, workspace_id: UUID, *, sync_first: bool) -> Row | None:
+    """A due run of the workspace, leased to this worker: an import, else a sync look (or
+    the other way round, `sync_first`); None when neither is due."""
+    now = datetime.now(UTC)
+    lease = now + timedelta(seconds=rules.LEASE_SECONDS)
+    claims = (repo.claim_sync, repo.claim_due) if sync_first else (repo.claim_due, repo.claim_sync)
+    async with workspace_session(sm, workspace_id) as s:
+        for claim in claims:
+            claimed = await claim(s, now, lease)
+            if claimed is not None:
+                return claimed
+    return None
 
 
 async def _work(sm: Sessionmaker, importers: Importers, run: Row, deadline: float) -> None:
@@ -1429,8 +2058,7 @@ async def _work_owned(sm: Sessionmaker, importers: Importers, run: Row, deadline
         else:
             await _slice(sm, importers, run, deadline)
     except RateLimited as exc:
-        wait = rules.wait_seconds(exc.retry_after)
-        await _pause(sm, run, wait, "The source is rate limiting this import.")
+        await _rate_limited(sm, run, exc)
     except SourceError as exc:
         if exc.permanent:
             await _stop(sm, ws, run, str(exc))
@@ -1438,6 +2066,8 @@ async def _work_owned(sm: Sessionmaker, importers: Importers, run: Row, deadline
             await _retry(sm, importers.retry, run, exc)
     except (CannotOpen, BadFile) as exc:
         await _stop(sm, ws, run, str(exc))
+    except BadExport as exc:
+        await _stop(sm, ws, run, str(exc.problem))
     except ObjectMissing:
         await _stop(sm, ws, run, "The uploaded file is no longer stored. Upload it again.")
     except LeaseLost:
@@ -1488,6 +2118,26 @@ async def _retry(sm: Sessionmaker, policy: rules.RetryPolicy, run: Row, exc: Sou
     await _stop(sm, ws, run, rules.gave_up(run["source"], attempts, str(exc), run["state"]))
 
 
+RATE_LIMIT_GIVE_UP = timedelta(hours=24)  # refused this long without a page read: it stops
+RATE_LIMITED_TOO_LONG = (
+    "The source kept refusing requests for being too many (rate limit) for 24 hours. Resume "
+    "the run to try again."
+)
+
+
+async def _rate_limited(sm: Sessionmaker, run: Row, exc: RateLimited) -> None:
+    """A 429: the run waits for the source's Retry-After. Once the source has refused it for
+    `RATE_LIMIT_GIVE_UP` with no page read in between, it stops instead (an import fails and
+    can be resumed; a sync look is tried again in an hour)."""
+    async with workspace_session(sm, run["workspace_id"]) as s:
+        since = await repo.rate_limit_streak(s, run["id"], token=run["lease_token"])
+    if datetime.now(UTC) - since >= RATE_LIMIT_GIVE_UP:
+        await _stop(sm, run["workspace_id"], run, RATE_LIMITED_TOO_LONG)
+        return
+    wait = rules.wait_seconds(exc.retry_after)
+    await _pause(sm, run, wait, "The source is rate limiting this import.")
+
+
 async def _pause(sm: Sessionmaker, run: Row, seconds: int, why: str) -> None:
     async with workspace_session(sm, run["workspace_id"]) as s:
         await repo.release(
@@ -1516,25 +2166,53 @@ async def _slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: flo
     if conn is None or conn["state"] == "closed":
         await _fail(sm, ws, run, "The connection was closed.")
         return
-    connector = await _build(importers, ws, conn)
-    chosen = rules.options(run["options"])
+    connector = await _build(importers, ws, conn, sm)
+    chosen = rules.options(run["options"], saved=True)
     groups = {g.external_id: g.name for g in await connector.groups()}
     ctx = _Ctx(
         sm=sm, ws=ws, run_id=run_id, source=run["source"], started_by=run["started_by"],
-        team_map=chosen.team_map, status_map=connector.status_map, group_names=groups,
+        team_map=chosen.team_map, status_map={**connector.status_map, **chosen.status_map},
+        group_names=groups,
         store=importers.store, update_existing=True, tag_map=chosen.tag_map,
-        field_map=chosen.field_map,
+        field_map=chosen.field_map, names=chosen.names,
+        keep_existing=bool(getattr(connector, "keeps_existing", False)),
     )  # fmt: skip
     noter = _isolating(connector, ctx, run, importers.retry)
+    losses = rules.Losses()
     cursor: dict[str, Any] = dict(run["cursor"])
     counts: dict[str, Any] = dict(run["counts"])
     done: list[str] = list(cursor.get("done", []))
     if "discovered" not in counts:
+        refused = await _bind_account(sm, ws, conn, connector) or await _account_refused(
+            sm, ws, conn)  # fmt: skip
+        if refused:  # before anything is written (Phases I-2, G-2)
+            await _fail(sm, ws, run, refused)
+            return
+        # Before anything is written: a status the source defines that nobody mapped stops
+        # the run (Phase 4), even when the run was started without a discovery.
+        statuses = await _custom_statuses(connector, worker=True)
+        missing = rules.unmapped_statuses(statuses or [], chosen.status_map)
+        if missing and "tickets" in chosen.kinds:
+            await _fail(sm, ws, run, _unmapped_message(missing))
+            return
+        if not _planned(conn, run_id):  # a slice that ran out of time after it is not redone
+            try:
+                planned = rules.Losses()
+                conn = await _start_plan(sm, ws, run, conn, connector, chosen, planned)
+            except plan_rules.PlanError as exc:
+                await _fail(sm, ws, run, str(exc))
+                return
+            # Already saved with the plan; kept here so this slice's pages don't write over it.
+            counts["losses"] = rules.merge_losses(counts.get("losses"), planned.take())
         counts.update(await _baseline(connector))
-    losses = rules.Losses()
+    elif _baseline_missing(counts):
+        counts.update(await _recount(connector, counts))
+    ctx.field_plan = _decided(conn, run_id)
     while True:
         kind = rules.next_kind(chosen.kinds, done)
         if kind is None:
+            if _baseline_missing(counts):  # a last try, so a one-slice run gets one too
+                counts.update(await _recount(connector, counts))
             await _complete(sm, importers, ws, run, conn, counts)
             return
         if time.monotonic() >= deadline:
@@ -1543,9 +2221,12 @@ async def _slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: flo
                     s, run_id, next_run_at=datetime.now(UTC), token=run["lease_token"]
                 )
             return
+        ctx.file_notes, ctx.warnings = [], []  # this page's own (`_prepare`, `_admit`)
         with rules.collecting(losses):
             page = await connector.page(kind, cursor.get("page"))
-            items = list(page.items)
+            items = rules.without_nul(list(page.items))
+            if kind == "tickets":
+                items = await _admit(ctx, items)
             kept = await _prepare(ctx, connector, items) if kind == "tickets" else []
         noted = (noter.take() if noter is not None else []) + ctx.file_notes
         ctx.unresolved = {f.external_id for f in noted if f.kind == "ticket"}
@@ -1556,7 +2237,9 @@ async def _slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: flo
                 stats = await _note(s, ctx, run, noted, stats)
                 counts[kind] = _add(counts.get(kind, {}), stats)
                 counts["losses"] = rules.merge_losses(counts.get("losses"), losses.take())
-                counts["warnings"] = _more_warnings(connector, counts.get("warnings"))
+                counts["warnings"] = _more_warnings(
+                    connector, [*(counts.get("warnings") or []), *ctx.warnings]
+                )
                 skipped = getattr(connector, "bad_rows", None)
                 if skipped is not None:
                     counts["rows_left_out"] = len(skipped)
@@ -1577,16 +2260,273 @@ async def _slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: flo
         _isolate(noter, ctx, False)  # the page is saved: the next one starts with fresh tries
 
 
+async def _start_plan(
+    sm: Sessionmaker,
+    ws: UUID,
+    run: Row,
+    conn: Row,
+    connector: Any,
+    chosen: rules.Options,
+    losses: rules.Losses | None = None,
+) -> Row:
+    """The run's first slice, before anything is written (Phase 5): the field plan is decided
+    again with what the source and the workspace have now (raises PlanError while anything
+    is open), the approved contact and company fields are made, the decisions are kept on
+    the connection for every later slice and sync pass, and the source's companies are
+    stored with their metadata. What storing them counted (`company_over_limit`) is added to
+    the run's losses in the same transaction, and left in `losses` for the caller's copy of
+    the counts. Returns the connection as it is now."""
+    if not {"contacts", "tickets"} & set(chosen.kinds):
+        return conn
+    # The source's own errors are raised as they are: the run pauses or retries on them.
+    defs = await field_plan.definitions(connector) if isinstance(
+        connector, rules.FieldSource) else None  # fmt: skip
+    companies: list[rules.SourceCompany] = []
+    if isinstance(connector, rules.CompanySource):
+        companies = rules.without_nul(list(await connector.companies()))
+    plan_losses = rules.Losses() if losses is None else losses
+    async with workspace_session(sm, ws) as s:
+        decisions: dict[str, plan_rules.Decision] = {}
+        if defs is not None:
+            outcomes = field_plan.check(defs, await field_plan.existing(s), chosen.names)
+            decisions = plan_rules.decide(outcomes, chosen.field_plan)
+            decisions = await field_plan.ensure(s, ws, decisions)
+        locked = await repo.connection(s, conn["id"], lock=True)
+        if locked is None:
+            return conn
+        with rules.collecting(plan_losses):  # into the run's report (final pre-push review)
+            await _companies(s, ws, companies, decisions)
+        # Kept with the companies in one transaction: `planned` tells later slices of this
+        # run that this step is done (a big account's plan can outlast one slice).
+        if decisions or companies or DECIDED_KEY in (locked["settings"] or {}):
+            settings = {**locked["settings"], DECIDED_KEY: {
+                "run_id": str(run["id"]), "decisions": field_plan.to_json(decisions),
+                "planned": True}}  # fmt: skip
+            await repo.put_settings(s, conn["id"], settings)
+        counted = plan_losses.take()
+        await repo.add_losses(s, run["id"], counted, token=run["lease_token"])
+        for key, n in counted.items():
+            plan_losses.add(key, n)
+        found = await repo.connection(s, conn["id"])
+    return found or conn
+
+
+async def _bind_account(sm: Sessionmaker, ws: UUID, conn: Row, connector: Any) -> str | None:
+    """An Intercom API connection made before Phase I-2 has no workspace id: it is asked
+    once (`GET /me`) and bound, then checked against the workspace's other Intercom data.
+    Returns why the run may not go on, or None. Other connections: nothing is asked."""
+    settings = conn["settings"] or {}
+    source = conn["source"]
+    guarded = api_accounts.guarded(source)
+    if source != intercom_account.SOURCE and not guarded:
+        return None
+    known = (
+        api_accounts.account_of(settings, source)
+        if guarded
+        else intercom_account.account_of(settings)
+    )
+    if file_rules.is_file_mode(settings) or known:
+        return None
+    info = await connector.check()
+    async with workspace_session(sm, ws) as s:
+        locked = await repo.connection(s, conn["id"], lock=True)
+        if locked is None:
+            return None
+        current = locked["settings"] or {}
+        upgraded = (
+            api_accounts.bound(source, current, info.account_id)
+            if guarded
+            else intercom_account.bound(current, info.account_id)
+        )
+        if upgraded is None:
+            return None
+        try:
+            await intercom_account.check(s, ws, conn["id"], source, upgraded)
+            await api_accounts.check(s, ws, conn["id"], source, upgraded)
+        except (intercom_account.AccountClash, api_accounts.AccountClash) as exc:
+            return str(exc)
+        await repo.put_settings(s, conn["id"], upgraded)
+    return None
+
+
+async def _account_refused(sm: Sessionmaker, ws: UUID, conn: Row) -> str | None:
+    """The Gorgias and one-account guards (Freshdesk, Help Scout, HubSpot, Zoho) again in the
+    worker, before a run's first page and before every sync look (Phase G-2): a run started
+    before the guard existed, or one that raced another account's import, stops before it
+    writes. Nothing is asked of the source."""
+    source = conn["source"]
+    if source != gorgias_account.SOURCE and not api_accounts.guarded(source):
+        return None
+    async with workspace_session(sm, ws) as s:
+        try:
+            await gorgias_account.check(s, ws, conn["id"], source, conn["settings"] or {})
+            await api_accounts.check(s, ws, conn["id"], source, conn["settings"] or {})
+        except (gorgias_account.AccountClash, api_accounts.AccountClash) as exc:
+            return str(exc)
+    return None
+
+
+def _planned(conn: Row, run_id: UUID) -> bool:
+    found = (conn["settings"] or {}).get(DECIDED_KEY)
+    return isinstance(found, Mapping) and found.get("run_id") == str(run_id) and bool(
+        found.get("planned"))  # fmt: skip
+
+
+def _decided(conn: Row, run_id: UUID) -> dict[str, plan_rules.Decision]:
+    found = (conn["settings"] or {}).get(DECIDED_KEY)
+    if not isinstance(found, Mapping) or found.get("run_id") != str(run_id):
+        return {}
+    return field_plan.from_json(found.get("decisions"))
+
+
+async def _companies(
+    s: AsyncSession,
+    ws: UUID,
+    companies: Sequence[rules.SourceCompany],
+    decisions: Mapping[str, plan_rules.Decision],
+) -> None:
+    """The source's companies with their domains, description and approved custom values
+    (Phase 5). Matched by name as contacts are linked; what a company already has in
+    CeDesk is never replaced."""
+    past = len(companies) - company_rules.MAX_COMPANIES
+    if past > 0:  # never read past the cap, but never dropped unseen either
+        rules.loss("company_over_limit", past)
+    for found in companies[: company_rules.MAX_COMPANIES]:
+        name = company_rules.tidy(found.name)
+        if not name:
+            continue
+        company_id = await company_repo.ensure(s, ws, name, cap=company_rules.MAX_COMPANIES)
+        if company_id is None:
+            rules.loss("company_over_limit")
+            continue
+        values, rejected = _planned_values("company", found.fields, decisions)
+        description = (found.description or "").strip()[:5000] or None
+        note = rejected.note("company") if rejected.items else None
+        if note:
+            description = ((description or "") + "\n\n" + note).strip()[:5000]
+        domains = [d for d in dict.fromkeys(x.strip().lower() for x in found.domains) if d]
+        await company_repo.fill_metadata(
+            s,
+            company_id,
+            domains=domains[:100],
+            description=description,
+            attributes=values,
+            note=note,
+        )
+
+
+def _planned_values(
+    entity: str, raw: Mapping[str, Any], decisions: Mapping[str, plan_rules.Decision]
+) -> tuple[dict[str, Any], plan_rules.Rejections]:
+    """A contact's or a company's custom values as the plan stores them. With a plan, a key
+    with no decision (the source sent no definition for it: a refused definitions list, a
+    key past the export's inference sample) is never dropped silently: it is counted
+    (`field_value_rejected`) and kept as text with the rejected values. Without any plan
+    (a source with no definitions) such values are left out, as before Phase 5."""
+    out: dict[str, Any] = {}
+    rejected = plan_rules.Rejections()
+    for key, value in raw.items():
+        if value is None or value == "" or value == []:
+            continue
+        d = _decision(decisions, entity, key)[1]
+        if d is None:
+            if decisions:
+                rules.loss("field_value_rejected")
+                rejected.add(f"{key} (no field definition)", value)
+            continue
+        if d.action != "store":
+            rules.loss("field_skipped")
+            continue
+        try:
+            out[d.target_key] = plan_rules.convert(d, value)
+        except plan_rules.Rejected:
+            rules.loss("field_value_rejected")
+            rejected.add(str(key), value)
+    return out, rejected
+
+
+def _decision(
+    decisions: Mapping[str, plan_rules.Decision], entity: str, key: object
+) -> tuple[str, plan_rules.Decision | None]:
+    """The plan's decision for a source field, and the key it is under. Its key is the one
+    the run's naming rules give, or the old rule's: a run that began before they changed,
+    or a field an earlier import made, keeps its old key (`plan_rules.check`)."""
+    clean = rules.field_key(key)
+    found = decisions.get(f"{entity}:{clean}")
+    if found is None:
+        old = rules.field_key(key, rules.NAMES_OLD)
+        if (d := decisions.get(f"{entity}:{old}")) is not None:
+            return old, d
+    return clean, found
+
+
+def _planned_ticket(t: Ticket, decisions: Mapping[str, plan_rules.Decision]) -> Ticket:
+    """A ticket's custom values as the plan has them: converted, moved to tags (a
+    multi-select the Admin chose tags for), or dropped (skip). A value the field can't hold
+    is counted and kept as text in `source_rejected` (never dropped silently)."""
+    if not decisions or not t.fields:
+        return t
+    fields: dict[str, Any] = {}
+    tags = list(t.tags)
+    rejected = plan_rules.Rejections()
+    claimed: set[str] = set()
+    for key, value in t.fields.items():
+        clean, d = _decision(decisions, "ticket", key)
+        if d is not None and clean in claimed:
+            # Two source fields that clean to one key (`Order #`, `Order`): the plan covers
+            # one; the other is kept as before the plan (a suffixed key), never overwritten
+            # or skipped by a decision made for another field (final pre-push review).
+            d = None
+        claimed.add(clean)
+        if d is None or value is None or value == "":
+            fields[key] = value
+            continue
+        if d.action == "skip":
+            rules.loss("field_skipped")
+        elif d.action == "tags":
+            tags += [x for x in plan_rules.tags_of(value) if x not in tags]
+        else:
+            try:
+                fields[d.target_key] = plan_rules.convert(d, value)
+            except plan_rules.Rejected:
+                rules.loss("field_value_rejected")
+                rejected.add(str(key), value)
+    if rejected.items:
+        fields["source_rejected"] = "; ".join(f"{k}: {v}" for k, v in rejected.items)
+    return replace(t, fields=fields, tags=tags)
+
+
+BASELINE_TRIES = 3  # slices that ask the source for its counts before the report says unknown
+
+
+def _baseline_missing(counts: Mapping[str, Any]) -> bool:
+    """The source's counts weren't obtained yet and may still be asked for."""
+    tries = int(counts.get("discover_tries") or 0)
+    return counts.get("discovered") is None and 0 < tries < BASELINE_TRIES
+
+
+async def _recount(connector: SourceConnector, counts: Mapping[str, Any]) -> dict[str, Any]:
+    """The source's counts asked again on a later slice, after the first slice couldn't get
+    them; saved with the slice's next page."""
+    tries = int(counts.get("discover_tries") or 0) + 1
+    try:
+        found = await connector.discover()
+    except (SourceError, RateLimited):
+        return {"discover_tries": tries}
+    return {"discovered": {k: int(getattr(found, k)) for k in rules.KINDS}, "discover_tries": 0}
+
+
 async def _baseline(connector: SourceConnector) -> dict[str, Any]:
     """What the run starts from, for its report (P0-3): the source's own counts (to compare
-    with what was imported) and its warnings (what it can't bring). Asked once, on the run's
-    first slice; a source that can't say leaves them out, and the run goes on."""
+    with what was imported) and its warnings (what it can't bring). Asked on the run's first
+    slice; when the source can't say then, later slices ask again (`_recount`, at most
+    `BASELINE_TRIES` in all) and the run goes on. Counts never obtained read as unknown."""
     out: dict[str, Any] = {"discovered": None, "warnings": []}
     try:
         found = await connector.discover()
         out["discovered"] = {k: int(getattr(found, k)) for k in rules.KINDS}
     except (SourceError, RateLimited):
-        pass
+        out["discover_tries"] = 1
     warn = getattr(connector, "warnings", None)
     if callable(warn):
         try:
@@ -1618,6 +2558,10 @@ def _more_warnings(connector: SourceConnector, had: Any) -> list[str]:
     return list(dict.fromkeys(out))[:WARNINGS_MAX]
 
 
+class _SyncStopped(Exception):
+    """The sync was stopped (go-live) while a look was reading: its page is not written."""
+
+
 async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline: float) -> None:
     """One look at the source for what changed since the last one, as many pages as the
     time allows. The look's place is in the run's cursor, so a long one carries on."""
@@ -1628,19 +2572,33 @@ async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline
         async with workspace_session(sm, ws) as s:
             await repo.stop_sync(s, run_id)  # the credentials are gone: nothing to ask with
         return
-    connector = await _build(importers, ws, conn)
+    connector = await _build(importers, ws, conn, sm)
     if not isinstance(connector, ChangeSource):
         raise SourceError("This source can't be asked what changed.", permanent=True)
-    chosen = rules.options(run["options"])
+    refused = await _bind_account(sm, ws, conn, connector) or await _account_refused(sm, ws, conn)
+    if refused:  # a sync started before Phase I-2/G-2, next to another account's data
+        raise SourceError(refused, permanent=True)
+    chosen = rules.options(run["options"], saved=True)
     groups = {g.external_id: g.name for g in await connector.groups()}
     ctx = _Ctx(
         sm=sm, ws=ws, run_id=run_id, source=run["source"], started_by=run["started_by"],
-        team_map=chosen.team_map, status_map=connector.status_map, group_names=groups,
+        team_map=chosen.team_map, status_map={**connector.status_map, **chosen.status_map},
+        group_names=groups,
         store=importers.store, update_existing=True, tag_map=chosen.tag_map,
-        field_map=chosen.field_map,
+        field_map=chosen.field_map, names=chosen.names,
+        keep_existing=bool(getattr(connector, "keeps_existing", False)),
     )  # fmt: skip
+    ctx.field_plan = _decided(conn, run_id)
     noter = _isolating(connector, ctx, run, importers.retry)
     mark: dict[str, Any] = dict((run["cursor"] or {}).get("sync") or {})
+    if not mark.get("page") and "tickets" in chosen.kinds:
+        # A status added in the source since the run started is never imported as Open
+        # unseen: the sync stops and says which (final pre-push review).
+        missing = rules.unmapped_statuses(
+            await _custom_statuses(connector, worker=True) or [], chosen.status_map
+        )
+        if missing:
+            raise SourceError(_unmapped_message(missing), permanent=True)
     now = datetime.now(UTC)
     started = datetime.fromisoformat(mark["started"]) if mark.get("started") else now
     if mark.get("since"):
@@ -1661,9 +2619,10 @@ async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline
                     s, run_id, next_run_at=datetime.now(UTC), token=run["lease_token"]
                 )
             return
+        ctx.warnings = []
         with rules.collecting(losses):
             page = await connector.changed_tickets(since, page_cursor)
-            items = list(page.items)
+            items = await _admit(ctx, rules.without_nul(list(page.items)))
             kept = await _prepare(ctx, connector, items)
         noted = (noter.take() if noter is not None else []) + ctx.file_notes
         ctx.unresolved = {f.external_id for f in noted if f.kind == "ticket"}
@@ -1672,10 +2631,18 @@ async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline
                 with rules.collecting(losses):
                     stats = await _tickets(s, ctx, items)
                 stats = await _note(s, ctx, run, noted, stats)
+                if closed := await _close_gone(s, ctx, page.gone):
+                    stats = _add(stats, {"closed_at_source": closed})
                 total, this_look = _add(total, stats), _add(this_look, stats)
+                # Read locked, as the cursor is saved: a stop that committed first (go-live)
+                # rolls this page back; a later one waits for it.
+                if not await repo.still_syncing(s, run_id, token=run["lease_token"]):
+                    raise _SyncStopped
                 counts["sync"] = total
                 counts["losses"] = rules.merge_losses(counts.get("losses"), losses.take())
-                counts["warnings"] = _more_warnings(connector, counts.get("warnings"))
+                counts["warnings"] = _more_warnings(
+                    connector, [*(counts.get("warnings") or []), *ctx.warnings]
+                )
                 if page.cursor is None:
                     done_at = datetime.now(UTC)
                     await repo.sync_pass_done(
@@ -1694,12 +2661,52 @@ async def _sync_slice(sm: Sessionmaker, importers: Importers, run: Row, deadline
                         lease_until=datetime.now(UTC) + timedelta(seconds=rules.LEASE_SECONDS),
                         token=run["lease_token"],
                     )  # fmt: skip
+        except _SyncStopped:
+            await _discard(importers.store, kept)
+            async with workspace_session(sm, ws) as s:
+                await repo.release(
+                    s, run_id, next_run_at=datetime.now(UTC), token=run["lease_token"]
+                )
+            return
         except Exception:
             await _discard(importers.store, kept)
             raise
         _isolate(noter, ctx, False)
         if page.cursor is None:
             return
+
+
+async def _close_gone(s: AsyncSession, ctx: _Ctx, gone: Mapping[str, str]) -> int:
+    """Tickets the source has since marked spam, trashed or deleted: their open or pending
+    CeDesk copy is resolved, with a line saying why; nothing is deleted and an agent can
+    reopen it. A copy merged into another ticket is left as the merge left it. Their SLA due
+    time is worked out again, as for every other status change a sync makes."""
+    if not gone:
+        return 0
+    found = await repo.ticket_ids_by_source(s, ctx.source, list(gone))
+    merged = await repo.merge_survivors(s, list(found.values()))
+    closed: list[UUID] = []
+    now = datetime.now(UTC)
+    for ext, ticket_id in sorted(found.items()):
+        if ticket_id in merged:
+            continue
+        here = await repo.current(s, ticket_id)
+        if here["status"] not in ("open", "pending"):
+            continue
+        await repo.apply_changes(
+            s, ticket_id, {"status": "resolved", "resolved_at": now},
+            first_reply_at=None, updated_at=now,
+        )  # fmt: skip
+        await repo.insert_message(
+            s, workspace_id=ctx.ws, ticket_id=ticket_id, kind="system",
+            body=f"Resolved by the {rules.label(ctx.source)} sync: the ticket was marked "
+            f"{gone[ext]} there. Reopen it if it still needs an answer.",
+            created_at=now, author_member_id=None, author_name=None, channel_message_id=None,
+        )  # fmt: skip
+        closed.append(ticket_id)
+    if closed:
+        await sla.refresh(s, ticket_ids=closed)
+    return len(closed)
 
 
 # Records left out (P0-2)
@@ -1748,19 +2755,91 @@ async def _discard(store: ObjectStore, keys: Sequence[str]) -> None:
             logger.warning("import file left in storage", extra={"event": "import"})
 
 
-def _is_new(message: Message, known: tuple[set[str], set[tuple[str, int]]] | None) -> bool:
-    """Whether a source message is not on the CeDesk ticket yet. Without a known ticket, all
-    are. A message with a source id is known by it; one without, by (kind, second)."""
+def _fresh(
+    messages: Sequence[Message], known: repo.MessageKeys | None
+) -> tuple[list[Message], list[Message]]:
+    """Of a ticket's source messages (oldest first), those not on the CeDesk ticket yet, and
+    those that are, kept by an import without their id (as a description kept when the
+    comments couldn't be read) and now read with one: they take that id, not a second copy.
+    Without a known ticket, all are new. One with a source id is known by it; else it takes
+    the place of one message kept without an id of its kind and second, each such message
+    taken once. One without an id is known by (kind, second)."""
     if known is None:
-        return True
-    ids, stamps = known
-    if message.external_id:
-        return message.external_id[:200] not in ids
-    return (message.kind, int(message.created_at.timestamp())) not in stamps
+        return list(messages), []
+    ids, stamps, bare = known
+    left = dict(bare)
+    fresh: list[Message] = []
+    adopted: list[Message] = []
+    for message in messages:
+        stamp = (message.kind, int(message.created_at.timestamp()))
+        if message.external_id:
+            if message.external_id[:200] in ids:
+                continue
+            if left.get(stamp, 0) > 0:
+                left[stamp] -= 1
+                adopted.append(message)
+            else:
+                fresh.append(message)
+        elif stamp not in stamps:
+            fresh.append(message)
+    return fresh, adopted
 
 
 def _worth_keeping(message: Message) -> bool:
     return bool(rules.body(message.body)) or bool(message.attachments)
+
+
+SOURCE_ID_MAX = 200  # hd_ticket.source_id's limit
+CSV_SOURCE = "csv"
+
+
+async def _admit(ctx: _Ctx, items: list[Ticket]) -> list[Ticket]:
+    """A page's tickets less those that can't be written as they are, each counted and named
+    in the run's warnings, so the page and the run go on:
+    - an id longer than `hd_ticket.source_id` holds (a CSV `ticket_id`): it would stop the
+      page, and every resume of it, on the database's refusal;
+    - a CSV ticket whose `ticket_id` is taken by a ticket of another customer (another file
+      using the same ids). The same file again, or a split file, has the same customer, so
+      it still updates its ticket; another customer's is never merged into it. The customer
+      is the same when the requester's address is the ticket contact's, or when the import
+      map leads from the requester to the ticket's contact (which still holds after the
+      contact was merged or its email edited)."""
+    out: list[Ticket] = []
+    for t in items:
+        if len(t.external_id) > SOURCE_ID_MAX:
+            rules.loss("ticket_id_too_long")
+            ctx.warnings.append(f"Ticket id over {SOURCE_ID_MAX} characters left out: "
+                                f"{t.external_id[:60]}...")  # fmt: skip
+        else:
+            out.append(t)
+    if ctx.source != CSV_SOURCE or not out:
+        return out
+    async with workspace_session(ctx.sm, ctx.ws) as s:
+        have = await repo.ticket_ids_by_source(s, ctx.source, [t.external_id for t in out])
+        addresses = await repo.ticket_addresses(s, list(set(have.values())))
+        contacts = await repo.ticket_contacts(s, list(set(have.values())))
+        requesters = await repo.mapped(
+            s, ctx.source, "contact", list({t.requester.external_id for t in out})
+        )
+    taken: set[str] = set()
+    for t in out:
+        ticket_id = have.get(t.external_id)
+        if ticket_id is None or t.external_id in taken:
+            continue
+        email = normalise_email(t.requester.email or "") or rules.placeholder_email(
+            ctx.source, t.requester.external_id
+        )
+        if email.lower() in addresses.get(ticket_id, set()):
+            continue
+        contact = contacts.get(ticket_id)
+        if contact is None or requesters.get(t.requester.external_id) != contact:
+            taken.add(t.external_id)
+            rules.loss("ticket_id_taken")
+            ctx.warnings.append(
+                f"ticket_id {t.external_id[:100]} is already used here by another customer's "
+                "ticket (an earlier file): this file's ticket was left out, not merged into it."
+            )
+    return [t for t in out if t.external_id not in taken]
 
 
 async def _prepare(ctx: _Ctx, connector: SourceConnector, items: list[Ticket]) -> list[str]:
@@ -1773,12 +2852,25 @@ async def _prepare(ctx: _Ctx, connector: SourceConnector, items: list[Ticket]) -
         # An archived ticket (md O3) was imported already: skipped, never made again, and a
         # sync look leaves it as archived (it is read only).
         ctx.archived = await archive_repo.source_ids(s, ctx.source, list(unique))
+        merged = await repo.merge_survivors(s, list(ctx.have.values()))
+        ctx.survivors = {ext: merged[t] for ext, t in ctx.have.items() if t in merged}
         ctx.seen = (
-            await repo.message_keys(s, list(ctx.have.values())) if ctx.update_existing else {}
+            await repo.message_keys(s, list({*ctx.have.values(), *merged.values()}))
+            if ctx.update_existing
+            else {}
         )
-    ctx.ticket_ids = {ext: ctx.have.get(ext) or uuid4() for ext in unique}
+        ctx.cfg = ctx.cfg or await triage.config(s)
+    for ticket_id, survivor in merged.items():  # what either has is known (merges copy)
+        if ticket_id in ctx.seen and survivor in ctx.seen:
+            mine, theirs = ctx.seen[ticket_id], ctx.seen[survivor]
+            ctx.seen[ticket_id] = (mine[0] | theirs[0], mine[1] | theirs[1], mine[2] | theirs[2])
+    ctx.blocked = _unreconciled(ctx, unique) if ctx.source == gorgias_parse.SOURCE else set()
+    ctx.ticket_ids = {ext: ctx.survivors.get(ext) or ctx.have.get(ext) or uuid4() for ext in unique}
     ctx.files = {}
-    ctx.file_notes = []
+    ctx.file_notes = [
+        rules.Failure("ticket", ext, "incomplete", gorgias_parse.CROSS_MODE_CONFLICT)
+        for ext in sorted(ctx.blocked)
+    ]
     stored: list[str] = []
     files = connector if isinstance(connector, FileSource) else None
     try:
@@ -1786,9 +2878,14 @@ async def _prepare(ctx: _Ctx, connector: SourceConnector, items: list[Ticket]) -
             known_id = ctx.have.get(ext)
             if ext in ctx.archived or (known_id is not None and not ctx.update_existing):
                 continue
+            if ext in ctx.blocked:
+                continue
             known = ctx.seen.get(known_id) if known_id is not None else None
+            kept_ones = sorted((m for m in ticket.messages if _worth_keeping(m)),
+                               key=lambda m: m.created_at)  # fmt: skip
+            new_ones = {id(m) for m in _fresh(kept_ones, known)[0]}
             for message in ticket.messages:
-                if not (_worth_keeping(message) and _is_new(message, known)):
+                if id(message) not in new_ones:
                     continue
                 kept: list[_Kept | _Linked] = []
                 if len(rules.body(message.body)) > rules.BODY_MAX:
@@ -1803,12 +2900,34 @@ async def _prepare(ctx: _Ctx, connector: SourceConnector, items: list[Ticket]) -
     return stored
 
 
+def _unreconciled(ctx: _Ctx, unique: Mapping[str, Ticket]) -> set[str]:
+    """Gorgias tickets already here whose messages are in another identity space than the
+    page's (Gorgias plan G-8): their source message ids against synthetic export ids. Such a
+    ticket is left exactly as it is (nothing added or changed) and noted, never merged by
+    text or time."""
+    out: set[str] = set()
+    for ext, ticket in unique.items():
+        known_id = ctx.have.get(ext)
+        if known_id is None or ext in ctx.archived:
+            continue
+        here = ctx.seen.get(known_id, (set(), set(), {}))[0]
+        coming = [m.external_id for m in ticket.messages if _worth_keeping(m)]
+        if gorgias_parse.cross_mode_conflict(here, coming):
+            rules.loss("cross_mode_conflict")
+            out.add(ext)
+    return out
+
+
 async def _body_file(ctx: _Ctx, ticket_id: UUID, message: Message, stored: list[str]) -> _Kept:
     """A message longer than `hd_message.body` holds: its whole text, as a .txt file on the
     message (the message itself shows the start and says so). Nothing is cut (P0-6)."""
     attachment_id = uuid4()
     key = object_key(ctx.ws, ticket_id, attachment_id)
-    data = rules.body(message.body).encode()
+    text = rules.body(message.body)
+    if message.kind == "customer":  # card numbers, as in the message itself
+        assert ctx.cfg is not None  # `_prepare` read it
+        text = triage.clean(ctx.cfg, text, rules.TEXT_SAFETY_MAX).text
+    data = text.encode()
     await ctx.store.put(key, data, content_type="text/plain")
     stored.append(key)
     rules.loss("body_as_file")
@@ -1831,6 +2950,8 @@ async def _fetch(connector: FileSource, att: rules.Attachment) -> tuple[bytes | 
             return None, exc.key
         except rules.RecordGone:
             return None, "file_gone"
+        except ValueError:  # the link isn't an address (`urlsplit` refuses it)
+            return None, "file_unreachable"
         except SourceError as exc:
             if exc.permanent:
                 return None, "file_gone"
@@ -1884,7 +3005,10 @@ async def _copy_files(
             out.append(_Linked(rules.link_line(att.name, att.size, att.url, text)))
             if why in rules.LOSS_KEYS:
                 rules.loss(why)
-            if why in ("file_gone", "file_unreachable", "file_placeholder"):
+            # A file the connector itself refused (sign-in needed: the Zendesk export) was
+            # meant to be copied, so it counts too; with no connector at all it never was.
+            refused = why == "file_no_access" and connector is not None
+            if why in ("file_gone", "file_unreachable", "file_placeholder") or refused:
                 trouble[why] = trouble.get(why, 0) + 1
             continue
         assert data is not None
@@ -1913,7 +3037,7 @@ def _add(total: Mapping[str, int], more: Mapping[str, int]) -> dict[str, int]:
 async def _complete(
     sm: Sessionmaker, importers: Importers, ws: UUID, run: Row, conn: Row, counts: Mapping[str, Any]
 ) -> None:
-    file_key = conn["settings"].get("file_key")
+    closed = False
     async with workspace_session(sm, ws) as s:
         # Locked: a sync stop sent now waits, then sees the run done and deletes the
         # credentials; one sent before shows here as sync off.
@@ -1927,7 +3051,7 @@ async def _complete(
                 token=run["lease_token"],
             )  # fmt: skip
         else:
-            await repo.finish(s, run["id"], state="done", token=run["lease_token"])
+            await repo.finish(s, run["id"], state="done", token=run["lease_token"], counts=counts)
         await repo.add_event(
             s, ws, run["connection_id"], "finished", run_id=run["id"], detail=counts
         )
@@ -1939,10 +3063,9 @@ async def _complete(
             await repo.add_event(
                 s, ws, run["connection_id"], "credentials_deleted", run_id=run["id"]
             )
-        else:
-            file_key = None
-    if file_key:
-        await importers.store.delete(str(file_key))
+            closed = True
+    if closed:
+        await delete_files(importers.store, conn)
 
 
 # Writing a page
@@ -1985,8 +3108,40 @@ async def _contact(s: AsyncSession, ctx: _Ctx, contact: Contact) -> UUID:
                 await company_repo.link_if_none(s, company, found)
             else:
                 rules.loss("company_over_limit")
+        values, rejected = _planned_values("contact", contact.attributes, ctx.field_plan)
+        if values:
+            await repo.fill_attributes(s, found, values)
+        if rejected.items:
+            await repo.add_contact_note(s, ctx.ws, found, rejected.note("contact"))
+    await _aliases(s, ctx, found, contact)
+    await _source_notes(s, ctx, found, contact)
     ctx.contacts[contact.external_id] = found
     return found
+
+
+async def _source_notes(s: AsyncSession, ctx: _Ctx, contact_id: UUID, contact: Contact) -> None:
+    """The source's notes about the customer (`Contact.notes`, a Gorgias custom export): one
+    contact note, added once, also to a contact an earlier import made (nothing else of it
+    is changed); the same text again adds nothing."""
+    body = (contact.notes or "").strip()
+    if body and not await repo.has_contact_note(s, contact_id, body):
+        await repo.add_contact_note(s, ctx.ws, contact_id, body)
+
+
+async def _aliases(s: AsyncSession, ctx: _Ctx, contact_id: UUID, contact: Contact) -> None:
+    """The source's other addresses of a contact become its aliases (Phase 4; every
+    connector that gives `other_emails`). One that belongs to another contact is counted
+    (`alias_conflict`) and left there: never taken, never merged."""
+    primary = normalise_email(contact.email or "")
+    for raw in list(contact.other_emails)[:ALIASES_MAX]:
+        email = normalise_email(raw)
+        if not email or email == primary or not 3 <= len(email) <= 254:
+            continue
+        if await repo.add_alias(s, ctx.ws, contact_id, email) == "conflict":
+            rules.loss("alias_conflict")
+
+
+ALIASES_MAX = 20  # other addresses kept per contact
 
 
 async def _contacts(s: AsyncSession, ctx: _Ctx, items: list[Contact]) -> dict[str, int]:
@@ -1997,6 +3152,8 @@ async def _contacts(s: AsyncSession, ctx: _Ctx, items: list[Contact]) -> dict[st
             await _contact(s, ctx, contact)
             have.add(contact.external_id)
             created += 1
+        elif contact.notes:  # here already: only its notes may be new
+            await _contact(s, ctx, contact)
     return {"created": created, "skipped": len(items) - created}
 
 
@@ -2013,6 +3170,10 @@ async def _tickets(s: AsyncSession, ctx: _Ctx, items: list[Ticket]) -> dict[str,
     """Writes a page prepared by `_prepare`: new tickets are created; ones already here get
     their new messages, status, owner and new tags (an import run again, or a sync look), and
     count as skipped when nothing changed. Archived ones (md O3) are always skipped."""
+    items = [_planned_ticket(t, ctx.field_plan) for t in items]
+    if ctx.team_map:  # a team deleted since the run started is as if never mapped
+        teams = await repo.team_names(s)
+        ctx.team_map = {k: v for k, v in ctx.team_map.items() if v is None or v in teams}
     unique = {t.external_id: t for t in items}
     fresh = [t for key, t in unique.items() if key not in ctx.have and key not in ctx.archived]
     stats = {
@@ -2032,8 +3193,13 @@ async def _tickets(s: AsyncSession, ctx: _Ctx, items: list[Ticket]) -> dict[str,
             stats["created"] += 1
     if ctx.update_existing:
         for key, ticket in unique.items():
-            if key in ctx.have:
-                ticket_id, changed = await _refresh(s, ctx, cfg, ctx.have[key], ticket, stats)
+            if key in ctx.have and key not in ctx.blocked:
+                if key in ctx.survivors:
+                    ticket_id = ctx.survivors[key]
+                    changed = await _into_survivor(s, ctx, cfg, ctx.have[key], ticket_id, ticket,
+                                                   stats)  # fmt: skip
+                else:
+                    ticket_id, changed = await _refresh(s, ctx, cfg, ctx.have[key], ticket, stats)
                 if changed:  # one with nothing new stays "skipped"
                     stats["skipped"] -= 1
                     ids.append(ticket_id)
@@ -2064,11 +3230,10 @@ async def _add_message(
 ) -> set[Any]:
     """One source message on a ticket, with its files; returns the card numbers removed so far."""
     body = rules.body(message.body) or ("(attachment)" if message.attachments else "")
-    if len(body) > rules.BODY_MAX:  # the whole text is on the message as a .txt (`_body_file`)
-        body = body[: rules.BODY_MAX - len(_CUT_NOTE)] + _CUT_NOTE
+    long = len(body) > rules.BODY_MAX  # the whole text is then a .txt too (`_body_file`)
     author_member, name = None, message.author_name
-    if message.kind == "customer":
-        cleaned = triage.clean(cfg, body)
+    if message.kind == "customer":  # cleaned before it is cut: no half a number stays
+        cleaned = triage.clean(cfg, body, rules.TEXT_SAFETY_MAX if long else rules.BODY_MAX)
         body, removed = cleaned.text, removed | cleaned.numbers
         name = name or t.requester.name
     else:
@@ -2079,6 +3244,8 @@ async def _add_message(
             name = rules.unknown_agent(name, ctx.source)
             if message.kind == "agent":
                 stats["unknown_agent_messages"] += 1
+    if long:
+        body = body[: rules.BODY_MAX - len(_CUT_NOTE)] + _CUT_NOTE
     external = message.external_id[:200] if message.external_id else None
     if external in seen:
         external = None
@@ -2120,9 +3287,12 @@ async def _refresh(
     and team when they map to CeDesk, and tags it gained. No message is changed or removed,
     no tag is taken off, and an owner the source doesn't name is left as it is. Returns the
     ticket and whether anything changed."""
-    known = ctx.seen.get(ticket_id, (set(), set()))
+    known = ctx.seen.get(ticket_id, (set(), set(), {}))
     messages = sorted((m for m in t.messages if _worth_keeping(m)), key=lambda m: m.created_at)
-    fresh = [m for m in messages if _is_new(m, known)]
+    fresh, adopted = _fresh(messages, known)
+    for message in adopted:  # kept before without its id: it is known by it from now on
+        stamp = (message.kind, int(message.created_at.timestamp()))
+        await repo.adopt_message_id(s, ticket_id, stamp, message.external_id or "")
     seen = set(known[0])
     removed: set[Any] = set()
     removed_at: datetime | None = None
@@ -2141,16 +3311,28 @@ async def _refresh(
         )  # fmt: skip
     state = rules.status(t.status, ctx.status_map)
     resolved_at = (t.resolved_at or t.updated_at or last) if state == "resolved" else None
-    if t.csat is not None:  # a rating is history whatever the ticket's status now (P1-12)
+    # A rating is history whatever the ticket's status now (P1-12).
+    if t.csat is not None and not ctx.keep_existing:
         contact_id = await _contact(s, ctx, t.requester)
         await repo.insert_csat(
             s, workspace_id=ctx.ws, ticket_id=ticket_id, contact_id=contact_id,
-            score=t.csat.score, comment=(t.csat.comment or "")[:2000] or None,
+            score=t.csat.score, comment=_rating_comment(ctx, t.csat.comment),
             source=ctx.source, rated_at=t.csat.rated_at or resolved_at or last,
         )  # fmt: skip
     if fresh:
         await triage.retriage(s, ticket_id, cfg=cfg)
         stats["new_messages"] += len(fresh)
+    if ctx.keep_existing:  # its status, owner, tags and values stay as they are here
+        enriched = await _enrich(s, ctx, ticket_id, t, resolved_at or last, len(fresh))
+        if fresh or enriched:
+            stats["updated"] += 1
+        return ticket_id, bool(fresh or enriched)
+    # A linked ticket may have been imported since. A ticket from before links were
+    # recorded gets none added: one an agent removed can't be told from a new one.
+    seen_before = await repo.seen(s, ticket_id) or {}
+    linked = await _link(
+        s, ctx, ticket_id, t, seen_before.get("linked") or (), add="linked" in seen_before
+    )
     notes, now, synced = await _apply_source_changes(
         s, ctx, ticket_id, t, resolved_at, messages, last
     )
@@ -2168,11 +3350,60 @@ async def _refresh(
         now["check"] = await _check(
             s, ctx, ticket_id, t, messages, skip={"status", "priority", "tags", "fields"} - synced
         )
+    now["linked"] = linked
     await repo.put_seen(s, ctx.ws, ticket_id, now)
     touched = bool(fresh or notes)
     if touched:  # a status-only change is an update too
         stats["updated"] += 1
     return ticket_id, touched
+
+
+async def _into_survivor(
+    s: AsyncSession,
+    ctx: _Ctx,
+    cfg: triage.Config,
+    merged_id: UUID,
+    survivor: UUID,
+    t: Ticket,
+    stats: dict[str, int],
+) -> bool:
+    """A ticket merged into another in CeDesk, seen again: its new messages go to the ticket
+    it was merged into, and its rating when that one has none. The source's status, owner,
+    team, tags, fields and links are not applied: the survivor is another CeDesk ticket, and
+    the merged one stays as the merge left it. Whether anything was added."""
+    known = ctx.seen.get(merged_id, (set(), set(), {}))
+    messages = sorted((m for m in t.messages if _worth_keeping(m)), key=lambda m: m.created_at)
+    fresh = _fresh(messages, known)[0]
+    seen = set(known[0])
+    removed: set[Any] = set()
+    removed_at: datetime | None = None
+    for message in fresh:
+        before = len(removed)
+        removed = await _add_message(s, ctx, cfg, survivor, t, message, seen, removed, stats)
+        if removed_at is None and len(removed) > before:
+            removed_at = message.created_at
+    last = messages[-1].created_at if messages else t.created_at
+    if removed:
+        await repo.insert_message(
+            s, workspace_id=ctx.ws, ticket_id=survivor, kind="system",
+            body=triage.removed_line(len(removed)),
+            created_at=(removed_at or last) + timedelta(milliseconds=2),
+            author_member_id=None, author_name=None, channel_message_id=None,
+        )  # fmt: skip
+    rated = t.csat is not None and not await repo.has_csat(s, survivor)
+    if t.csat is not None and rated:
+        here = await repo.current(s, survivor)
+        await repo.insert_csat(
+            s, workspace_id=ctx.ws, ticket_id=survivor, contact_id=here["contact_id"],
+            score=t.csat.score, comment=_rating_comment(ctx, t.csat.comment),
+            source=ctx.source, rated_at=t.csat.rated_at or t.resolved_at or last,
+        )  # fmt: skip
+    if fresh:
+        await triage.retriage(s, survivor, cfg=cfg)
+        stats["new_messages"] += len(fresh)
+    if fresh or rated:
+        stats["updated"] += 1
+    return bool(fresh or rated)
 
 
 def _seen_values(t: Ticket, ctx: _Ctx) -> dict[str, Any]:
@@ -2183,9 +3414,57 @@ def _seen_values(t: Ticket, ctx: _Ctx) -> dict[str, Any]:
         "assignee": (t.assignee_email or "").strip().lower() or None,
         "group": t.group_id,
         "subject": rules.subject(t.subject),
-        "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map),
+        "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map, ctx.names),
         "fields": _fields(t, ctx),
     }
+
+
+def _rating_comment(ctx: _Ctx, comment: str | None) -> str | None:
+    assert ctx.cfg is not None  # `_prepare` read it
+    return triage.clean(ctx.cfg, comment or "", rules.BODY_MAX).text[:2000] or None
+
+
+async def _enrich(
+    s: AsyncSession,
+    ctx: _Ctx,
+    ticket_id: UUID,
+    t: Ticket,
+    rated_fallback: datetime,
+    messages: int = 0,
+) -> bool:
+    """What an export may add to a ticket CeDesk already has (`keeps_existing`, Gorgias plan
+    §23): only what is missing, never a value that is here. A field whose key the ticket
+    doesn't have yet is added; a rating is added when the ticket has none. Status, priority,
+    subject, assignee, team, tags, existing field values and messages are left as they are
+    (they may be CeDesk changes). Says what it added in a system line, with `messages`: how
+    many of its messages the caller added (ones that weren't here)."""
+    added: list[str] = [f"{messages} message{'s' if messages != 1 else ''}"] if messages else []
+    with rules.collecting(rules.Losses()):  # counted when the ticket was first imported
+        coming = _fields(t, ctx)
+    here = await repo.current(s, ticket_id)
+    fields = dict(here["fields"] or {})
+    new = {k: v for k, v in coming.items() if k not in fields and v not in (None, "")}
+    if new:
+        fields.update(new)
+        await repo.apply_changes(s, ticket_id, {"fields": fields}, first_reply_at=None,
+                                 updated_at=datetime.now(UTC))  # fmt: skip
+        added.append("fields " + ", ".join(sorted(new)))
+    if t.csat is not None and not await repo.has_csat(s, ticket_id):
+        await repo.insert_csat(  # the ticket's own customer: no contact is made for it
+            s, workspace_id=ctx.ws, ticket_id=ticket_id, contact_id=here["contact_id"],
+            score=t.csat.score, comment=_rating_comment(ctx, t.csat.comment),
+            source=ctx.source, rated_at=t.csat.rated_at or rated_fallback,
+        )  # fmt: skip
+        added.append("satisfaction rating")
+    if added:
+        await repo.insert_message(
+            s, workspace_id=ctx.ws, ticket_id=ticket_id, kind="system",
+            body=f"Added from a {rules.label(ctx.source)} export (nothing here was changed): "
+            + "; ".join(added),
+            created_at=datetime.now(UTC), author_member_id=None, author_name=None,
+            channel_message_id=None,
+        )  # fmt: skip
+    return bool(added)
 
 
 async def _apply_source_changes(
@@ -2229,6 +3508,8 @@ async def _apply_source_changes(
             note("subject", "subject", None)
         elif key == "assignee":
             member = await _member(s, ctx, value)
+            if value and member is None:  # someone CeDesk doesn't know: the owner stays
+                continue
             new_id = member["id"] if member else None
             if new_id != here["assignee_id"]:
                 changes["assignee_id"] = new_id
@@ -2237,6 +3518,8 @@ async def _apply_source_changes(
                 )
         elif key == "group":
             team = ctx.team_map.get(value) if value else None
+            if value and team is None:  # a group with no team here: the team stays
+                continue
             if team != here["team_id"]:
                 changes["team_id"] = team
                 notes.append(
@@ -2288,7 +3571,8 @@ async def _check(
     want = verify.expected(
         t, kept, status=rules.status(t.status, ctx.status_map),
         priority=rules.priority(t.priority),
-        tags=rules.all_tags(t.tags, ctx.source, ctx.tag_map), fields=_fields(t, ctx),
+        tags=rules.all_tags(t.tags, ctx.source, ctx.tag_map, names=ctx.names),
+        fields=_fields(t, ctx),
     )  # fmt: skip
     have = _saved((await repo.saved_now(s, [ticket_id]))[ticket_id])
     problems = verify.compare(want, have, skip=skip)
@@ -2308,19 +3592,32 @@ def _saved(row: Mapping[Any, Any]) -> dict[str, Any]:
     )  # fmt: skip
 
 
-async def _link(s: AsyncSession, ctx: _Ctx, ticket_id: UUID, t: Ticket) -> None:
+async def _link(
+    s: AsyncSession,
+    ctx: _Ctx,
+    ticket_id: UUID,
+    t: Ticket,
+    made: Collection[str] = (),
+    *,
+    add: bool = True,
+) -> list[str]:
     """The source's links to tickets already imported become CeDesk links (P2-23): parent,
     child, related, merged or duplicate are all one CeDesk "linked" (the kind is in the
     field `source_links`). A link to a ticket not imported yet stays in that field only;
-    the other ticket, when it carries the link back, makes it then."""
+    the other ticket, when it carries the link back, makes it then. One in `made` was linked
+    before and is left alone, so a link an agent removed stays removed. Returns the source
+    ids now dealt with."""
     others = [x.external_id for x in t.links if x.external_id != t.external_id]
     if not others:
-        return
+        return sorted(made)
     found = await repo.ticket_ids_by_source(s, ctx.source, others)
-    for other in found.values():
-        if other != ticket_id:
-            a, b = sorted((ticket_id, other))
-            await tools_repo.add_link(s, ctx.ws, a, b, None)
+    for external_id, other in found.items():
+        if other != ticket_id and external_id not in made:
+            if add:
+                a, b = sorted((ticket_id, other))
+                await tools_repo.add_link(s, ctx.ws, a, b, None)
+            await repo.note_linked(s, other, t.external_id)
+    return sorted({*made, *found})
 
 
 RECIPIENTS_MAX = 50  # addresses kept per list (to, cc, bcc) on one message
@@ -2340,15 +3637,27 @@ def _joined(values: Sequence[str]) -> str:
     return ", ".join(dict.fromkeys(v.strip() for v in values if v and v.strip()))
 
 
+def _with_historical(fields: dict[str, str], t: Ticket, assignee: Row | None) -> dict[str, str]:
+    """The source's assignee when no active member has that address (Phase 5, D-7), kept on
+    the new ticket as `source_assignee` ("Name <email>"), shown as historical; never made a
+    member. Set when the ticket is created only: it isn't part of what a sync compares."""
+    email = (t.assignee_email or "").strip().lower()
+    name = (t.assignee_name or "").strip()
+    if assignee is not None or (not email and not name) or "source_assignee" in fields:
+        return fields
+    kept = f"{name} <{email}>" if name and email else (name or f"<{email}>")
+    return {**fields, "source_assignee": kept[: rules.FIELD_TEXT_MAX]}
+
+
 def _fields(t: Ticket, ctx: _Ctx) -> dict[str, str]:
     """The ticket's custom fields, plus what CeDesk has no column for, so nothing the source
     gave is lost: tags past CeDesk's 20 (`more_tags`), the source's ticket type, its address
     in the source, who was copied or followed it, its links to other tickets, and its own
     SLA (CeDesk's SLA policies apply on top; these are the source's history). Agents see
     them; the portal never shows them."""
-    out = rules.map_fields(rules.clean_fields(t.fields), ctx.field_map)
+    out = rules.map_fields(rules.clean_fields(t.fields, ctx.names), ctx.field_map)
     extra = {
-        "more_tags": rules.more_tags(t.tags, ctx.source, ctx.tag_map),
+        "more_tags": rules.more_tags(t.tags, ctx.source, ctx.tag_map, ctx.names),
         "source_type": t.ticket_type,
         "source_url": t.source_url,
         "source_cc": _joined(t.cc),
@@ -2389,8 +3698,8 @@ async def _ticket(
             "assignee_id": assignee["id"] if assignee else None,
             "contact_id": contact_id,
             "channel": rules.channel(t.channel),
-            "fields": _fields(t, ctx),
-            "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map),
+            "fields": _with_historical(_fields(t, ctx), t, assignee),
+            "tags": rules.clean_tags(t.tags, ctx.source, ctx.tag_map, ctx.names),
             "first_reply_at": next((m.created_at for m in messages if m.kind == "agent"), None),
             "resolved_at": resolved_at,
             "created_at": t.created_at,
@@ -2403,7 +3712,7 @@ async def _ticket(
     first_at = min(t.created_at, messages[0].created_at) if messages else t.created_at
     await repo.insert_message(
         s, workspace_id=ctx.ws, ticket_id=ticket_id, kind="system",
-        body=rules.history_line(ctx.source, group, t.external_id, t.status),
+        body=rules.history_line(ctx.source, group, t.external_id, t.status, t.history),
         created_at=first_at - timedelta(milliseconds=1), author_member_id=None,
         author_name=None, channel_message_id=None,
     )  # fmt: skip
@@ -2430,14 +3739,15 @@ async def _ticket(
     if t.csat is not None:  # a rating is history whatever the ticket's status now (P1-12)
         await repo.insert_csat(
             s, workspace_id=ctx.ws, ticket_id=ticket_id, contact_id=contact_id,
-            score=t.csat.score, comment=(t.csat.comment or "")[:2000] or None,
+            score=t.csat.score, comment=_rating_comment(ctx, t.csat.comment),
             source=ctx.source, rated_at=t.csat.rated_at or resolved_at or last,
         )  # fmt: skip
     await triage.retriage(s, ticket_id, cfg=cfg)
     await repo.contact_since(s, contact_id, t.created_at)
-    await _link(s, ctx, ticket_id, t)
+    linked = await _link(s, ctx, ticket_id, t)
     with rules.collecting(rules.Losses()):  # counted once, above
         values = _seen_values(t, ctx)
+        values["linked"] = linked
         values["check"] = await _check(s, ctx, ticket_id, t, messages)
     await repo.put_seen(s, ctx.ws, ticket_id, values)
     return ticket_id
@@ -2463,6 +3773,7 @@ async def _articles(s: AsyncSession, ctx: _Ctx, items: list[Article]) -> dict[st
             source_id=article.external_id[:200], updated_by=ctx.started_by,
             published_at=rules.valid_date(article.published_at),
             updated_at=rules.valid_date(article.updated_at),
+            meta_title=article.meta_title, meta_description=article.meta_description,
         )  # fmt: skip
         if made is not None:
             await repo.put_map(s, ctx.ws, ctx.source, "article", article.external_id, made)

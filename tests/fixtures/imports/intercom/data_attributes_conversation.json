@@ -1,0 +1,4 @@
+{"type":"list","data":[
+ {"type":"data_attribute","id":41,"name":"promised_on","full_name":"custom_attributes.promised_on","label":"Promised on","data_type":"date","model":"conversation","custom":true,"archived":false},
+ {"type":"data_attribute","id":42,"name":"order_id","full_name":"custom_attributes.order_id","label":"Order","data_type":"string","model":"conversation","custom":true,"archived":false}
+]}

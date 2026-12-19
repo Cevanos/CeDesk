@@ -2,16 +2,24 @@
 departments, archived tickets (when asked for) and help center articles.
 
 Zoho Desk API v1, GET only, at the data centre the Admin picks (`region`: `us`, `eu`, `in`,
-`au`, `jp`; md 8.3: the API host differs per data centre). Checked against the official
-reference (desk.zoho.com/DeskAPIDocument) on 17 Nov 2026; what it doesn't confirm is marked
-UNVERIFIED.
+`au`, `jp`, `ca`, `sa`, `uk`, `cn`; md 8.3: the API host differs per data centre, from the
+fixed table in `egress.py`; the last four are from Zoho's documented data-centre domains and
+not yet tried on a live account). Checked against the official reference
+(desk.zoho.com/DeskAPIDocument) on 17 Nov 2026; what it doesn't confirm is marked UNVERIFIED.
 
-Sign-in is OAuth with a Self Client (api-console.zoho.com): its client id and secret and a
-refresh token the Admin generates with the scopes `Desk.tickets.READ`, `Desk.contacts.READ`,
+Two ways to connect (remaining importers plan, ZD-1 / section 10):
+- OAuth authorization code (the public way): the Admin approves CeDesk's own Zoho client on
+  Zoho's sign-in page; Zoho sends back the data centre (`location`), mapped to `region` from a
+  fixed table (`domain/import_oauth.py`; never a host Zoho or the browser typed). The
+  credentials kept are the refresh token (and the first access token); CeDesk's client id and
+  secret come from the server settings, so the Admin pastes nothing. Zoho's refresh answer
+  carries no new refresh token, so nothing rotates.
+- Legacy: a Self Client (api-console.zoho.com): its client id and secret and a refresh token
+  the Admin generates with the scopes `Desk.tickets.READ`, `Desk.contacts.READ`,
 `Desk.basic.READ` and `Desk.articles.READ` (archived tickets: also `Desk.search.READ`).
-`POST /oauth/v2/token` at `accounts.zoho.<dc>` with `grant_type=refresh_token` gives an
-access token (`expires_in` 3600 s), sent as `Authorization: Zoho-oauthtoken <token>` with
-the `orgId` header. Zoho allows only 10 access-token requests per 10 minutes
+`POST /oauth/v2/token` at the data centre's accounts host with `grant_type=refresh_token`
+gives an access token (`expires_in` 3600 s), sent as `Authorization: Zoho-oauthtoken <token>`
+with the `orgId` header. Zoho allows only 10 access-token requests per 10 minutes
 (zoho.com/accounts/protocol/oauth/token-limits.html) and answers more with
 `{"error": "Access Denied", "error_description": "You have made too many requests
 continuously..."}`, so a token is reused until 2 minutes before it expires: within one
@@ -63,7 +71,8 @@ Decisions:
 - Status: Zoho's `statusType` (the fixed kind behind each custom status): `Open` -> open,
   `On Hold` -> pending, `Closed` -> resolved.
 - Messages: a thread with `direction` `in` -> customer, `out` -> agent, `visibility`
-  `private` -> note. A comment that isn't public -> note; a public one -> agent. HTML is
+  `private` -> note. A comment that isn't public -> note; a public one -> customer when its
+  commenter is an end user or contact (`commenter.type`), else agent. HTML is
   stripped to text. A thread whose detail is gone keeps Zoho's summary, says so in its text,
   and the ticket is noted `incomplete`.
 - Custom fields: `customFields` (label -> value) when Zoho gives them, else `cf` (API name ->
@@ -89,11 +98,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from typing import Any
-from urllib.parse import urlsplit
 
 import httpx
 
 from cedesk.egress import BadAddress, Guard, check_public, fixed_host, pinned
+from cedesk.helpdesk.domain import import_oauth as oauth_rules
 from cedesk.helpdesk.domain import imports as rules
 from cedesk.helpdesk.domain import markdown
 from cedesk.helpdesk.domain.imports import (
@@ -117,12 +126,14 @@ from cedesk.helpdesk.service.imports.http import (
     USER_AGENT,
     SourceHttp,
     retry_after,
+    safe_urlsplit,
     segment,
     when,
 )
+from cedesk.helpdesk.service.imports.oauth_tokens import OAuthApp
 
 LABEL = "Zoho Desk"
-REGIONS = ("us", "eu", "in", "au", "jp")
+REGIONS = ("us", "eu", "in", "au", "jp", "ca", "sa", "uk", "cn")
 TOKEN_PATH = "/oauth/v2/token"  # noqa: S105 (a URL path, not a secret)
 TOKEN_MARGIN = 120  # seconds before expiry at which the token is fetched again
 TOKEN_THROTTLE_WAIT = 600  # Zoho: 10 access-token requests per 10 minutes
@@ -170,6 +181,23 @@ def _remember(key: str, token: _Token) -> None:
     _TOKENS[key] = token
 
 
+# Who can write a comment, as Zoho names it on `commenter.type` (or the comment's own
+# `commenterType`); anything else, or nothing, keeps a public comment an agent reply.
+_CUSTOMER_COMMENTERS = frozenset({"END_USER", "ENDUSER", "CONTACT", "CUSTOMER"})
+
+
+def _comment_kind(com: Mapping[str, Any], who: Mapping[str, Any]) -> str:
+    """A private comment is a note; a public one is the customer's when its commenter is an
+    end user or contact, else an agent reply (unknown commenter: agent, as before)."""
+    if com.get("isPublic") is not True:
+        return "note"
+    for raw in (who.get("type"), com.get("commenterType")):
+        if isinstance(raw, str) and raw.strip():
+            label = raw.strip().upper().replace(" ", "_").replace("-", "_")
+            return "customer" if label in _CUSTOMER_COMMENTERS else "agent"
+    return "agent"
+
+
 def _str(value: object) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
@@ -200,6 +228,33 @@ def _none(value: object) -> bool:
 
 def _text(html: object) -> str:
     return rules.body(strip_html(html) if isinstance(html, str) else "")
+
+
+def _description(
+    row: Mapping[str, Any], requester: Contact, opened: datetime, messages: Sequence[Message]
+) -> Message | None:
+    """The ticket's `description` as its first message, when no thread holds it: a ticket
+    made from a web form, a call, an agent or the API has no thread for it. An email
+    ticket's first thread is the description, so a thread with the same text, or a customer
+    thread from when the ticket opened, means it is already there."""
+    text = _text(row.get("description"))
+    if not text:
+        return None
+    flat = " ".join(text.split())
+    for m in messages:
+        if not (m.external_id or "").startswith("thread-"):
+            continue
+        if " ".join(m.body.split()) == flat:
+            return None
+        if m.kind == "customer" and abs((m.created_at - opened).total_seconds()) <= 60:
+            return None
+    return Message(
+        kind="customer",
+        body=text,
+        created_at=opened,
+        author_name=requester.name,
+        author_email=requester.email,
+    )
 
 
 def _addresses(raw: object) -> list[str]:
@@ -245,6 +300,7 @@ class ZohoDeskConnector:
         transport: httpx.AsyncBaseTransport | None,
         guard: Guard | None,
         include_archived: bool = False,
+        oauth: bool = False,
     ) -> None:
         if region not in REGIONS:
             raise BadAddress(f"Pick the Zoho data centre: {', '.join(REGIONS)}.")
@@ -260,6 +316,7 @@ class ZohoDeskConnector:
         self._transport = transport
         self._guard = guard
         self._archived = include_archived
+        self._oauth = oauth  # connected with Zoho's sign-in page: CeDesk's own client
         self._token: str | None = None
         self._expires_at = 0.0
         self._mints = 0  # access tokens this connector asked Zoho for
@@ -268,6 +325,17 @@ class ZohoDeskConnector:
         self.failures = rules.RecordFailures()  # tickets deleted or cut short (P0-2)
 
     # Sign-in
+
+    def seed(self, token: str | None, expires_at: str | None) -> None:
+        """An OAuth connection's stored access token, used while it is good, so connecting
+        (and the first slice after it) costs none of Zoho's 10 token requests per 10 minutes.
+        `expires_at`: a wall-clock second (`domain/import_oauth.stored`)."""
+        try:
+            left = float(expires_at or 0) - time.time() - TOKEN_MARGIN
+        except ValueError:
+            return
+        if token and left > 60 and self._key not in _TOKENS:
+            _remember(self._key, _Token(token, _now() + left))
 
     async def _exchange(self) -> Any:
         """`POST /oauth/v2/token`, read whatever Zoho answers: its errors come as a JSON
@@ -323,6 +391,12 @@ class ZohoDeskConnector:
         if "access denied" in said or "too many requests" in said:
             # Zoho's throttle: 10 token requests per 10 minutes. It passes; wait it out.
             return RateLimited(TOKEN_THROTTLE_WAIT)
+        if self._oauth and error in ("invalid_code", "invalid_client"):
+            return SourceError(
+                f"{LABEL} no longer accepts this connection ({error}): it was disconnected in "
+                "Zoho, or CeDesk's Zoho client changed. Connect again.",
+                permanent=True,
+            )
         if error == "invalid_code":
             return SourceError(
                 f"{LABEL} refused the refresh token (invalid_code): it is wrong, was revoked, "
@@ -461,7 +535,8 @@ class ZohoDeskConnector:
                 raise SourceError(f"{LABEL} has no organisation {self._org_id}.", permanent=True)
         else:
             await self._client()
-        return AccountInfo(f"{self._org_name or self._org_id} ({self._host})")
+        account = self._org_id if self._org_id and self._org_id.isdigit() else None
+        return AccountInfo(f"{self._org_name or self._org_id} ({self._host})", account_id=account)
 
     async def _counted(self, path: str, params: Mapping[str, Any] | None = None) -> int | None:
         """A count endpoint's answer (Zoho writes it as a number or as text), or None when
@@ -680,7 +755,8 @@ class ZohoDeskConnector:
             Category(str(category["id"]), str(category.get("name") or category["id"]))
             if isinstance(category, dict) and category.get("id")
             else None,
-            str(source.get("status") or "Published").lower() == "published",
+            str(source.get("status") or "Published").lower() == "published"
+            and str(source.get("permission") or "ALL").upper() == "ALL",  # restricted: a draft
             locale=_str(source.get("locale")),
             updated_at=rules.valid_date(when(source.get("modifiedTime"))),
         )
@@ -731,7 +807,7 @@ class ZohoDeskConnector:
         """The whole text of a thread Zoho cut (`isContentTruncated`), from its
         `fullContentURL` on the Desk host. UNVERIFIED: that answer's shape (`content`)."""
         url = row.get("fullContentURL")
-        parts = urlsplit(url) if isinstance(url, str) else None
+        parts = safe_urlsplit(url) if isinstance(url, str) else None
         if parts is None or parts.hostname != self._host or not parts.path.startswith("/api/v1/"):
             return None
         try:
@@ -829,7 +905,7 @@ class ZohoDeskConnector:
             who: Mapping[str, Any] = raw_who if isinstance(raw_who, dict) else {}
             out.append(
                 Message(
-                    kind="agent" if com.get("isPublic") is True else "note",
+                    kind=_comment_kind(com, who),
                     body=text or "(attachment only)",
                     created_at=rules.dated(
                         self.failures,
@@ -922,6 +998,9 @@ class ZohoDeskConnector:
             self.failures.incomplete(
                 "ticket", tid, f"{LABEL} did not serve this archived ticket's messages (404)."
             )
+        first = _description(row, requester, opened, messages)
+        if first is not None:
+            messages = sorted([first, *messages], key=lambda m: m.created_at)
         labels = row.get("customFields")
         api_names = row.get("cf")
         raw_fields = (
@@ -947,6 +1026,16 @@ class ZohoDeskConnector:
             channel=_str(row.get("channel")),
             group_id=_str(str(row["departmentId"])) if row.get("departmentId") else None,
             assignee_email=_str(assignee.get("email")) if isinstance(assignee, dict) else None,
+            assignee_name=(
+                " ".join(
+                    x
+                    for x in (_str(assignee.get("firstName")), _str(assignee.get("lastName")))
+                    if x
+                )
+                or None
+                if isinstance(assignee, dict)
+                else None
+            ),
             tags=await self._tags(tid, row),
             fields=fields,
             updated_at=rules.valid_date(when(row.get("modifiedTime"))),
@@ -964,11 +1053,30 @@ def make(
     *,
     transport: httpx.AsyncBaseTransport | None = None,
     guard: Guard | None = None,
+    oauth_app: OAuthApp | None = None,
 ) -> ZohoDeskConnector:
-    """`settings`: `region` (us, eu, in, au, jp), `org_id` (only for an account with
-    several organisations) and `include_archived` ("true" to read archived tickets too).
-    Raises `egress.BadAddress` for an unknown region."""
+    """`settings`: `region` (us, eu, in, au, jp, ca, sa, uk, cn), `org_id` (only for an
+    account with several organisations) and `include_archived` ("true" to read archived
+    tickets too).
+    `credentials`: an OAuth connection's tokens (`auth` "oauth": renewed with CeDesk's own
+    client, `oauth_app`), or the legacy Self Client's `client_id`, `client_secret` and
+    `refresh_token`. Raises `egress.BadAddress` for an unknown region."""
     wanted = settings.get("include_archived", "").strip().lower() in ("1", "true", "yes", "on")
+    if oauth_rules.is_oauth(credentials):
+        if oauth_app is None:
+            raise SourceError(
+                f"Connecting {LABEL} with its sign-in page isn't set up on this server any "
+                "more. Ask whoever runs CeDesk, or connect again.",
+                permanent=True,
+            )
+        connector = ZohoDeskConnector(
+            settings.get("region", "").strip().lower(), oauth_app.client_id,
+            oauth_app.client_secret, credentials.get("refresh_token", ""),
+            (settings.get("org_id") or "").strip() or None, transport=transport, guard=guard,
+            include_archived=wanted, oauth=True,
+        )  # fmt: skip
+        connector.seed(credentials.get("access_token"), credentials.get("expires_at"))
+        return connector
     return ZohoDeskConnector(
         settings.get("region", "").strip().lower(),
         credentials.get("client_id", ""),

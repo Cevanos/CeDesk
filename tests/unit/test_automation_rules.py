@@ -326,4 +326,5 @@ def test_the_catalog_lists_every_kind() -> None:
     )
     assert {c["kind"] for c in got["conditions"]} == set(engine.CONDITION_KINDS)
     assert {a["kind"] for a in got["actions"]} == set(engine.ACTION_KINDS)
-    assert [t["event"] for t in got["triggers"]] == [e.value for e in engine.Event]
+    assert [t["event"] for t in got["triggers"]] == [e.value for e in flows.TRIGGERS]
+    assert engine.Event.time_passed not in flows.TRIGGERS  # a rule's timer, not a flow trigger

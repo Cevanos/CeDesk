@@ -7,6 +7,13 @@ A rule runs on one event:
 - `sla_breached`: an open ticket's SLA clock ran out (the worker, once a minute; once per
   clock, with the breach alert), e.g. to raise the priority or move it to another team.
 - `snooze_ended`: a snoozed ticket's time came and the worker reopened it (plan 5.1).
+- `time_passed`: a set time passed since a moment on the ticket (the rule's `timer`):
+  our last public reply while the customer has not written since (`our_reply`), the
+  customer's unanswered message (`customer_message`) or the ticket's creation
+  (`created`). The worker looks once a minute and runs the rule once per moment, as
+  soon as its conditions match (service/timers.py). Only moments on or after the rule
+  was switched on count. Automatic replies (a rule's email, the auto-close notice)
+  never move the moment, so a reminder can't restart its own clock.
 
 Every condition must match (AND); inside one condition, any listed value matches (OR).
 Every enabled rule that matches runs, in order, and later rules see what earlier rules
@@ -33,6 +40,15 @@ Plan 5.1 adds (the contact is the ticket's customer):
                   from when the ticket was made)
                  {"kind": "snoozed", "value": true}
                  {"kind": "has_followers", "value": true}
+Time-passed rules add:
+                 {"kind": "last_reply_by", "by": ["human", "ai"]}  (who wrote our last
+                  public reply that is not automatic; the AI: sent by the AI, or a
+                  Cevanos chat's AI)
+                 {"kind": "rule_ran", "rule_id": "...", "negate": false}  (that rule, a
+                  time-passed rule counting from the same kind of moment, already ran
+                  on this ticket for this same moment)
+    timer:      {"since": "our_reply", "minutes": 1440, "unit": "hours"}  (minutes in
+                 all, 1 minute to a year; `unit` is how it is shown and must divide it)
     actions:    [{"kind": "set_type", "type_id": "...", "only_if_empty": false},
                  {"kind": "set_team", "team_id": "..."},
                  {"kind": "set_priority", "priority": "high", "keep_urgent": true},
@@ -51,7 +67,7 @@ Plan 5.1 adds (each one's side effect is done by the service, in the same transa
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
@@ -107,6 +123,173 @@ class Event(StrEnum):
     customer_replied = "customer_replied"
     sla_breached = "sla_breached"
     snooze_ended = "snooze_ended"
+    time_passed = "time_passed"
+
+
+EVENTS_TEXT = "created, customer_replied, sla_breached, snooze_ended or time_passed"
+
+
+# Timers (time_passed rules)
+
+
+class Anchor(StrEnum):
+    """What a time-passed rule counts from."""
+
+    our_reply = "our_reply"  # our last public reply, while the customer hasn't written since
+    customer_message = "customer_message"  # the customer's unanswered message
+    created = "created"  # the ticket's creation
+
+
+class TimeUnit(StrEnum):
+    minutes = "minutes"
+    hours = "hours"
+    days = "days"
+
+
+UNIT_MINUTES: Mapping[TimeUnit, int] = {
+    TimeUnit.minutes: 1,
+    TimeUnit.hours: 60,
+    TimeUnit.days: 1440,
+}
+ANCHOR_TEXT: Mapping[Anchor, str] = {
+    Anchor.our_reply: "our last reply",
+    Anchor.customer_message: "the customer's unanswered message",
+    Anchor.created: "the ticket was created",
+}
+
+
+@dataclass(frozen=True)
+class Timer:
+    since: Anchor
+    minutes: int  # in all
+    unit: TimeUnit = TimeUnit.minutes  # how it is shown
+
+    @property
+    def amount(self) -> int:
+        return self.minutes // UNIT_MINUTES[self.unit]
+
+
+def parse_timer(raw: object) -> Timer:
+    if not isinstance(raw, Mapping):
+        raise RuleError("`timer` is an object: since, minutes and unit.")
+    try:
+        since = Anchor(str(raw.get("since")))
+    except ValueError as exc:
+        raise RuleError("`timer.since` is our_reply, customer_message or created.") from exc
+    try:
+        unit = TimeUnit(str(raw.get("unit", TimeUnit.minutes.value)))
+    except ValueError as exc:
+        raise RuleError("`timer.unit` is minutes, hours or days.") from exc
+    minutes = raw.get("minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, int):
+        raise RuleError("`timer.minutes` is a whole number of minutes.")
+    if not 1 <= minutes <= MAX_MINUTES:
+        raise RuleError(f"`timer.minutes` is 1-{MAX_MINUTES} (a year).")
+    if minutes % UNIT_MINUTES[unit]:
+        raise RuleError(f"`timer.minutes` must be whole {unit.value} for that unit.")
+    return Timer(since, minutes, unit)
+
+
+def stored_timer(timer: Timer) -> dict[str, Any]:
+    return {"since": timer.since.value, "minutes": timer.minutes, "unit": timer.unit.value}
+
+
+def due_at(anchor_at: datetime, timer: Timer) -> datetime:
+    """When the time has passed: from then on (`>=`) the rule may run."""
+    return anchor_at + timedelta(minutes=timer.minutes)
+
+
+def timer_line(rule: "Rule", done: Sequence[str]) -> str:
+    """The ticket's system line for a time-passed rule that ran."""
+    assert rule.timer is not None
+    what = " · ".join(done) if done else "nothing to change"
+    return f"Rule applied: {rule.name} ({timer_text(rule.timer)}) → {what}"
+
+
+class TimerState(StrEnum):
+    """Where a time-passed rule stands on one ticket now ("why didn't it run?")."""
+
+    ineligible = "ineligible"  # resolved, merged or imported: never
+    no_moment = "no_moment"  # nothing to count from now
+    before_active = "before_active"  # the moment is older than the rule's active_since
+    not_due = "not_due"
+    ran = "ran"  # it already ran (or was given up) for this moment
+    due = "due"  # due: it runs as soon as its conditions match
+
+
+@dataclass(frozen=True)
+class TimerCheck:
+    state: TimerState
+    reason: str
+    anchor_at: datetime | None = None
+    due_at: datetime | None = None
+
+
+def _at(at: datetime) -> str:
+    return (
+        at.strftime("%Y-%m-%d %H:%M UTC")
+        if at.tzinfo is None
+        else (at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC"))
+    )
+
+
+def check_timer(
+    timer: Timer,
+    *,
+    anchor_at: datetime | None,
+    customer_waiting: bool,
+    active_since: datetime | None,
+    now: datetime,
+    resolved: bool,
+    merged: bool,
+    imported: bool,
+    ran: str | None,
+) -> TimerCheck:
+    """`customer_waiting`: the customer wrote after our last reply (why `our_reply` has
+    nothing to count from). `ran`: the state of this rule's run for the moment (done,
+    cancelled or failed), None when it has none."""
+    if resolved:
+        return TimerCheck(TimerState.ineligible, "The ticket is resolved.")
+    if merged:
+        return TimerCheck(TimerState.ineligible, "The ticket was merged into another one.")
+    if imported:
+        return TimerCheck(TimerState.ineligible, "Imported tickets never run timer rules.")
+    if anchor_at is None:
+        if timer.since is Anchor.our_reply:
+            reason = (
+                "The customer wrote after our last reply."
+                if customer_waiting
+                else "There is no reply from us to count from yet."
+            )
+        else:
+            reason = "No customer message is waiting for an answer."
+        return TimerCheck(TimerState.no_moment, reason)
+    due = due_at(anchor_at, timer)
+    if active_since is None:
+        return TimerCheck(TimerState.before_active, "The rule is switched off.", anchor_at, due)
+    if anchor_at < active_since:
+        return TimerCheck(
+            TimerState.before_active,
+            f"The rule only counts from moments on or after {_at(active_since)} (when it was "
+            f"switched on); this one is {_at(anchor_at)}.",
+            anchor_at, due,
+        )  # fmt: skip
+    if ran is not None:
+        said = "Already ran" if ran == "done" else f"Already handled ({ran})"
+        return TimerCheck(
+            TimerState.ran, f"{said} for this moment ({_at(anchor_at)}).", anchor_at, due
+        )
+    if now < due:
+        return TimerCheck(TimerState.not_due, f"Not due yet: due at {_at(due)}.", anchor_at, due)
+    return TimerCheck(TimerState.due, f"Due since {_at(due)}.", anchor_at, due)
+
+
+def timer_text(timer: Timer) -> str:
+    """`3 minutes after our last reply`, `1 day after the ticket was created`."""
+    amount = timer.amount
+    unit = timer.unit.value if amount != 1 else timer.unit.value[:-1]
+    joiner = "since" if timer.since is Anchor.created else "after"
+    return f"{amount} {unit} {joiner} {ANCHOR_TEXT[timer.since]}"
 
 
 # Conditions
@@ -203,6 +386,26 @@ class HasFollowers:
     value: bool
 
 
+class ReplyBy(StrEnum):
+    human = "human"
+    ai = "ai"
+
+
+@dataclass(frozen=True)
+class LastReplyBy:
+    """Who wrote our last public reply that is not automatic."""
+
+    by: frozenset[ReplyBy]
+
+
+@dataclass(frozen=True)
+class RuleRan:
+    """Time-passed rules only: that rule already ran on this ticket for the same moment."""
+
+    rule_id: UUID
+    negate: bool = False
+
+
 Condition = (
     TextContainsAny
     | ChannelIn
@@ -216,6 +419,8 @@ Condition = (
     | TimeSince
     | Snoozed
     | HasFollowers
+    | LastReplyBy
+    | RuleRan
 )
 
 
@@ -288,6 +493,7 @@ class Rule:
     event: Event
     conditions: tuple[Condition, ...]
     actions: tuple[Action, ...]
+    timer: Timer | None = None  # time_passed rules only
 
 
 @dataclass(frozen=True)
@@ -308,6 +514,11 @@ class Facts:
     created_at: datetime | None = None  # the ticket's
     last_customer_at: datetime | None = None
     last_agent_at: datetime | None = None
+    # Time-passed rules: the moment this run counts from, who wrote our last reply, and
+    # which of the rules `rule_ran` names already ran for that moment.
+    anchor_at: datetime | None = None
+    last_reply_by: ReplyBy | None = None
+    rules_ran: frozenset[UUID] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -439,13 +650,17 @@ def parse_condition(raw: Mapping[str, Any]) -> Condition:
         return Snoozed(_bool(raw, "value"))
     if kind == "has_followers":
         return HasFollowers(_bool(raw, "value"))
+    if kind == "last_reply_by":
+        return LastReplyBy(_enums(raw, "by", ReplyBy))
+    if kind == "rule_ran":
+        return RuleRan(_uuid(raw.get("rule_id"), "rule_id"), _flag(raw, "negate"))
     raise RuleError(f"A condition kind is one of: {', '.join(CONDITION_KINDS)}.")
 
 
 CONDITION_KINDS = (
     "text_contains_any", "channel_in", "to_address_contains", "status_in", "sentiment_in",
     "sla_in", "contact_field", "contact_vip", "contact_in_segment", "time_since", "snoozed",
-    "has_followers",
+    "has_followers", "last_reply_by", "rule_ran",
 )  # fmt: skip
 ACTION_KINDS = (
     "set_type", "set_team", "set_priority", "set_status", "add_tag", "snooze", "add_follower",
@@ -538,13 +753,17 @@ def parse_rule(
     event: str,
     conditions: Sequence[Mapping[str, Any]],
     actions: Sequence[Mapping[str, Any]],
+    timer: object = None,
 ) -> Rule:
     try:
         when = Event(event)
     except ValueError as exc:
-        raise RuleError(
-            "event is created, customer_replied, sla_breached or snooze_ended."
-        ) from exc
+        raise RuleError(f"event is {EVENTS_TEXT}.") from exc
+    if when is Event.time_passed and timer is None:
+        raise RuleError("A time_passed rule needs a `timer`.")
+    if when is not Event.time_passed and timer is not None:
+        raise RuleError("Only a time_passed rule has a `timer`.")
+    parsed_timer = parse_timer(timer) if timer is not None else None
     if not 1 <= len(conditions) <= MAX_PARTS:
         raise RuleError(f"A rule has 1-{MAX_PARTS} conditions.")
     if not 1 <= len(actions) <= MAX_PARTS:
@@ -557,7 +776,7 @@ def parse_rule(
         )
     parsed_conditions = tuple(parse_condition(c) for c in conditions)
     check_conditions(when, parsed_conditions)
-    return Rule(rule_id, name.strip(), when, parsed_conditions, parsed_actions)
+    return Rule(rule_id, name.strip(), when, parsed_conditions, parsed_actions, parsed_timer)
 
 
 def check_conditions(when: Event, conditions: Sequence[Condition]) -> None:
@@ -565,6 +784,14 @@ def check_conditions(when: Event, conditions: Sequence[Condition]) -> None:
     if when is Event.created and any(isinstance(c, SlaIn) for c in conditions):
         raise RuleError("A new ticket's SLA has only just started: use sla_in on a reply "
                         "or on sla_breached.")  # fmt: skip
+    if when is not Event.time_passed and any(isinstance(c, RuleRan) for c in conditions):
+        raise RuleError("rule_ran is only for time_passed rules (it asks about the same "
+                        "moment the timer counts from).")  # fmt: skip
+
+
+def rules_named(conditions: Sequence[Condition]) -> frozenset[UUID]:
+    """The rules `rule_ran` conditions ask about."""
+    return frozenset(c.rule_id for c in conditions if isinstance(c, RuleRan))
 
 
 def needs_sla(rules: Sequence[Rule]) -> bool:
@@ -610,6 +837,10 @@ def stored_condition(c: Condition) -> dict[str, Any]:
         return {"kind": "snoozed", "value": c.value}
     if isinstance(c, HasFollowers):
         return {"kind": "has_followers", "value": c.value}
+    if isinstance(c, LastReplyBy):
+        return {"kind": "last_reply_by", "by": sorted(x.value for x in c.by)}
+    if isinstance(c, RuleRan):
+        return {"kind": "rule_ran", "rule_id": str(c.rule_id), "negate": c.negate}
     return {"kind": "sentiment_in", "sentiments": sorted(x.value for x in c.sentiments)}
 
 
@@ -661,6 +892,10 @@ def matches(condition: Condition, facts: Facts, state: State) -> bool:
         return state.snoozed is condition.value
     if isinstance(condition, HasFollowers):
         return bool(state.followers) is condition.value
+    if isinstance(condition, LastReplyBy):
+        return facts.last_reply_by is not None and facts.last_reply_by in condition.by
+    if isinstance(condition, RuleRan):
+        return (condition.rule_id in facts.rules_ran) is not condition.negate
     return facts.sentiment is not None and facts.sentiment in condition.sentiments
 
 
@@ -876,6 +1111,15 @@ def why(condition: Condition, facts: Facts, state: State) -> str:
         return "the ticket is snoozed" if state.snoozed else "the ticket is not snoozed"
     if isinstance(condition, HasFollowers):
         return "the ticket has followers" if state.followers else "the ticket has no followers"
+    if isinstance(condition, LastReplyBy):
+        if facts.last_reply_by is None:
+            return "there is no reply from us yet"
+        who = "the AI" if facts.last_reply_by is ReplyBy.ai else "a person"
+        return f"our last reply was by {who}"
+    if isinstance(condition, RuleRan):
+        if condition.rule_id in facts.rules_ran:
+            return "that rule already ran for this moment"
+        return "that rule has not run for this moment"
     shown = _name(facts.sentiment) if facts.sentiment is not None else "unknown"
     return f"the sentiment is {shown}"
 
@@ -975,8 +1219,10 @@ def problems(
 ) -> list[str]:
     """What an Admin should fix: actions that point at a deleted type or team (and,
     given `known`, a member, webhook, segment or contact field that is gone)."""
-    return action_problems(rule.actions, types, teams, known) + (
-        condition_problems(rule.conditions, known) if known else []
+    return (
+        action_problems(rule.actions, types, teams, known)
+        + (condition_problems(rule.conditions, known) if known else [])
+        + (rule_ran_problems(rule, known.timers) if known else [])
     )
 
 
@@ -989,6 +1235,26 @@ class Known:
     webhooks: frozenset[UUID] = frozenset()
     segments: frozenset[UUID] = frozenset()
     fields: frozenset[str] = frozenset()
+    # The rules `rule_ran` names: what each counts from (None: not a time_passed rule).
+    timers: Mapping[UUID, Anchor | None] = field(default_factory=dict)
+
+
+def rule_ran_problems(rule: Rule, timers: Mapping[UUID, Anchor | None]) -> list[str]:
+    """A `rule_ran` must name another time_passed rule that counts from the same kind of
+    moment; otherwise it can never be true for the same moment."""
+    found = []
+    for c in rule.conditions:
+        if not isinstance(c, RuleRan):
+            continue
+        if c.rule_id == rule.id:
+            found.append("rule_ran can't name the rule itself.")
+        elif c.rule_id not in timers:
+            found.append("The rule its rule_ran condition names was deleted.")
+        elif timers[c.rule_id] is None:
+            found.append("The rule its rule_ran condition names is not a time_passed rule.")
+        elif rule.timer is not None and timers[c.rule_id] is not rule.timer.since:
+            found.append("The rule its rule_ran condition names counts from a different moment.")
+    return found
 
 
 def action_problems(

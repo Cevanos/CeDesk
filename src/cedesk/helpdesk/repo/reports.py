@@ -28,7 +28,7 @@ SELECT
     t.team_id, t.assignee_id,
     count(*) FILTER (WHERE t.status <> 'resolved') AS open,
     count(*) FILTER (WHERE t.status <> 'resolved' AND t.sla_due_at < :now
-                     AND NOT {_IMPORTED}) AS breaching,
+                     AND NOT ({_IMPORTED} AND t.sla_started_at IS NULL)) AS breaching,
     count(*) FILTER (WHERE {_CREATED}) AS created,
     count(*) FILTER (WHERE {_RESOLVED}) AS resolved,
     avg(extract(epoch FROM t.first_reply_at - t.created_at))

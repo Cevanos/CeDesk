@@ -42,6 +42,14 @@ class MailBackend(StrEnum):
     none = "none"  # drop every email
 
 
+class ImportLifecycle(StrEnum):
+    """What the import lifecycle sweep does (import plan Phase 2)."""
+
+    off = "off"
+    report = "report"  # logs and audits what it would close; deletes nothing
+    enforce = "enforce"  # closes due connections: credentials and uploaded files deleted
+
+
 class SmtpSecurity(StrEnum):
     starttls = "starttls"  # usually port 587
     ssl = "ssl"  # usually port 465
@@ -332,6 +340,121 @@ class Settings(BaseSettings):
     import_retry_max_seconds: float = Field(
         default=3600, gt=0, le=3600, description="The longest wait between import page tries."
     )
+    # Imports from uploaded export files (import plan Phase 1). Off by default: with it off,
+    # the upload routes answer 404 and nothing new is reachable. The numbers bound what one
+    # upload and the reading of its files may use; a bad combination stops the start.
+    import_file_uploads: bool = Field(
+        default=False,
+        description="Uploading export files to import (on/off). No format is offered yet.",
+    )
+    import_upload_part_bytes: int = Field(
+        default=8 * 1024 * 1024, ge=1024 * 1024, le=64 * 1024 * 1024,
+        description="Bytes in each uploaded part (the last part of a file is smaller).",
+    )  # fmt: skip
+    import_upload_max_bytes: int = Field(
+        default=20 * 1024**3, ge=1024 * 1024, le=1024**4,
+        description="All the files of one upload together.",
+    )  # fmt: skip
+    import_zip_max_members: int = Field(
+        default=250_000, ge=1, le=10_000_000, description="Members in one uploaded ZIP file."
+    )
+    import_zip_max_ratio: int = Field(
+        default=100, ge=1, le=10_000,
+        description="How much one ZIP member may expand (uncompressed / compressed).",
+    )  # fmt: skip
+    import_zip_max_uncompressed: int = Field(
+        default=50 * 1024**3, ge=1024 * 1024, le=10 * 1024**4,
+        description="What an upload's ZIP files may expand to, together.",
+    )  # fmt: skip
+    # How long import connections keep credentials and uploaded files (import plan Phase 2,
+    # L-2..L-6). `report` (the default) deletes nothing: switching to `enforce` is a separate
+    # operations decision. The sync warning must come before the sync maximum.
+    import_lifecycle: ImportLifecycle = Field(
+        default=ImportLifecycle.report,
+        description="off | report (log and audit what would be closed) | enforce (close it).",
+    )
+    import_unused_days: int = Field(
+        default=7, ge=1, le=365, description="A connection never run is closed after this."
+    )
+    import_upload_abandon_hours: int = Field(
+        default=48, ge=1, le=24 * 90,
+        description="An upload never completed is deleted this long after its last part.",
+    )  # fmt: skip
+    import_failed_keep_days: int = Field(
+        default=14, ge=1, le=365,
+        description="A failed run can be resumed this long; then its connection is closed.",
+    )  # fmt: skip
+    import_sync_stale_days: int = Field(
+        default=7, ge=1, le=365,
+        description="A sync with no successful look for this long is stopped.",
+    )  # fmt: skip
+    import_sync_warn_days: int = Field(
+        default=60, ge=1, le=3650, description="A sync is flagged this long after it started."
+    )
+    import_sync_max_days: int = Field(
+        default=90, ge=2, le=3650,
+        description="A sync is stopped this long after it started, unless an Admin extends it.",
+    )  # fmt: skip
+    # The Zendesk export importer (import plan Phase 3): imports a Zendesk full JSON export an
+    # Admin uploads, with no Zendesk credential. Off: its format can't be uploaded; the
+    # Zendesk API importer is unchanged either way.
+    import_zendesk_export: bool = Field(
+        default=False,
+        description="Offer the Zendesk export importer (uploaded Zendesk full JSON export).",
+    )
+    # The Intercom export importer (Intercom plan I-3): imports the conversation export an
+    # Admin downloads from Intercom's cloud-storage export, with no Intercom credential. Off:
+    # its format can't be uploaded; the Intercom API importer is unchanged either way.
+    import_intercom_export: bool = Field(
+        default=False,
+        description="Offer the Intercom export importer (uploaded Intercom cloud-storage export).",
+    )
+    # Gorgias plan G-4: the Gorgias export importer, ticket exports (CSV) a Gorgias Admin
+    # downloads, with no Gorgias credential. Off: its format can't be uploaded; the Gorgias API
+    # importer is unchanged either way.
+    import_gorgias_export: bool = Field(
+        default=False,
+        description="Offer the Gorgias export importer (uploaded Gorgias ticket export CSVs).",
+    )
+    # Help Scout import connect (remaining importers plan): CeDesk's own OAuth app at Help Scout,
+    # Your Profile > My apps; its redirect URL is
+    # <CEDESK_API_URL>/api/v1/imports/oauth/helpscout/callback. Both empty: an Admin connects
+    # Help Scout only the legacy way.
+    import_helpscout_client_id: str = Field(
+        default="",
+        description="CeDesk's Help Scout OAuth app's client id. Empty: Connect Help Scout with its "
+        "sign-in page is not offered.",
+    )
+    import_helpscout_client_secret: SecretStr | None = Field(
+        default=None,
+        description="CeDesk's Help Scout OAuth app's client secret. Needed with the client id.",
+    )
+    # HubSpot import connect (remaining importers plan): CeDesk's own OAuth app at HubSpot,
+    # a multi-account (public) app in a HubSpot developer account; redirect URL
+    # <CEDESK_API_URL>/api/v1/imports/oauth/hubspot/callback. Both empty: an Admin connects
+    # HubSpot only the legacy way.
+    import_hubspot_client_id: str = Field(
+        default="",
+        description="CeDesk's HubSpot OAuth app's client id. Empty: Connect HubSpot with its "
+        "sign-in page is not offered.",
+    )
+    import_hubspot_client_secret: SecretStr | None = Field(
+        default=None,
+        description="CeDesk's HubSpot OAuth app's client secret. Needed with the client id.",
+    )
+    # Zoho Desk import connect (remaining importers plan): CeDesk's own OAuth app at Zoho Desk,
+    # a server-based client in the Zoho API console with multi-DC on; redirect URI
+    # <CEDESK_API_URL>/api/v1/imports/oauth/zoho/callback. Both empty: an Admin connects Zoho
+    # Desk only the legacy way.
+    import_zoho_client_id: str = Field(
+        default="",
+        description="CeDesk's Zoho Desk OAuth app's client id. Empty: Connect Zoho Desk with its "
+        "sign-in page is not offered.",
+    )
+    import_zoho_client_secret: SecretStr | None = Field(
+        default=None,
+        description="CeDesk's Zoho Desk OAuth app's client secret. Needed with the client id.",
+    )
     # Push notifications to the mobile app (md P8), through Firebase Cloud Messaging (it
     # delivers to iPhones too, with the app's Apple key uploaded to Firebase). Both empty:
     # push is off, and nothing else changes.
@@ -480,6 +603,14 @@ class Settings(BaseSettings):
                 "CEDESK_MICROSOFT_CLIENT_ID and CEDESK_MICROSOFT_CLIENT_SECRET: set both, "
                 "or neither (Microsoft 365 off)"
             )
+        for source in ("helpscout", "hubspot", "zoho"):
+            client_id = getattr(self, f"import_{source}_client_id")
+            if bool(client_id) != bool(getattr(self, f"import_{source}_client_secret")):
+                name = f"CEDESK_IMPORT_{source.upper()}"
+                problems.append(
+                    f"{name}_CLIENT_ID and {name}_CLIENT_SECRET: set both, or neither "
+                    "(connect with its sign-in page off)"
+                )
         if bool(self.push_fcm_project_id) != bool(self.push_fcm_service_account):
             problems.append(
                 "CEDESK_PUSH_FCM_PROJECT_ID and CEDESK_PUSH_FCM_SERVICE_ACCOUNT: set both, "

@@ -140,6 +140,8 @@ async def test_the_link_is_wiped_from_the_queue_once_sent(
 ) -> None:
     w = await desk(client, app_sessionmaker)
     await forgot(client, w)
+    [queued] = await outbox(app_sessionmaker, w["ws"])
+    assert "#token=" in queued["body_text"] and "#token=" in queued["body_html"]
     sent: list[OutgoingEmail] = []
 
     class Catch:
@@ -151,6 +153,7 @@ async def test_the_link_is_wiped_from_the_queue_once_sent(
     assert len(sent) == 1 and "#token=" in sent[0].text
     [row] = await outbox(app_sessionmaker, w["ws"])
     assert (row["status"], row["body_text"]) == ("sent", "(removed after sending)")
+    assert row["body_html"] is None
 
 
 @pytest.fixture

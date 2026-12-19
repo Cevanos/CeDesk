@@ -1,0 +1,13 @@
+{"rules": [
+  {"id": 301, "name": "Nudge old open tickets", "active": true,
+   "conditions": [{"name": "condition_set_1", "match_type": "all", "properties": [
+     {"resource_type": "ticket", "field_name": "hours_since_created", "operator": "greater_than", "value": 48},
+     {"resource_type": "ticket", "field_name": "status", "operator": "in", "value": [2]}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "add_tag", "value": ["stale"]}]},
+  {"id": 302, "name": "Close pending", "active": true,
+   "conditions": [{"name": "condition_set_1", "match_type": "all", "properties": [
+     {"resource_type": "ticket", "field_name": "hours_since_pending", "operator": "greater_than", "value": 72}]}],
+   "operator": "condition_set_1",
+   "actions": [{"field_name": "status", "value": 5}]}
+]}

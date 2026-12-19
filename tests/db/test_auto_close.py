@@ -10,8 +10,11 @@ from uuid import UUID
 import pytest
 from httpx import AsyncClient
 
+from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import auto_close as rules
+from cedesk.helpdesk.repo import portal as portal_repo
 from cedesk.helpdesk.service.auto_close import close_workspace, run_auto_close
+from cedesk.helpdesk.service.automation import NO_EMAIL_LINE
 from tests.db.helpers import Sm, ok
 from tests.db.inbox_helpers import T, as_, audit, bell, desk, events, lines, sql, ticket
 
@@ -151,3 +154,62 @@ async def test_the_notice_goes_out_like_a_reply(client: AsyncClient, app_session
     assert rows[0][1].startswith("Hi Priya, closing this for now.")
     assert detail["status"] == "resolved"
     assert UUID(t)
+
+
+async def notice_ticket(client: AsyncClient, w: dict[str, Any], channel: str) -> str:
+    address = {"address": f"help@{w['slug']}.test", "name": "Acme help"}
+    ok(await client.post("/api/v1/email-addresses", headers=w["h"], json=address), 201)
+    await turn_on(client, w, notice="Hi {{customer.first_name}}, closing this for now.")
+    body = {"subject": "Torn shirt", "channel": channel, "assignee_id": w["ids"]["Neha"],
+            "contact": {"email": "priya@example.com", "name": "Priya Sharma"},
+            "description": "It arrived torn."}  # fmt: skip
+    t = ok(await client.post(T, headers=w["h"], json=body), 201)["id"]
+    ok(await client.patch(f"{T}/{t}", headers=w["h"], json={"status": "pending"}))
+    await sql(w["sm"], w["ws"], "UPDATE hd_message SET created_at = now() - "
+              "interval '4 days' WHERE ticket_id = :t", t=t)  # fmt: skip
+    await idle(client, w, t, 4)
+    return t
+
+
+async def notice_mail(w: dict[str, Any], t: str) -> list[Any]:
+    return await sql(w["sm"], w["ws"],
+                     "SELECT to_addresses, body_html, message_id FROM hd_email_out "
+                     "WHERE ticket_id = :t AND message_id IS NOT NULL", t=t)  # fmt: skip
+
+
+async def test_the_notice_on_a_portal_ticket_is_emailed_to_the_customer(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    w["sm"] = app_sessionmaker
+    t = await notice_ticket(client, w, "portal")
+    assert await close_workspace(app_sessionmaker, w["ws"], datetime.now(UTC)) == 1
+    [row] = await notice_mail(w, t)
+    assert row[0] == ["priya@example.com"] and "Reply by email" not in row[1]
+    async with workspace_session(app_sessionmaker, w["ws"]) as s:
+        assert await portal_repo.message_emailed(s, row[2])
+        assert not await portal_repo.message_emailed(s, UUID(int=1))
+
+
+async def test_the_notice_on_an_email_ticket_offers_reply_by_email(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    w["sm"] = app_sessionmaker
+    t = await notice_ticket(client, w, "email")
+    assert await close_workspace(app_sessionmaker, w["ws"], datetime.now(UTC)) == 1
+    [row] = await notice_mail(w, t)
+    assert f"mailto:help@{w['slug']}.test?subject=Re%3A" in row[1] and "Reply by email" in row[1]
+
+
+async def test_an_erased_customer_gets_no_notice_email_only_a_line(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    w["sm"] = app_sessionmaker
+    t = await notice_ticket(client, w, "portal")
+    await sql(app_sessionmaker, w["ws"], "UPDATE hd_contact SET erased_at = now() "
+              "WHERE id = (SELECT contact_id FROM hd_ticket WHERE id = :t)", t=t)  # fmt: skip
+    assert await close_workspace(app_sessionmaker, w["ws"], datetime.now(UTC)) == 1
+    assert await notice_mail(w, t) == []
+    assert NO_EMAIL_LINE in await lines(client, w, t)

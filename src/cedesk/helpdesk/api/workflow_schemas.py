@@ -18,8 +18,9 @@ ReplyText = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_BODY),
     Field(
-        description="The text. Placeholders such as {{customer.first_name}} are filled "
-        "when the reply is sent."
+        description="The text. Placeholders such as {{customer.first_name}} and "
+        "{{ticket.link}} (the customer's portal page for the ticket) are filled when the "
+        "reply is sent."
     ),
 ]
 
@@ -50,14 +51,36 @@ class SavedReplyOut(BaseModel):
 
 RuleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 RuleEvent = Annotated[
-    Literal["created", "customer_replied", "sla_breached", "snooze_ended"],
+    Literal["created", "customer_replied", "sla_breached", "snooze_ended", "time_passed"],
     Field(
         description="created: a new ticket. customer_replied: the customer wrote on an "
         "Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked "
         "once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the "
-        "worker reopened it. Agent edits never run rules."
+        "worker reopened it. time_passed: the rule's `timer` ran out (checked once a "
+        "minute; once per moment it counts from, as soon as the conditions match). Agent "
+        "edits never run rules."
     ),
 ]
+
+
+class RuleTimer(Body):
+    """A time_passed rule's clock."""
+
+    since: Literal["our_reply", "customer_message", "created"] = Field(
+        description="our_reply: our last public reply (a person's or the AI's; automatic "
+        "replies such as a rule's email never count) while the customer has not written "
+        "since. customer_message: the customer's message we have not answered. created: "
+        "when the ticket was made. Only moments on or after the rule was switched on count."
+    )
+    minutes: int = Field(
+        ge=1, le=525_600, description="How long, in minutes in all (1 minute to a year)."
+    )
+    unit: Literal["minutes", "hours", "days"] = Field(
+        default="minutes",
+        description="How the editor shows it; `minutes` must be whole units of it.",
+    )
+
+
 PerHour = Annotated[
     int,
     Field(
@@ -95,7 +118,12 @@ Conditions = Annotated[
         '{"kind": "contact_in_segment", "segment_ids": ["..."], "negate": false}; '
         '{"kind": "time_since", "of": "customer_reply", "op": "more_than", "minutes": 2880} '
         "(of: customer_reply or agent_reply); "
-        '{"kind": "snoozed", "value": true}; {"kind": "has_followers", "value": true}. '
+        '{"kind": "snoozed", "value": true}; {"kind": "has_followers", "value": true}; '
+        '{"kind": "last_reply_by", "by": ["human", "ai"]} (who wrote our last public reply '
+        "that is not automatic); "
+        '{"kind": "rule_ran", "rule_id": "...", "negate": false} (time_passed rules only: '
+        "that time_passed rule, counting from the same kind of moment, already ran on the "
+        "ticket for this same moment). "
         "GET /automation/catalog has each one's parameters.",
     ),
 ]
@@ -124,6 +152,9 @@ class RuleIn(Body):
     actions: Actions
     max_runs_per_hour: PerHour = 1000
     max_runs_per_day: PerDay = 10000
+    timer: RuleTimer | None = Field(
+        default=None, description="Required for time_passed, and only for it."
+    )
 
 
 class RulePatch(Body):
@@ -134,6 +165,11 @@ class RulePatch(Body):
     actions: Actions | None = None
     max_runs_per_hour: PerHour | None = None
     max_runs_per_day: PerDay | None = None
+    timer: RuleTimer | None = Field(
+        default=None,
+        description="Leave it out to keep it (it is dropped when the event stops being "
+        "time_passed); null removes it.",
+    )
 
 
 class RuleOut(BaseModel):
@@ -149,6 +185,14 @@ class RuleOut(BaseModel):
     )
     max_runs_per_hour: int
     max_runs_per_day: int
+    timer: dict[str, Any] | None = Field(
+        default=None, description="A time_passed rule's: since, minutes, unit."
+    )
+    active_since: datetime | None = Field(
+        default=None,
+        description="Read only. When it was last switched on (or its event or timer changed "
+        "while on). A time_passed rule only counts from moments on or after it.",
+    )
     created_at: datetime
     updated_at: datetime
 

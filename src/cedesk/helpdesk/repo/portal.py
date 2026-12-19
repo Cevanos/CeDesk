@@ -20,7 +20,8 @@ async def allowed_domains(session: AsyncSession) -> list[str]:
 async def settings_row(session: AsyncSession) -> RowMapping | None:
     result = await session.execute(
         text(
-            "SELECT s.allowed_domains, s.csat_survey, s.web_form, s.show_owner, s.updated_at, "
+            "SELECT s.allowed_domains, s.csat_survey, s.web_form, s.show_owner, s.customer_files, "
+            "s.updated_at, "
             "m.name AS updated_by_name "
             "FROM hd_portal_settings s LEFT JOIN member m ON m.id = s.updated_by"
         )
@@ -36,14 +37,17 @@ async def save_settings(
     web_form: bool,
     member_id: UUID,
     show_owner: bool = True,
+    customer_files: bool = True,
 ) -> None:
     await session.execute(
         text(
             "INSERT INTO hd_portal_settings (workspace_id, allowed_domains, csat_survey, "
-            "web_form, show_owner, updated_by) VALUES (:ws, :domains, :csat, :form, :owner, :by) "
+            "web_form, show_owner, customer_files, updated_by) "
+            "VALUES (:ws, :domains, :csat, :form, :owner, :files, :by) "
             "ON CONFLICT (workspace_id) DO UPDATE SET "
             "allowed_domains = EXCLUDED.allowed_domains, csat_survey = EXCLUDED.csat_survey, "
             "web_form = EXCLUDED.web_form, show_owner = EXCLUDED.show_owner, "
+            "customer_files = EXCLUDED.customer_files, "
             "updated_by = EXCLUDED.updated_by, "
             "updated_at = now()"
         ),
@@ -53,9 +57,34 @@ async def save_settings(
             "csat": csat_survey,
             "form": web_form,
             "owner": show_owner,
+            "files": customer_files,
             "by": member_id,
         },
     )
+
+
+async def customer_files_on(session: AsyncSession) -> bool:
+    result = await session.execute(
+        text("SELECT COALESCE((SELECT customer_files FROM hd_portal_settings), true)")
+    )
+    return bool(result.scalar_one())
+
+
+async def files_since(session: AsyncSession, contact_id: UUID, since: datetime) -> int:
+    """Files this customer sent on their messages since `since`. The first message of a
+    ticket carries no author contact, so it counts for the ticket's contact."""
+    result = await session.execute(
+        text(
+            "SELECT count(*) FROM hd_attachment f "
+            "JOIN hd_message m ON m.workspace_id = f.workspace_id AND m.id = f.message_id "
+            "JOIN hd_ticket t ON t.workspace_id = m.workspace_id AND t.id = m.ticket_id "
+            "WHERE f.created_at > :since AND m.kind = 'customer' AND "
+            "(m.author_contact_id = :contact OR "
+            "(m.author_contact_id IS NULL AND t.contact_id = :contact))"
+        ),
+        {"contact": contact_id, "since": since},
+    )
+    return int(result.scalar_one())
 
 
 async def web_form_on(session: AsyncSession) -> bool:
@@ -355,6 +384,14 @@ async def visible_attachment(
 async def notice_queued(session: AsyncSession, header_id: str) -> bool:
     result = await session.execute(
         text("SELECT 1 FROM hd_email_out WHERE header_message_id = :id"), {"id": header_id}
+    )
+    return result.first() is not None
+
+
+async def message_emailed(session: AsyncSession, message_id: UUID) -> bool:
+    """An email was queued for this message (its text goes by email, so no notice)."""
+    result = await session.execute(
+        text("SELECT 1 FROM hd_email_out WHERE message_id = :id LIMIT 1"), {"id": message_id}
     )
     return result.first() is not None
 

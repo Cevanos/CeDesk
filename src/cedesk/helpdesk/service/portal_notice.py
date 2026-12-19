@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import portal as rules
 from cedesk.helpdesk.domain.tickets import label
@@ -45,6 +46,8 @@ class PortalNoticeHandler:
             ticket = await ticket_repo.ticket_detail(s, ticket_id)
             if ticket is None or ticket["channel"] != "portal":
                 return
+            if await repo.message_emailed(s, UUID(str(info["id"]))):
+                return
             sender = await system_route(s, self._fallback)
             if sender is None:
                 logger.warning(
@@ -65,6 +68,13 @@ class PortalNoticeHandler:
             author = info.get("author_member_id")
             member = await ticket_repo.member_brief(s, UUID(str(author))) if author else None
             ticket_label = label(int(ticket["number"]))
+            text = rules.notice_email(
+                str(ticket["contact_name"]),
+                str(member["name"]) if member else "An agent",
+                str(workspace["name"]),
+                ticket_label,
+                rules.ticket_link(self._base_url, str(workspace["slug"]), ticket_id),
+            )
             await email_repo.enqueue(
                 s,
                 ws,
@@ -78,12 +88,9 @@ class PortalNoticeHandler:
                 to=[str(ticket["contact_email"])],
                 cc=[],
                 subject=rules.notice_subject(ticket_label, str(ticket["subject"])),
-                body=rules.notice_email(
-                    str(ticket["contact_name"]),
-                    str(member["name"]) if member else "An agent",
-                    str(workspace["name"]),
-                    ticket_label,
-                    rules.ticket_link(self._base_url, str(workspace["slug"]), ticket_id),
+                body=text,
+                body_html=layout.render_card(
+                    brand=str(workspace["name"]), tag=ticket_label, text=text
                 ),
                 header_message_id=header_id,
                 in_reply_to=None,

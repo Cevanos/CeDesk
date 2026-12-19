@@ -12,7 +12,7 @@ Row = RowMapping
 
 _REPLY = (
     "SELECT o.id, o.ticket_id, o.message_id, o.status, o.from_address, o.from_name, "
-    "o.to_addresses, o.cc_addresses, o.subject, o.body_text, o.header_message_id, "
+    "o.to_addresses, o.cc_addresses, o.subject, o.body_text, o.body_html, o.header_message_id, "
     "o.in_reply_to, o.references_ids, o.reply_to, o.via, o.provider_id, o.bounced_address "
     "FROM hd_email_out o "
 )
@@ -90,6 +90,7 @@ def copy_values(row: Row) -> dict[str, Any]:
         "from_name": row["from_name"],
         "subject": row["subject"],
         "body": row["body_text"],
+        "body_html": row["body_html"],
         "in_reply_to": row["in_reply_to"],
         "references": list(row["references_ids"] or []),
         "reply_to": row["reply_to"],

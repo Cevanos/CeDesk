@@ -44,7 +44,7 @@ Under **Who can sign in**, add email domains such as acme.com to allow only peop
 
 ## Turn features on or off
 
-Under **Features**, switch **CSAT survey** and **Web form** on or off, then select **Save changes**.
+Under **Features**, switch **CSAT survey**, **Web form** and **Customers can attach files** on or off, then select **Save changes**. With files on, customers can attach up to 5 files (10 MB each, 20 MB together) to a reply or a new ticket. Programs and scripts such as .exe and .js are refused. A customer can send up to 30 files an hour. Their files appear on the ticket like files sent by email, and a reply with a file reopens a resolved ticket even when it only says thanks.
 
 ## Check it worked
 

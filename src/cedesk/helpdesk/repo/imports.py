@@ -62,7 +62,7 @@ async def insert_connection(
 
 _CONNECTION = (
     "SELECT id, workspace_id, source, label, settings, credentials_sealed, credentials_hint, "
-    "state, created_by, created_at FROM hd_import_connection WHERE id = :id"
+    "state, created_by, created_at, updated_at FROM hd_import_connection WHERE id = :id"
 )
 _CONNECTION_LOCKED = _CONNECTION + " FOR UPDATE"
 
@@ -106,6 +106,149 @@ async def replace_credentials(
         {"id": connection_id, "sealed": sealed, "hint": hint},
     )
     return result.first() is not None
+
+
+# Uploaded export files (import plan Phase 1): the upload lives in `settings` (jsonb)
+
+
+async def open_connections(session: AsyncSession) -> list[UUID]:
+    """Ids of the workspace's connections that are not closed (import plan Phase 2)."""
+    result = await session.execute(
+        text("SELECT id FROM hd_import_connection WHERE state <> 'closed' ORDER BY created_at")
+    )
+    return [r[0] for r in result]
+
+
+_CONNECTION_RUNS = (
+    "SELECT id, state, sync_on, last_sync_at, next_run_at, lease_until, started_at, "
+    "finished_at FROM hd_import_run WHERE connection_id = :c ORDER BY started_at DESC, id DESC"
+)
+_CONNECTION_RUNS_LOCKED = _CONNECTION_RUNS + " FOR UPDATE NOWAIT"
+
+
+async def connection_runs(
+    session: AsyncSession, connection_id: UUID, *, lock: bool = False
+) -> list[Row]:
+    """A connection's runs, newest first. `lock`: each run row is held until the transaction
+    ends, so no worker can claim one meanwhile (claims skip locked rows); NOWAIT: a row
+    someone else holds raises `LockNotAvailable` (55P03) at once instead of waiting."""
+    result = await session.execute(
+        text(_CONNECTION_RUNS_LOCKED if lock else _CONNECTION_RUNS), {"c": connection_id}
+    )
+    return list(result.mappings())
+
+
+async def connection_nowait(session: AsyncSession, connection_id: UUID) -> Row | None:
+    """The connection locked, or 55P03 at once when someone else holds it (the lifecycle
+    sweep never waits: a busy connection is looked at again next pass)."""
+    result = await session.execute(text(_CONNECTION + " FOR UPDATE NOWAIT"), {"id": connection_id})
+    return result.mappings().first()
+
+
+async def add_sync_extension(session: AsyncSession, connection_id: UUID) -> int | None:
+    """One more 30-day extension of the connection's sync; the new count (None: closed)."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_import_connection SET settings = jsonb_set(settings, '{lifecycle}', "
+            "coalesce(settings->'lifecycle', '{}'::jsonb) || jsonb_build_object("
+            "'sync_extensions', coalesce((settings->'lifecycle'->>'sync_extensions')::int, 0) + 1"
+            ")), updated_at = now() WHERE id = :id AND state = 'connected' "
+            "RETURNING (settings->'lifecycle'->>'sync_extensions')::int"
+        ),
+        {"id": connection_id},
+    )
+    found = result.first()
+    return None if found is None else int(found[0])
+
+
+async def reported_since(
+    session: AsyncSession, connection_id: UUID, action: str, since: datetime
+) -> bool:
+    """Whether the sweep already wrote this report for this connection since `since` (report
+    mode and sync warnings are audited once a day, not every pass)."""
+    result = await session.execute(
+        text(
+            "SELECT 1 FROM hd_audit WHERE area = 'imports' AND action = :action AND at >= :since "
+            "AND detail->>'connection_id' = :c LIMIT 1"
+        ),
+        {"action": action, "since": since, "c": str(connection_id)},
+    )
+    return result.first() is not None
+
+
+async def put_settings(
+    session: AsyncSession, connection_id: UUID, settings: Mapping[str, Any]
+) -> bool:
+    """The whole `settings` of an open connection (an upload completed or checked). False
+    when it was closed meanwhile."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_import_connection SET settings = CAST(:settings AS jsonb), "
+            "updated_at = now() WHERE id = :id AND state = 'connected' RETURNING id"
+        ),
+        {"id": connection_id, "settings": json.dumps(dict(settings))},
+    )
+    return result.first() is not None
+
+
+async def claim_upload_check(session: AsyncSession, now: str, lease_until: str) -> UUID | None:
+    """An upload waiting for the worker's check (1.F1) whose lease ran out, leased until
+    `lease_until` so one worker checks it (ISO times in UTC compare as text)."""
+    found = await session.execute(
+        text(
+            "SELECT id FROM hd_import_connection WHERE state = 'connected' "
+            "AND settings->>'mode' = 'export' AND settings->'upload'->>'state' = 'checking' "
+            "AND COALESCE(settings->'upload'->'check'->>'lease_until', '') < :now "
+            "ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED"
+        ),
+        {"now": now},
+    )
+    row = found.first()
+    if row is None:
+        return None
+    await session.execute(
+        text(
+            "UPDATE hd_import_connection SET settings = jsonb_set(jsonb_set(settings, "
+            "'{upload,check,lease_until}', to_jsonb(CAST(:lease AS text))), "
+            "'{upload,check,attempts}', to_jsonb(COALESCE("
+            "(settings->'upload'->'check'->>'attempts')::int, 0) + 1)) WHERE id = :id"
+        ),
+        {"id": row[0], "lease": lease_until},
+    )
+    return UUID(str(row[0]))
+
+
+async def set_part(
+    session: AsyncSession, connection_id: UUID, file_index: int, n: int, sha256: str, at: str
+) -> bool:
+    """Notes part `n` of file `file_index` as received with this SHA-256, and when. Only
+    while the upload is still receiving."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_import_connection SET settings = jsonb_set(jsonb_set(settings, "
+            "ARRAY['files', CAST(:i AS text), 'received', CAST(:n AS text)], to_jsonb("
+            "CAST(:sha AS text))), '{upload,last_part_at}', to_jsonb(CAST(:at AS text))), "
+            "updated_at = now() WHERE id = :id AND state = 'connected' "
+            "AND settings->>'mode' = 'export' AND settings->'upload'->>'state' = 'receiving' "
+            "RETURNING id"
+        ),
+        {"id": connection_id, "i": str(file_index), "n": str(n), "sha": sha256, "at": at},
+    )
+    return result.first() is not None
+
+
+async def drop_part(session: AsyncSession, connection_id: UUID, file_index: int, n: int) -> None:
+    """Forgets a received part (two different contents were sent for it at once: neither is
+    trusted, and the uploader sends it again)."""
+    await session.execute(
+        text(
+            "UPDATE hd_import_connection SET settings = settings #- "
+            "ARRAY['files', CAST(:i AS text), 'received', CAST(:n AS text)], updated_at = now() "
+            "WHERE id = :id AND settings->>'mode' = 'export' "
+            "AND settings->'upload'->>'state' = 'receiving'"  # never once checking/complete
+        ),
+        {"id": connection_id, "i": str(file_index), "n": str(n)},
+    )
 
 
 # Runs
@@ -167,6 +310,20 @@ async def claim_due(session: AsyncSession, now: datetime, lease_until: datetime)
         {"now": now, "lease": lease_until},
     )
     return result.mappings().first()
+
+
+async def has_due(session: AsyncSession, now: datetime) -> bool:
+    """Whether the workspace has an import or a sync look that `claim_due` or `claim_sync`
+    would take now."""
+    result = await session.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM hd_import_run WHERE (state IN ('queued', 'running') "
+            "OR (state = 'done' AND sync_on)) AND next_run_at <= :now "
+            "AND (lease_until IS NULL OR lease_until <= :now))"
+        ),
+        {"now": now},
+    )
+    return bool(result.scalar_one())
 
 
 async def syncing_run(session: AsyncSession, connection_id: UUID) -> Row | None:
@@ -269,11 +426,13 @@ async def sync_error(
     session: AsyncSession, run_id: UUID, *, next_run_at: datetime, error: str, token: UUID
 ) -> None:
     """A sync pass that could not finish: the run stays syncing and is tried again later,
-    with a fresh count of tries."""
+    with a fresh count of tries and no streak of rate-limit refusals (the next pass waits out
+    its first refusal as any pass does, not stopping at once on the old streak)."""
     await _owned(
         session,
         "UPDATE hd_import_run SET lease_until = NULL, lease_token = NULL, next_run_at = :at, "
-        "last_error = :error, retry_attempts = 0 WHERE id = :id",
+        "last_error = :error, retry_attempts = 0, "
+        "cursor = coalesce(cursor, '{}'::jsonb) - 'rate_limited_since' WHERE id = :id",
         {"id": run_id, "at": next_run_at, "error": error[:500], "token": token},
     )
 
@@ -302,6 +461,48 @@ async def stop_sync(session: AsyncSession, run_id: UUID) -> str | None:
     )
     found = result.first()
     return str(found[0]) if found is not None else None
+
+
+async def still_syncing(session: AsyncSession, run_id: UUID, *, token: UUID) -> bool:
+    """Whether a run this worker holds is still syncing, read with the row locked until the
+    transaction ends: a stop either committed before (False) or waits for this transaction.
+    `LeaseLost` when the run no longer carries the worker's token."""
+    result = await session.execute(
+        text(
+            "SELECT sync_on FROM hd_import_run WHERE id = :id AND lease_token = :token FOR UPDATE"
+        ),
+        {"id": run_id, "token": token},
+    )
+    found = result.first()
+    if found is None:
+        raise LeaseLost("Another worker has taken this import run.")
+    return bool(found[0])
+
+
+async def add_losses(
+    session: AsyncSession, run_id: UUID, losses: Mapping[str, int], *, token: UUID
+) -> None:
+    """Adds `losses` to the run's `counts.losses`, in the caller's transaction (what a run's
+    plan counted, kept with the plan). Only by the worker that holds the run."""
+    if not losses:
+        return
+    result = await session.execute(
+        text("SELECT counts FROM hd_import_run WHERE id = :id AND lease_token = :token FOR UPDATE"),
+        {"id": run_id, "token": token},
+    )
+    found = result.first()
+    if found is None:
+        raise LeaseLost("Another worker has taken this import run.")
+    counts = dict(found[0] or {})
+    total = {k: int(v) for k, v in (counts.get("losses") or {}).items() if isinstance(v, int)}
+    for key, n in losses.items():
+        total[key] = total.get(key, 0) + int(n)
+    counts["losses"] = total
+    await _owned(
+        session,
+        "UPDATE hd_import_run SET counts = CAST(:counts AS jsonb) WHERE id = :id",
+        {"id": run_id, "counts": json.dumps(counts), "token": token},
+    )
 
 
 async def save_progress(
@@ -345,15 +546,35 @@ async def release(
     )
 
 
+async def rate_limit_streak(session: AsyncSession, run_id: UUID, *, token: UUID) -> datetime:
+    """When the run's current streak of rate-limit refusals began, noted now if it is the
+    first. Kept in the cursor (`rate_limited_since`), so the next saved page (which writes a
+    new cursor) ends the streak. Only by the worker that holds the run (`LeaseLost`
+    otherwise)."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_import_run SET cursor = jsonb_set(coalesce(cursor, '{}'::jsonb), "
+            "'{rate_limited_since}', coalesce(cursor->'rate_limited_since', to_jsonb(now()))) "
+            "WHERE id = :id AND lease_token = :token RETURNING cursor->>'rate_limited_since'"
+        ),
+        {"id": run_id, "token": token},
+    )
+    found = result.first()
+    if found is None:
+        raise LeaseLost("Another worker has taken this import run.")
+    return datetime.fromisoformat(str(found[0]))
+
+
 async def resume(session: AsyncSession, run_id: UUID) -> bool:
     """A failed run is queued again where it stopped: its cursor, counts, options, sync
-    setting and start time stay; its tries start from 0. Only from `failed` and with no live
-    lease, in one statement, so two resumes (or a worker) can't both take it. False when the
-    run was not failed any more."""
+    setting and start time stay; its tries start from 0, and so does any streak of rate-limit
+    refusals. Only from `failed` and with no live lease, in one statement, so two resumes (or
+    a worker) can't both take it. False when the run was not failed any more."""
     result = await session.execute(
         text(
             "UPDATE hd_import_run SET state = 'queued', next_run_at = now(), lease_until = NULL, "
-            "lease_token = NULL, finished_at = NULL, last_error = NULL, retry_attempts = 0 "
+            "lease_token = NULL, finished_at = NULL, last_error = NULL, retry_attempts = 0, "
+            "cursor = coalesce(cursor, '{}'::jsonb) - 'rate_limited_since' "
             "WHERE id = :id AND state = 'failed' "
             "AND (lease_until IS NULL OR lease_until <= now()) RETURNING id"
         ),
@@ -385,15 +606,24 @@ async def retry_later(
 
 
 async def finish(
-    session: AsyncSession, run_id: UUID, *, state: str, token: UUID, error: str | None = None
+    session: AsyncSession,
+    run_id: UUID,
+    *,
+    state: str,
+    token: UUID,
+    error: str | None = None,
+    counts: Mapping[str, Any] | None = None,
 ) -> None:
+    """Ends the run; `counts`, when given, replace its counts (what the last slice learned
+    after its last page, such as the source's counts asked again)."""
     await _owned(
         session,
         "UPDATE hd_import_run SET state = :state, lease_until = NULL, lease_token = NULL, "
-        "finished_at = now(), last_error = :error, retry_attempts = 0 WHERE id = :id",
+        "finished_at = now(), last_error = :error, retry_attempts = 0, "
+        "counts = COALESCE(CAST(:counts AS jsonb), counts) WHERE id = :id",
         {
             "id": run_id, "state": state, "error": error[:500] if error else None,
-            "token": token,
+            "token": token, "counts": None if counts is None else json.dumps(dict(counts)),
         },
     )  # fmt: skip
 
@@ -546,27 +776,118 @@ async def ticket_ids_by_source(
     return {str(r[0]): UUID(str(r[1])) for r in result.all()}
 
 
-async def message_keys(
+async def ticket_contacts(session: AsyncSession, ticket_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    """Each ticket's contact."""
+    if not ticket_ids:
+        return {}
+    result = await session.execute(
+        text("SELECT id, contact_id FROM hd_ticket WHERE id = ANY(:ids)"),
+        {"ids": list(ticket_ids)},
+    )
+    return {UUID(str(r[0])): UUID(str(r[1])) for r in result.all() if r[1] is not None}
+
+
+async def ticket_addresses(
     session: AsyncSession, ticket_ids: Sequence[UUID]
-) -> dict[UUID, tuple[set[str], set[tuple[str, int]]]]:
-    """Per ticket, which messages it already has: the source ids kept as `channel_message_id`,
-    and (kind, whole second) for every message, to tell apart those that had no source id."""
-    out: dict[UUID, tuple[set[str], set[tuple[str, int]]]] = {t: (set(), set()) for t in ticket_ids}
+) -> dict[UUID, set[str]]:
+    """Each ticket's customer addresses: its contact's email and the contact's other ones."""
+    out: dict[UUID, set[str]] = {t: set() for t in ticket_ids}
     if not ticket_ids:
         return out
     result = await session.execute(
         text(
-            "SELECT ticket_id, channel_message_id, kind, created_at FROM hd_message "
-            "WHERE ticket_id = ANY(:ids)"
+            "SELECT t.id, c.email FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id "
+            "WHERE t.id = ANY(:ids) UNION ALL "
+            "SELECT t.id, a.email FROM hd_ticket t "
+            "JOIN hd_contact_alias a ON a.contact_id = t.contact_id WHERE t.id = ANY(:ids)"
         ),
         {"ids": list(ticket_ids)},
     )
-    for ticket_id, channel_id, kind, created in result.all():
-        ids, stamps = out[UUID(str(ticket_id))]
+    for ticket_id, email in result.all():
+        if email:
+            out.setdefault(UUID(str(ticket_id)), set()).add(str(email).lower())
+    return out
+
+
+Stamp = tuple[str, int]  # a message's (kind, whole second)
+# (source ids, every (kind, second), how many id-less imported messages each (kind, second) has)
+MessageKeys = tuple[set[str], set[Stamp], dict[Stamp, int]]
+
+
+async def message_keys(
+    session: AsyncSession, ticket_ids: Sequence[UUID]
+) -> dict[UUID, MessageKeys]:
+    """Per ticket, which messages it already has: the source ids kept as `channel_message_id`,
+    (kind, whole second) for every message, to tell apart those that had no source id, and
+    how many messages of each (kind, second) an import kept without one. Those are the ones
+    with no CeDesk author: a note or reply an agent wrote here has one, so it is never taken
+    for a source message."""
+    out: dict[UUID, MessageKeys] = {t: (set(), set(), {}) for t in ticket_ids}
+    if not ticket_ids:
+        return out
+    result = await session.execute(
+        text(
+            "SELECT ticket_id, channel_message_id, kind, created_at, author_member_id "
+            "FROM hd_message WHERE ticket_id = ANY(:ids)"
+        ),
+        {"ids": list(ticket_ids)},
+    )
+    for ticket_id, channel_id, kind, created, author in result.all():
+        ids, stamps, bare = out[UUID(str(ticket_id))]
+        stamp = (str(kind), int(created.timestamp()))
         if channel_id:
             ids.add(str(channel_id))
-        stamps.add((str(kind), int(created.timestamp())))
+        elif author is None:
+            bare[stamp] = bare.get(stamp, 0) + 1
+        stamps.add(stamp)
     return out
+
+
+async def adopt_message_id(
+    session: AsyncSession, ticket_id: UUID, stamp: Stamp, external_id: str
+) -> None:
+    """Gives one message of the ticket an import kept without a source id (no CeDesk author),
+    of this (kind, second), the source id it is now read with, unless the ticket already has
+    a message with that id."""
+    kind, second = stamp
+    await session.execute(
+        text(
+            "UPDATE hd_message SET channel_message_id = :ext WHERE id = (SELECT id FROM "
+            "hd_message WHERE ticket_id = :t AND kind = :kind AND channel_message_id IS NULL "
+            "AND author_member_id IS NULL "
+            "AND CAST(floor(extract(epoch FROM created_at)) AS bigint) = CAST(:second AS bigint) "
+            "ORDER BY created_at, id "
+            "LIMIT 1) AND NOT EXISTS (SELECT 1 FROM hd_message WHERE ticket_id = :t "
+            "AND channel_message_id = :ext)"
+        ),
+        {"t": ticket_id, "kind": kind, "second": second, "ext": external_id[:200]},
+    )
+
+
+MERGE_HOPS_MAX = 10  # a merged ticket's chain of merges is followed this far
+
+
+async def merge_survivors(session: AsyncSession, ticket_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    """For each of these tickets that was merged into another in CeDesk, the ticket it lives
+    on as now: its merge followed through later merges, at most `MERGE_HOPS_MAX` hops. A
+    chain that loops, or runs longer, is left out (the ticket is then treated as unmerged)."""
+    if not ticket_ids:
+        return {}
+    result = await session.execute(
+        text(
+            "WITH RECURSIVE chain(start, at, hops, path) AS ("
+            "SELECT id, merged_into_id, 1, ARRAY[id] FROM hd_ticket "
+            "WHERE id = ANY(:ids) AND merged_into_id IS NOT NULL "
+            "UNION ALL SELECT c.start, t.merged_into_id, c.hops + 1, c.path || t.id "
+            "FROM chain c JOIN hd_ticket t ON t.id = c.at "
+            "WHERE t.merged_into_id IS NOT NULL AND NOT t.id = ANY(c.path) "
+            "AND c.hops < :max) "
+            "SELECT c.start, c.at FROM chain c JOIN hd_ticket t ON t.id = c.at "
+            "WHERE t.merged_into_id IS NULL AND NOT c.at = ANY(c.path)"
+        ),
+        {"ids": list(ticket_ids), "max": MERGE_HOPS_MAX},
+    )
+    return {UUID(str(start)): UUID(str(at)) for start, at in result.all()}
 
 
 async def ticket_count(session: AsyncSession, source: str) -> int:
@@ -679,7 +1000,7 @@ async def current(session: AsyncSession, ticket_id: UUID) -> Row:
     result = await session.execute(
         text(
             "SELECT status, priority, resolved_at, assignee_id, team_id, tags, subject, "
-            "fields FROM hd_ticket WHERE id = :id FOR UPDATE"
+            "fields, contact_id FROM hd_ticket WHERE id = :id FOR UPDATE"
         ),
         {"id": ticket_id},
     )
@@ -707,6 +1028,18 @@ async def put_seen(
     )
 
 
+async def note_linked(session: AsyncSession, ticket_id: UUID, external_id: str) -> None:
+    """Records on the other ticket too that the pair was linked."""
+    await session.execute(
+        text(
+            "UPDATE hd_import_seen SET seen = jsonb_set(seen, '{linked}', "
+            "(seen -> 'linked') || to_jsonb(CAST(:x AS text))) "
+            "WHERE ticket_id = :id AND seen ? 'linked' AND NOT (seen -> 'linked') ? :x"
+        ),
+        {"id": ticket_id, "x": external_id},
+    )
+
+
 async def apply_changes(
     session: AsyncSession,
     ticket_id: UUID,
@@ -729,6 +1062,13 @@ async def apply_changes(
         text("UPDATE hd_ticket SET " + ", ".join(sets) + " WHERE id = :id"),  # noqa: S608
         values,
     )
+
+
+async def has_csat(session: AsyncSession, ticket_id: UUID) -> bool:
+    result = await session.execute(
+        text("SELECT EXISTS (SELECT 1 FROM hd_csat WHERE ticket_id = :id)"), {"id": ticket_id}
+    )
+    return bool(result.scalar_one())
 
 
 async def contact_since(session: AsyncSession, contact_id: UUID, at: datetime) -> None:
@@ -757,7 +1097,15 @@ async def insert_csat(
         text(
             "INSERT INTO hd_csat (workspace_id, ticket_id, contact_id, score, comment, source, "
             "rated_at) VALUES (:ws, :ticket, :contact, :score, :comment, :source, :at) "
-            "ON CONFLICT (workspace_id, ticket_id) DO NOTHING"
+            "ON CONFLICT (workspace_id, ticket_id) DO UPDATE SET score = EXCLUDED.score, "
+            "comment = EXCLUDED.comment, rated_at = EXCLUDED.rated_at "
+            # Only this source's own rating, and only when it changed: never a customer's.
+            # One of an erased customer is left as the erase left it.
+            "WHERE hd_csat.source = EXCLUDED.source AND (hd_csat.score, hd_csat.comment) "
+            "IS DISTINCT FROM (EXCLUDED.score, EXCLUDED.comment) "
+            "AND NOT EXISTS (SELECT 1 FROM hd_contact c WHERE c.erased_at IS NOT NULL "
+            "AND (c.id = hd_csat.contact_id OR c.id = "
+            "(SELECT t.contact_id FROM hd_ticket t WHERE t.id = hd_csat.ticket_id)))"
         ),
         {
             "ws": workspace_id, "ticket": ticket_id, "contact": contact_id, "score": score,
@@ -791,6 +1139,11 @@ async def insert_category(
     return UUID(str(result.scalar_one()))
 
 
+def _seo(value: str | None, limit: int) -> str | None:
+    text_ = " ".join((value or "").split())[:limit].strip()
+    return text_ or None
+
+
 async def insert_article(
     session: AsyncSession,
     workspace_id: UUID,
@@ -804,17 +1157,21 @@ async def insert_article(
     updated_by: UUID | None,
     published_at: datetime | None = None,
     updated_at: datetime | None = None,
+    meta_title: str | None = None,
+    meta_description: str | None = None,
 ) -> UUID | None:
     """None when this source article is already here (its source index said so). The
-    source's own dates when it gives them (P2-28); otherwise now."""
+    source's own dates when it gives them (P2-28); otherwise now. `meta_title` and
+    `meta_description`: the source's SEO text (cut to what the columns hold)."""
     result = await session.execute(
         text(
             "INSERT INTO hd_article (workspace_id, category_id, title, body, status, source, "
-            "source_id, updated_by, published_at, created_at, updated_at) VALUES (:ws, :cat, "
-            ":title, :body, :status, :source, :sid, :by, "
+            "source_id, updated_by, published_at, created_at, updated_at, meta_title, "
+            "meta_description) VALUES (:ws, :cat, :title, :body, :status, :source, :sid, :by, "
             "CASE WHEN :published THEN COALESCE(CAST(:pub AS timestamptz), now()) END, "
             "COALESCE(CAST(:pub AS timestamptz), CAST(:upd AS timestamptz), now()), "
-            "COALESCE(CAST(:upd AS timestamptz), CAST(:pub AS timestamptz), now())) "
+            "COALESCE(CAST(:upd AS timestamptz), CAST(:pub AS timestamptz), now()), "
+            ":meta_title, :meta_description) "
             "ON CONFLICT (workspace_id, source, source_id) WHERE source IS NOT NULL "
             "DO NOTHING RETURNING id"
         ),
@@ -822,7 +1179,8 @@ async def insert_article(
             "ws": workspace_id, "cat": category_id, "title": title, "body": body,
             "status": "published" if published else "draft", "published": published,
             "source": source, "sid": source_id, "by": updated_by, "pub": published_at,
-            "upd": updated_at,
+            "upd": updated_at, "meta_title": _seo(meta_title, 120),
+            "meta_description": _seo(meta_description, 320),
         },
     )  # fmt: skip
     value = result.scalar_one_or_none()
@@ -1108,3 +1466,126 @@ async def cedesk_fields(session: AsyncSession) -> list[dict[str, str]]:
         )
     )
     return [{"key": str(r[0]), "label": str(r[1]), "kind": str(r[2])} for r in result.all()]
+
+
+# One account per source (import plan Phase 3: the Zendesk export importer's guard)
+
+
+async def lock_source_accounts(session: AsyncSession, workspace_id: UUID, source: str) -> None:
+    """Serialises the account check of one source in one workspace until the transaction
+    ends, so two runs of different accounts can't both pass it at once."""
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": f"{workspace_id}:import-account:{source}"},
+    )
+
+
+async def connections_with_runs(
+    session: AsyncSession, source: str, *, other_than: UUID
+) -> list[Row]:
+    """The workspace's connections of `source` (closed ones too) that have ever had a run:
+    the ones whose data may be in CeDesk."""
+    result = await session.execute(
+        text(
+            "SELECT c.id, c.settings, c.state FROM hd_import_connection c "
+            "WHERE c.source = :source AND c.id <> :other AND EXISTS "
+            "(SELECT 1 FROM hd_import_run r WHERE r.connection_id = c.id) "
+            "ORDER BY c.created_at"
+        ),
+        {"source": source, "other": other_than},
+    )
+    return list(result.mappings().all())
+
+
+async def busy_connections(session: AsyncSession, source: str, *, other_than: UUID) -> int:
+    """How many other connections of `source` in the workspace have a run queued or
+    running."""
+    result = await session.execute(
+        text(
+            "SELECT count(DISTINCT r.connection_id) FROM hd_import_run r "
+            "JOIN hd_import_connection c ON c.id = r.connection_id "
+            "WHERE c.source = :source AND c.id <> :other AND r.state IN ('queued', 'running')"
+        ),
+        {"source": source, "other": other_than},
+    )
+    return int(result.scalar_one())
+
+
+async def working_connections(session: AsyncSession, source: str, *, other_than: UUID) -> list[Row]:
+    """The workspace's other connections of `source` with a run queued, running or syncing:
+    the ones reading their source now or soon."""
+    result = await session.execute(
+        text(
+            "SELECT c.id, c.label, c.settings FROM hd_import_connection c "
+            "WHERE c.source = :source AND c.id <> :other AND EXISTS (SELECT 1 FROM "
+            "hd_import_run r WHERE r.connection_id = c.id AND (r.state IN ('queued', 'running') "
+            "OR (r.state = 'done' AND r.sync_on))) ORDER BY c.created_at"
+        ),
+        {"source": source, "other": other_than},
+    )
+    return list(result.mappings().all())
+
+
+# Other email addresses of an imported contact (import plan Phase 4)
+
+
+async def add_alias(session: AsyncSession, workspace_id: UUID, contact_id: UUID, email: str) -> str:
+    """Adds `email` as another address of the contact: `added`, `same` (it is already this
+    contact's) or `conflict` (another contact has it, as its address or one of its others:
+    nothing changes, the contacts are never merged)."""
+    owner = await session.execute(
+        text(
+            "SELECT id FROM hd_contact WHERE email = :e "
+            "UNION ALL SELECT contact_id FROM hd_contact_alias WHERE email = :e LIMIT 1"
+        ),
+        {"e": email},
+    )
+    found = owner.scalar_one_or_none()
+    if found is not None:
+        return "same" if found == contact_id else "conflict"
+    inserted = await session.execute(
+        text(
+            "INSERT INTO hd_contact_alias (workspace_id, email, contact_id) VALUES (:ws, :e, :c) "
+            "ON CONFLICT (workspace_id, email) DO NOTHING RETURNING email"
+        ),
+        {"ws": workspace_id, "e": email, "c": contact_id},
+    )
+    return "added" if inserted.scalar_one_or_none() is not None else "conflict"
+
+
+async def fill_attributes(
+    session: AsyncSession, contact_id: UUID, attributes: Mapping[str, Any]
+) -> None:
+    """Custom values of an imported contact (Phase 5): only keys it has no value for, so a
+    value set in CeDesk is never replaced."""
+    await session.execute(
+        text(
+            "UPDATE hd_contact SET attributes = CAST(:a AS jsonb) || attributes, "
+            "updated_at = now() WHERE id = :id"
+        ),
+        {"id": contact_id, "a": json.dumps(dict(attributes))},
+    )
+
+
+async def has_contact_note(session: AsyncSession, contact_id: UUID, body: str) -> bool:
+    """Whether the contact already has an import note with this text (no author)."""
+    result = await session.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM hd_contact_note WHERE contact_id = :c "
+            "AND author_id IS NULL AND body = :b)"
+        ),
+        {"c": contact_id, "b": body[:5000]},
+    )
+    return bool(result.scalar_one())
+
+
+async def add_contact_note(
+    session: AsyncSession, workspace_id: UUID, contact_id: UUID, body: str
+) -> None:
+    await session.execute(
+        text(
+            "INSERT INTO hd_contact_note (workspace_id, contact_id, author_id, body) "
+            "VALUES (:ws, :c, NULL, :b)"
+        ),
+        {"ws": workspace_id, "c": contact_id, "b": body[:5000]},
+    )

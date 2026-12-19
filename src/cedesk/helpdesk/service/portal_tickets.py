@@ -26,16 +26,23 @@ from cedesk.helpdesk.domain import ai_log as ai_log_rules
 from cedesk.helpdesk.domain import paging
 from cedesk.helpdesk.domain import portal as rules
 from cedesk.helpdesk.domain import ticket_share as share_rules
+from cedesk.helpdesk.domain.limits import Kind
 from cedesk.helpdesk.domain.tickets import Channel
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import catalog as catalog_repo
 from cedesk.helpdesk.repo import portal as repo
 from cedesk.helpdesk.repo import security as security_repo
-from cedesk.helpdesk.service import attachments, customer_replies, tickets
-from cedesk.helpdesk.service.attachments import Download
+from cedesk.helpdesk.service import attachments, customer_replies, limits, tickets
+from cedesk.helpdesk.service.attachments import Download, IncomingFiles
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.errors import Forbidden, Invalid, NotFound, TooManyAttempts
+from cedesk.helpdesk.service.errors import (
+    Forbidden,
+    Invalid,
+    NotFound,
+    OverPlan,
+    TooManyAttempts,
+)
 from cedesk.helpdesk.service.portal import Customer
 from cedesk.storage import ObjectStore
 
@@ -146,6 +153,27 @@ async def my_ticket(
     return MyTicket(ticket, lines, older)
 
 
+async def _vet_files(s: AsyncSession, customer: Customer, files: IncomingFiles | None) -> None:
+    """Refuses a message's files, before anything is saved: the workspace switched them
+    off, a file or the set is not allowed, the customer sent too many this hour, or the
+    plan has no room."""
+    if files is None or not files.files:
+        return
+    if not await repo.customer_files_on(s):
+        raise Forbidden("Attaching files is turned off. Send your message without them.")
+    problem = rules.check_files(files.files, files.max_bytes)
+    if problem is not None:
+        raise Invalid(problem)
+    since = datetime.now(UTC) - timedelta(hours=1)
+    sent = await repo.files_since(s, customer.contact_id, since)
+    if sent + len(files.files) > rules.FILES_PER_HOUR:
+        raise TooManyAttempts("You've sent a lot of files. Try again in an hour.", 3600)
+    try:
+        await limits.check(s, Kind.storage_bytes, adding=sum(len(f.data) for f in files.files))
+    except OverPlan:  # the plan's wording is for the team, not the customer
+        raise Invalid("Files can't be added right now. Send your message without them.") from None
+
+
 async def open_ticket(
     sm: Sessionmaker,
     customer: Customer,
@@ -153,6 +181,7 @@ async def open_ticket(
     message: str,
     type_id: UUID | None = None,
     fields: Mapping[str, object] | None = None,
+    files: IncomingFiles | None = None,
 ) -> UUID:
     body = message.strip()
     if not body:
@@ -164,6 +193,7 @@ async def open_ticket(
         since = datetime.now(UTC) - timedelta(hours=1)
         if await repo.tickets_since(s, customer.contact_id, since) >= rules.TICKETS_PER_HOUR:
             raise TooManyAttempts("You've opened a lot of tickets. Try again in an hour.", 3600)
+        await _vet_files(s, customer, files)
     view = await tickets.create_from_channel(
         sm,
         customer.workspace_id,
@@ -177,18 +207,26 @@ async def open_ticket(
             type_id=type_id,
             fields=fields or {},
         ),
+        files=files,
     )
     ticket_id: UUID = view.ticket["id"]
     return ticket_id
 
 
-async def reply(sm: Sessionmaker, customer: Customer, ticket_id: UUID, body: str) -> None:
+async def reply(
+    sm: Sessionmaker,
+    customer: Customer,
+    ticket_id: UUID,
+    body: str,
+    files: IncomingFiles | None = None,
+) -> None:
     async with workspace_session(sm, customer.workspace_id) as s:
         found = await repo.my_ticket(s, customer.contact_id, ticket_id)
         if found is None:
             raise NotFound(TICKET_NOT_FOUND)
         if not found["can_reply"]:
             raise Forbidden(share_rules.VIEW_ONLY)
+        await _vet_files(s, customer, files)
     # A revoke in the next moment can still let this one reply through (accepted).
     await customer_replies.customer_reply(
         sm,
@@ -197,6 +235,8 @@ async def reply(sm: Sessionmaker, customer: Customer, ticket_id: UUID, body: str
         body,
         author_name=customer.name,
         author_contact_id=customer.contact_id,
+        files=files,
+        files_reopen=True,
     )
 
 

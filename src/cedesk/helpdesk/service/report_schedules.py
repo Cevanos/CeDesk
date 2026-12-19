@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import audit as audit_rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import report_defs as defs
 from cedesk.helpdesk.domain import report_schedules as rules
 from cedesk.helpdesk.domain.audit import Area
@@ -435,6 +436,7 @@ async def _send_one(
             s, workspace_id, ticket_id=None, message_id=None,
             from_address=sender.address, from_name=sender.name, to=[address], cc=[],
             subject=subject, body=body, header_message_id=new_message_id(sender.address),
+            body_html=layout.render_card(brand=workspace_name, tag="", text=body),
             in_reply_to=None, references=[], reply_to=sender.reply_to, via=sender.via,
             provider_id=sender.provider_id,
         )  # fmt: skip

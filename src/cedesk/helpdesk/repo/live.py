@@ -13,7 +13,9 @@ Row = RowMapping
 
 _TEAM = "(CAST(:team AS uuid) IS NULL OR t.team_id = CAST(:team AS uuid))"
 _LIVE = "t.merged_into_id IS NULL AND t.status <> 'resolved'"
-_OURS = "NOT coalesce(t.source = ANY(CAST(:imported AS text[])), false)"
+_OURS = (
+    "NOT (coalesce(t.source = ANY(CAST(:imported AS text[])), false) AND t.sla_started_at IS NULL)"
+)
 
 _COUNTS = f"""
 SELECT GROUPING(t.team_id) AS by_all_teams, t.team_id,

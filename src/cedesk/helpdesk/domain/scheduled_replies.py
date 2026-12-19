@@ -6,7 +6,7 @@ from uuid import UUID
 
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
-from cedesk.helpdesk.domain.placeholders import PLACEHOLDER
+from cedesk.helpdesk.domain.placeholders import PLACEHOLDER, is_known
 
 MIN_AHEAD = timedelta(minutes=1)
 MAX_AHEAD = timedelta(days=30)
@@ -49,9 +49,7 @@ def check_counts(ticket_count: int, author_count: int) -> None:
 def check_placeholders(body: str) -> None:
     for match in PLACEHOLDER.finditer(body):
         key = match.group(1)
-        if key not in {"customer.name", "customer.first_name", "agent.name"} and not key.startswith(
-            "fields."
-        ):
+        if not is_known(key):
             raise RuleError(f"Unknown reply placeholder `{{{{{key}}}}}`.")
 
 

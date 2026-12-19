@@ -118,8 +118,8 @@ def _tables(found: live.Live) -> list[Table]:
     summary="The queue right now: open, waiting, SLA due soon, agents (Supervisor, Admin)",
     description="Refreshed by the page on the live stream's ticket events and every 30 s; "
     "many viewers of the same scope share one answer for about 5 seconds. A role limited "
-    "to one team gets that team's queue. Imported tickets never count as waiting, at risk "
-    "or breached; merged tickets are left out.",
+    "to one team gets that team's queue. An imported ticket counts as waiting, at risk or "
+    "breached only once its SLA has started; merged tickets are left out.",
     responses=CSV_OK | REPORT_ERRORS | TEAM_ERRORS,
 )
 async def live_view(

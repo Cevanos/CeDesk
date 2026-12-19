@@ -1,0 +1,262 @@
+{
+ "contacts": [
+  {
+   "aliases": [
+    "ann.lee@work.example"
+   ],
+   "attributes": {},
+   "email": "ann@example.com",
+   "external_id": "1",
+   "has_company": false,
+   "name": "Ann Lee",
+   "phone": "+14155550123"
+  },
+  {
+   "aliases": null,
+   "attributes": {},
+   "email": "gorgias-2@gorgias.invalid",
+   "external_id": "2",
+   "has_company": false,
+   "name": "Unknown",
+   "phone": null
+  },
+  {
+   "aliases": null,
+   "attributes": {},
+   "email": "bo@example.com",
+   "external_id": "3",
+   "has_company": false,
+   "name": "Bo Kay",
+   "phone": null
+  }
+ ],
+ "csat": [
+  {
+   "comment": "Good",
+   "score": 4,
+   "source": "gorgias",
+   "source_id": "100"
+  }
+ ],
+ "files": [
+  {
+   "mime": "application/octet-stream",
+   "name": "file",
+   "on_message": true,
+   "size": 20,
+   "source_id": "101"
+  },
+  {
+   "mime": "image/png",
+   "name": "photo.png",
+   "on_message": true,
+   "size": 2048,
+   "source_id": "101"
+  }
+ ],
+ "messages": [
+  {
+   "author_name": null,
+   "body": "Imported from Gorgias with full history · Billing · source ID 100 · was open",
+   "by_member": false,
+   "channel_message_id": null,
+   "created_at": "2025-03-01T09:59:59.999000+00:00",
+   "kind": "system",
+   "recipients": null,
+   "source_id": "100"
+  },
+  {
+   "author_name": "Ann Lee",
+   "body": "Where is it?",
+   "by_member": false,
+   "channel_message_id": "1",
+   "created_at": "2025-03-01T10:00:00+00:00",
+   "kind": "customer",
+   "recipients": {
+    "bcc": [
+     "audit@acme.com"
+    ],
+    "cc": [
+     "bo@example.com"
+    ],
+    "to": [
+     "support@acme.com"
+    ]
+   },
+   "source_id": "100"
+  },
+  {
+   "author_name": "Gorgias Agent",
+   "body": "Hello\nIt ships today.",
+   "by_member": true,
+   "channel_message_id": "2",
+   "created_at": "2025-03-01T11:00:00+00:00",
+   "kind": "agent",
+   "recipients": {
+    "cc": [
+     "bo@example.com",
+     "cy@example.com"
+    ],
+    "to": [
+     "ann@example.com"
+    ]
+   },
+   "source_id": "100"
+  },
+  {
+   "author_name": "Gorgias Agent",
+   "body": "internal note",
+   "by_member": true,
+   "channel_message_id": "3",
+   "created_at": "2025-03-01T12:00:00+00:00",
+   "kind": "note",
+   "recipients": null,
+   "source_id": "100"
+  },
+  {
+   "author_name": null,
+   "body": "Imported from Gorgias with full history · source ID 101 · was snoozed",
+   "by_member": false,
+   "channel_message_id": null,
+   "created_at": "2025-03-05T09:59:59.999000+00:00",
+   "kind": "system",
+   "recipients": null,
+   "source_id": "101"
+  },
+  {
+   "author_name": "Ann Lee",
+   "body": "See photo",
+   "by_member": false,
+   "channel_message_id": "11",
+   "created_at": "2025-06-10T10:00:00+00:00",
+   "kind": "customer",
+   "recipients": null,
+   "source_id": "101"
+  },
+  {
+   "author_name": null,
+   "body": "Attachment kept as a link (the file's host couldn't be reached): plain-http.txt (0.0 MB) · http://files.example.com/a/x.txt",
+   "by_member": false,
+   "channel_message_id": null,
+   "created_at": "2025-06-10T10:00:00.001000+00:00",
+   "kind": "system",
+   "recipients": null,
+   "source_id": "101"
+  },
+  {
+   "author_name": "Unknown",
+   "body": "(attachment only)",
+   "by_member": false,
+   "channel_message_id": "12",
+   "created_at": "2025-06-10T11:00:00+00:00",
+   "kind": "customer",
+   "recipients": null,
+   "source_id": "101"
+  },
+  {
+   "author_name": null,
+   "body": "Attachment kept as a link (the source sent a placeholder picture instead of the file): doc.pdf (0.0 MB) · https://files.example.com/a/doc.pdf",
+   "by_member": false,
+   "channel_message_id": null,
+   "created_at": "2025-06-10T11:00:00.001000+00:00",
+   "kind": "system",
+   "recipients": null,
+   "source_id": "101"
+  },
+  {
+   "author_name": null,
+   "body": "Imported from Gorgias with full history · source ID 104 · was closed",
+   "by_member": false,
+   "channel_message_id": null,
+   "created_at": "2025-03-07T09:59:59.999000+00:00",
+   "kind": "system",
+   "recipients": null,
+   "source_id": "104"
+  }
+ ],
+ "replies": [
+  {
+   "body": "Hi there",
+   "shortcut": "html-only"
+  },
+  {
+   "body": "返品は30日以内です。",
+   "shortcut": "macro-11"
+  },
+  {
+   "body": "Your order is delayed.",
+   "shortcut": "order-delayed-because-of-the-car"
+  },
+  {
+   "body": "Refunds take 5 days.",
+   "shortcut": "refund-policy"
+  },
+  {
+   "body": "Remboursement envoyé.",
+   "shortcut": "rembourse-rapide"
+  }
+ ],
+ "tickets": [
+  {
+   "assignee": "agent@acme.com",
+   "channel": "email",
+   "created_at": "2025-03-01T10:00:00+00:00",
+   "fields": {
+    "order_number": "A-1",
+    "source_cc": "bo@example.com, cy@example.com",
+    "source_url": "https://acme.gorgias.com/app/ticket/100"
+   },
+   "has_team": true,
+   "priority": "high",
+   "requester": "ann@example.com",
+   "requester_name": "Ann Lee",
+   "resolved_at": null,
+   "source_id": "100",
+   "status": "open",
+   "subject": "Where is my order",
+   "tags": [
+    "imported-gorgias",
+    "vip-order",
+    "refund"
+   ]
+  },
+  {
+   "assignee": null,
+   "channel": "chat",
+   "created_at": "2025-03-05T10:00:00+00:00",
+   "fields": {
+    "source_url": "https://acme.gorgias.com/app/ticket/101"
+   },
+   "has_team": false,
+   "priority": "low",
+   "requester": "gorgias-2@gorgias.invalid",
+   "requester_name": "Unknown",
+   "resolved_at": null,
+   "source_id": "101",
+   "status": "pending",
+   "subject": "Snoozed one",
+   "tags": [
+    "imported-gorgias"
+   ]
+  },
+  {
+   "assignee": null,
+   "channel": "web",
+   "created_at": "2025-03-07T10:00:00+00:00",
+   "fields": {
+    "source_url": "https://acme.gorgias.com/app/ticket/104"
+   },
+   "has_team": false,
+   "priority": "urgent",
+   "requester": "bo@example.com",
+   "requester_name": "Bo Kay",
+   "resolved_at": "2025-03-08T10:00:00+00:00",
+   "source_id": "104",
+   "status": "resolved",
+   "subject": "Done",
+   "tags": [
+    "imported-gorgias"
+   ]
+  }
+ ]
+}

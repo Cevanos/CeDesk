@@ -171,7 +171,7 @@ class TicketPage:
     tickets: Sequence[Row]
     counts: dict[str, int]
     next_cursor: str | None
-    sla: Mapping[UUID, TicketSla] = field(default_factory=dict)
+    sla: Mapping[UUID, TicketSla | None] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -179,7 +179,7 @@ class ContactTickets:
     contact: Row
     tickets: Sequence[Row]
     next_cursor: str | None
-    sla: Mapping[UUID, TicketSla] = field(default_factory=dict)
+    sla: Mapping[UUID, TicketSla | None] = field(default_factory=dict)
 
 
 CHANGED_BY_SOMEONE_ELSE = "This ticket was changed by someone else. Reload it and try again."

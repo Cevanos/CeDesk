@@ -30,12 +30,14 @@ from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import snooze as snooze_rules
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
 from cedesk.helpdesk.domain.rules import Event as RuleEvent
 from cedesk.helpdesk.domain.rules import is_thanks_only
 from cedesk.helpdesk.domain.tickets import Status, label
 from cedesk.helpdesk.repo import leave as leave_repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
+from cedesk.helpdesk.repo import sla as sla_repo
 from cedesk.helpdesk.repo import tickets as repo
 from cedesk.helpdesk.service import ai_draft_queue, followers, routing, sla, triage
 from cedesk.helpdesk.service import automation as runs
@@ -102,11 +104,13 @@ async def customer_reply(
     author_contact_id: UUID | None = None,
     files: IncomingFiles | None = None,
     needs_nothing: bool = False,
+    files_reopen: bool = False,
 ) -> CustomerReply:
     """Adds the customer's message and does what md 6.4 says, in one transaction.
     `author_name`: who wrote it when that is not the ticket's contact (someone in CC).
     `author_contact_id`: the person's contact when they have one (a portal colleague).
-    `files`: the ones that came with it (an email's attachments)."""
+    `files`: the ones that came with it (an email's attachments).
+    `files_reopen`: files the customer chose to attach make it more than a thank-you."""
     body = body.strip()
     if not body:
         raise Invalid("The message is empty.")
@@ -149,7 +153,8 @@ async def customer_reply(
         )
         if removed:
             await _line(s, workspace_id, ticket_id, triage.removed_line(removed))
-        kept = before["status"] == Status.resolved.value and (needs_nothing or is_thanks_only(body))
+        thanks = is_thanks_only(body) and not (files_reopen and files and files.files)
+        kept = before["status"] == Status.resolved.value and (needs_nothing or thanks)
         # A reply draft for it, a minute from now (AI-native Feature 2; one row, no AI call).
         if not (kept and needs_nothing):
             await ai_draft_queue.after_customer_message(s, workspace_id, ticket_id)
@@ -158,6 +163,10 @@ async def customer_reply(
         # runs are cancelled, never moved on by `replied`.
         if not kept:
             await runs.customer_replied(s, ticket_id)
+            # Before the rules below, which may test the SLA.
+            if detail["source"] in IMPORT_SOURCES and detail["sla_started_at"] is None:
+                await sla_repo.start_clock(s, ticket_id)
+                await sla.refresh(s, ticket_ids=[ticket_id])
         # Topic and language from all they wrote; the mood from this message (I4).
         await triage.retriage(s, ticket_id, newest=body, cfg=cfg)
         await save_incoming(
@@ -174,7 +183,7 @@ async def customer_reply(
         tell = before["assignee_id"]  # who hears about the reply (not for a thank-you)
         if before["status"] == Status.resolved.value:
             if kept:
-                line = THANKED if is_thanks_only(body) else NOTHING_NEEDED
+                line = THANKED if thanks else NOTHING_NEEDED
                 await _line(s, workspace_id, ticket_id, line)
                 return CustomerReply(message_id, Outcome.thanked)
             after = {

@@ -11,6 +11,7 @@ import pytest
 from cedesk import egress
 from cedesk.helpdesk.domain import imports as rules
 from cedesk.helpdesk.service.imports import intercom
+from cedesk.helpdesk.service.imports import intercom_parse as parse
 
 FIXTURES = Path(__file__).parent.parent / "fixtures" / "imports" / "intercom"
 TOKEN = "tok-secret-123"
@@ -66,7 +67,11 @@ class Mock:
             "/articles": "articles",
             "/help_center/collections": "collections",
             "/macros": "macros",
+            "/data_attributes": f"data_attributes_{request.url.params.get('model')}",
+            "/companies/scroll": "companies_scroll",
         }
+        if path == "/companies/scroll" and request.url.params.get("scroll_param"):
+            return httpx.Response(200, json={"type": "list", "data": [], "scroll_param": None})
         if path not in routes:
             return httpx.Response(404, json={})
         return httpx.Response(200, json=fx(routes[path]))
@@ -131,8 +136,8 @@ async def test_contacts_page_to_the_end() -> None:
     assert [x.external_id for x in first.items] == ["c1", "c2"]
     assert first.items[0].email == "ann@example.org"
     assert first.items[0].phone == "+15551234567"
-    assert dict(first.items[0].attributes) == {"plan": "pro", "seats": 12}
-    assert first.items[0].organization is None  # the list gives a company id, not its name
+    assert dict(first.items[0].attributes) == {"plan": "pro", "seats": 12, "intercom_role": "user"}
+    assert first.items[0].organization == "Acme & Co"  # named from GET /companies/scroll (I-4)
     assert first.items[1].email is None and first.items[1].name == "Contact c2"
     assert first.cursor == {"after": "cursor-2"}
     last = await c.page("contacts", first.cursor)
@@ -184,7 +189,7 @@ async def test_tickets_map_parts_and_fields() -> None:
         ("p2", "agent"),
         ("p3", "note"),
         ("p4", "customer"),
-        ("p7", "note"),
+        ("p7", "note"),  # text sent with an assignment: kept internal, labelled
         ("p8", "note"),
         ("p9", "note"),
     ]
@@ -198,11 +203,14 @@ async def test_tickets_map_parts_and_fields() -> None:
 
 
 async def test_staff_text_that_is_not_a_reply_stays_private() -> None:
-    """C15: an assignment with a comment, a note-and-reopen and a part type the API does not
-    name are notes, never public agent messages."""
+    """C15: an assignment with text, a note-and-reopen and a part type the API does not name
+    are notes, never public agent messages. An assignment's text may have been a reply, so
+    its note says so."""
     t = (await connector(Mock()).page("tickets", None)).items[0]
     by_id = {m.external_id: m for m in t.messages}
-    assert by_id["p7"].kind == "note" and by_id["p7"].body == "VIP, please handle today"
+    assert by_id["p7"].kind == "note"
+    assert by_id["p7"].body == parse.ASSIGNMENT_LABEL + "VIP, please handle today"
+    assert by_id["p7"].author_email == "kim@example.com"
     assert by_id["p8"].kind == "note"
     assert by_id["p9"].kind == "note"
 
@@ -229,7 +237,8 @@ async def test_a_history_past_the_safety_limit_is_noted(monkeypatch: pytest.Monk
     with rules.collecting(rules.Losses()) as losses:
         ticket = await c._conversation("504")
     assert [m.external_id for m in ticket.messages] == ["s4", "q1", "q2"]  # kept, oldest
-    assert losses.counts == {"history_capped": 1}
+    # c1's nested attribute is counted, not coerced (Intercom plan I-4)
+    assert losses.counts == {"history_capped": 1, "field_value_unsupported": 1}
     [noted] = c.failures.take()
     assert (noted.external_id, noted.category) == ("504", "incomplete")
 
@@ -260,7 +269,8 @@ async def test_500_parts_without_paging_is_noted_as_capped() -> None:
     with rules.collecting(rules.Losses()) as losses:
         ticket = await c._conversation("502")
     assert len(ticket.messages) == intercom.PARTS_PER_PAGE + 1
-    assert losses.counts == {"history_capped": 1}
+    # c1's nested attribute is counted, not coerced (Intercom plan I-4)
+    assert losses.counts == {"history_capped": 1, "field_value_unsupported": 1}
     assert [f.category for f in c.failures.take()] == ["incomplete"]
 
 
@@ -308,6 +318,41 @@ async def test_a_priority_conversation_is_high() -> None:
     assert rules.priority(t.priority) == "high"
 
 
+async def test_a_date_conversation_attribute_is_an_iso_date() -> None:
+    dated = fx("conversation_501")
+    dated["custom_attributes"]["promised_on"] = 1741219200  # 2025-03-06
+    dated["custom_attributes"]["order_id"] = 1042  # a number, but not a date attribute
+
+    class Dated(Mock):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/conversations/501":
+                return httpx.Response(200, json=dated)
+            return super().__call__(request)
+
+    mock = Dated()
+    t = (await connector(mock).page("tickets", None)).items[0]
+    assert dict(t.fields) == {"order_id": 1042, "promised_on": "2025-03-06"}
+    asked = {r.url.params.get("model") for r in mock.requests if r.url.path == "/data_attributes"}
+    assert "conversation" in asked
+
+
+async def test_an_outbound_conversation_never_makes_the_teammate_its_requester() -> None:
+    outbound = fx("conversation_501")
+    outbound["source"]["author"] = {"type": "admin", "id": "9", "name": "Sam Agent",
+                                    "email": "sam@example.com"}  # fmt: skip
+    outbound["contacts"]["contacts"] = []
+
+    class Outbound(Mock):
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/conversations/501":
+                return httpx.Response(200, json=outbound)
+            return super().__call__(request)
+
+    t = (await connector(Outbound()).page("tickets", None)).items[0]
+    assert t.requester.email is None and t.requester.name == "Unknown"
+    assert t.requester.external_id == "501"  # not the admin's id
+
+
 async def test_ticket_objects_follow_conversations() -> None:
     """P1-17: Intercom Ticket objects are imported after the conversations."""
     mock = Mock()
@@ -338,6 +383,52 @@ async def test_ticket_objects_follow_conversations() -> None:
         "operator": ">",
         "value": 0,
     }
+
+
+class TicketIsAConversation(Mock):
+    """Ticket 601 is also conversation 601, whose opening message says `opening`."""
+
+    def __init__(self, opening: str) -> None:
+        super().__init__()
+        self.opening = opening
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/conversations/601":
+            self.requests.append(request)
+            conv = fx("conversation_501")
+            conv["id"] = "601"
+            conv["source"] = {**conv["source"], "id": "s601", "body": self.opening}
+            return httpx.Response(200, json=conv)
+        return super().__call__(request)
+
+
+async def test_a_ticket_that_is_also_a_conversation_brings_its_opening_once() -> None:
+    """The description is the conversation's opening message: it takes that message's id,
+    so the second read of the same record finds it already there."""
+    mock = TicketIsAConversation("<p>The app crashes when I log in</p>")
+    c: Any = connector(mock)
+    ticket = await c._ticket_object("601")
+    first = ticket.messages[0]
+    assert (first.external_id, first.body) == ("s601", "The app crashes when I log in")
+    [look] = [r for r in mock.requests if r.url.path == "/conversations/601"]
+    assert (look.url.params["page"], look.url.params["per_page"]) == ("1", "1")
+    assert look.headers["Intercom-Version"] == intercom.NEWER_API_VERSION
+
+
+async def test_a_ticket_description_unlike_the_opening_keeps_its_own_id() -> None:
+    c: Any = connector(TicketIsAConversation("<p>Something else</p>"))
+    assert (await c._ticket_object("601")).messages[0].external_id == "601-description"
+    # no conversation with the ticket's id (404): its own id too
+    alone: Any = connector(Mock())
+    assert (await alone._ticket_object("601")).messages[0].external_id == "601-description"
+
+
+async def test_discovery_says_tickets_may_be_counted_twice() -> None:
+    c: Any = connector(Mock())
+    counts = await c.discover()
+    assert counts.tickets == 4  # 2 conversations + 2 ticket objects, as Intercom counts them
+    [said] = [w for w in c.warnings() if "Ticket objects" in w]
+    assert "up to 2 fewer tickets may arrive" in said
 
 
 async def test_ticket_objects_refused_are_noted_not_fatal() -> None:
