@@ -29,6 +29,7 @@ class Candidate:
     event: str
     conditions: list[dict[str, Any]]
     actions: list[dict[str, Any]]
+    timer: dict[str, Any] | None = None  # time_passed drafts (import plan Phase 7)
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class Placement:
 
 
 FIELDS: Mapping[Section, tuple[str, ...]] = {
-    Section.rules: ("name", "enabled", "event", "conditions", "actions"),
+    Section.rules: ("name", "enabled", "event", "conditions", "actions", "timer"),
     Section.macros: ("name", "steps"),
     Section.saved_replies: ("shortcut", "body"),
 }
@@ -60,7 +61,10 @@ def label(section: Section, item: Mapping[str, Any]) -> str:
 
 def item(section: Section, row: Mapping[Any, Any]) -> dict[str, Any]:
     """A live row in the sandbox's form."""
-    return {"id": str(row["id"]), **{f: row[f] for f in FIELDS[section]}}
+    found = {"id": str(row["id"]), **{f: row.get(f) for f in FIELDS[section]}}
+    if section is Section.rules and found.get("timer") is None:
+        found.pop("timer", None)  # only a time-passed rule has one: the rest keep their shape
+    return found
 
 
 @dataclass(frozen=True)
@@ -93,7 +97,8 @@ def diff(
         if old is None:
             added.append(label(section, x))
             continue
-        delta = {f: [old[f], x[f]] for f in FIELDS[section] if old[f] != x[f]}
+        # .get: a sandbox saved before a field existed (a rule's timer) reads it as None.
+        delta = {f: [old.get(f), x.get(f)] for f in FIELDS[section] if old.get(f) != x.get(f)}
         if delta:
             changed.append(Changed(str(old["id"]), label(section, x), delta))
     removed = [label(section, x) for x in live if str(x["id"]) not in box_ids]
@@ -133,7 +138,7 @@ def enabled_rules(items: Sequence[Mapping[str, Any]]) -> list[engine.Rule]:
         try:
             found.append(
                 engine.parse_rule(UUID(int=0), x["name"], x["event"], x["conditions"],
-                                  x["actions"])
+                                  x["actions"], x.get("timer"))
             )  # fmt: skip
         except (engine.RuleError, KeyError, TypeError):
             continue

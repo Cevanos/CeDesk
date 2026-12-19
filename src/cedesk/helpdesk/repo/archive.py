@@ -75,7 +75,8 @@ _RELATED = f"""jsonb_build_object(
     'jira_issues', {_rows("hd_jira_issue", "x.created_at, x.issue_key")},
     'emails', {_rows("hd_email_out", "x.created_at, x.id",
                      drop=" - 'attempts' - 'next_attempt_at'",
-                     extra=" || CASE WHEN x.sensitive THEN jsonb_build_object('body_text', NULL) "
+                     extra=" || CASE WHEN x.sensitive THEN jsonb_build_object('body_text', NULL, "
+                     "'body_html', NULL) "
                      "ELSE '{}'::jsonb END")},
     'cevanos_chat', (SELECT to_jsonb(x) - 'workspace_id' - 'ticket_id'
                      FROM hd_cevanos_chat x WHERE x.ticket_id = t.id)

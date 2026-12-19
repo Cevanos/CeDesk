@@ -65,7 +65,7 @@ async def run_survey(
 async def surveys(sm: Sm, w: dict[str, Any], ticket_id: str) -> list[dict[str, Any]]:
     async with workspace_session(sm, w["ws"]) as s:
         rows = await s.execute(text(
-            "SELECT to_addresses, subject, body_text, sensitive FROM hd_email_out "
+            "SELECT to_addresses, subject, body_text, body_html, sensitive FROM hd_email_out "
             "WHERE ticket_id = :t AND subject LIKE 'How did we do?%' ORDER BY created_at"),
             {"t": ticket_id})  # fmt: skip
     return [dict(r) for r in rows.mappings()]
@@ -89,6 +89,8 @@ async def test_the_survey_link_rates_the_ticket(client: AsyncClient, app_session
     assert mail["body_text"].startswith("Hi Priya,") and "Mixer arrived broken" in mail["body_text"]
     token = token_in(mail["body_text"])
     assert f"{BASE}/rate?score=5#token={token}" in mail["body_text"]
+    for n in range(1, 6):  # the five grades, as five links in the HTML part
+        assert f'href="{BASE}/rate?score={n}#token={token}"' in mail["body_html"]
 
     page = ok(await client.get(f"{PUBLIC}/{token}"))
     assert page == {"workspace_name": "Test", "ticket_label": label,

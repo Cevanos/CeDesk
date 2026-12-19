@@ -1,0 +1,5 @@
+﻿A link to the ticket,Ticket ID,Tags,Initial channel,Priority,Last used integration name,Last used integration type,Created by an agent,Subject,Creation date,Closed date,Survey score,Survey replied date,Assignee name,Assignee email,Customer email,Customer name,First response time,Resolution time,Number of agent messages,Number of customer messages,Order number
+https://acme.gorgias.com/app/ticket/100,100,"vip-order, refund",email,high,Acme Mail,email,false,Where is my order,2025-03-01 10:00:00,,,,Gorgias Agent,agent@acme.com,ann@example.com,Ann Lee,00:05:00,,2,1,A-1
+https://acme.gorgias.com/app/ticket/104,104,,help-center,urgent,,,false,Done,2025-03-07 10:00:00,2025-03-08 10:00:00,,,,,bo@example.com,Bo Kay,,24:00:00,0,1,
+https://acme.gorgias.com/app/ticket/300,300,returns,chat,normal,Chat,chat,false,Return label,2025-04-01T09:00:00+02:00,2025-04-02T09:00:00+02:00,4,2025-04-03T09:00:00+02:00,Old Agent,old.agent@acme.com,cy@example.com,Cy Doe,00:10:00,24:00:00,3,2,B-7
+https://acme.gorgias.com/app/ticket/301,301,,phone,low,,,true,No customer email,2025-04-05 08:00:00,,,,,,,,,,0,0,

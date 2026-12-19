@@ -284,6 +284,17 @@ async def test_saved(
 RunState = Literal["done", "waiting", "cancelled", "blocked", "failed"]
 
 
+class RunEmailOut(BaseModel):
+    message_id: UUID = Field(description="The reply on the ticket.")
+    status: str = Field(description="pending (queued or retrying), sent, failed or bounced.")
+    attempts: int
+    error: str | None = Field(default=None, description="The last sending error.")
+    sent_at: datetime | None = None
+    bounced_at: datetime | None = None
+    bounce_status: str | None = Field(default=None, description="E.g. 5.1.1.")
+    bounce_reason: str | None = Field(default=None, description="The mail server's reason.")
+
+
 class RunOut(BaseModel):
     id: UUID
     kind: str = Field(description="rule or flow.")
@@ -303,6 +314,15 @@ class RunOut(BaseModel):
     node_id: str | None = Field(description="Waiting runs: the wait node.")
     until_reply: bool
     resume_at: datetime | None = Field(description="Waiting runs: when it goes on at the latest.")
+    anchor_at: datetime | None = Field(
+        default=None,
+        description="A time_passed rule's run: the moment its timer counted from (our last "
+        "reply, the customer's unanswered message, or the ticket's creation).",
+    )
+    emails: list[RunEmailOut] = Field(
+        default_factory=list,
+        description="A rule run: the replies it queued and how each was delivered.",
+    )
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None

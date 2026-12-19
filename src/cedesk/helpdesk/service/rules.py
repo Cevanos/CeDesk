@@ -14,7 +14,7 @@ would stop it.
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -32,7 +32,7 @@ from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import rules as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.rules import Row
-from cedesk.helpdesk.service import audit, automation, scope
+from cedesk.helpdesk.service import audit, automation, scope, timers
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.automation import RuleRun
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
@@ -54,19 +54,28 @@ class RuleView:
 
 
 _AUDITED = (
-    "name", "enabled", "event", "conditions", "actions", "max_runs_per_hour", "max_runs_per_day"
+    "name", "enabled", "event", "conditions", "actions", "max_runs_per_hour", "max_runs_per_day",
+    "timer",
 )  # fmt: skip
+KEEP: Any = object()  # change_rule: leave the timer as it is
 
 
-def parse(name: str, event: str, conditions: Sequence[Any], actions: Sequence[Any]) -> engine.Rule:
-    """A rule as an Admin sent it, checked (also used by the sandbox)."""
+def parse(
+    name: str,
+    event: str,
+    conditions: Sequence[Any],
+    actions: Sequence[Any],
+    timer: Mapping[str, Any] | None = None,
+) -> engine.Rule:
+    """A rule as an Admin sent it, checked (also used by the sandbox). `timer`: a
+    time_passed rule's, and only theirs."""
     if not all(isinstance(x, Mapping) for x in [*conditions, *actions]):
         raise Invalid("Each condition and action is an object with a `kind`.")
     name = " ".join(name.split())
     if not 1 <= len(name) <= engine.NAME_MAX:
         raise Invalid(f"A rule name is 1-{engine.NAME_MAX} characters.")
     try:
-        return engine.parse_rule(UUID(int=0), name, event, conditions, actions)
+        return engine.parse_rule(UUID(int=0), name, event, conditions, actions, timer)
     except engine.RuleError as exc:
         raise Invalid(str(exc)) from exc
 
@@ -123,9 +132,10 @@ async def create_rule(
     actions: Sequence[Any],
     max_runs_per_hour: int = guard.DEFAULT_PER_HOUR,
     max_runs_per_day: int = guard.DEFAULT_PER_DAY,
+    timer: Mapping[str, Any] | None = None,
 ) -> RuleView:
     require(caller, Action.settings)
-    rule = parse(name, event, conditions, actions)
+    rule = parse(name, event, conditions, actions, timer)
     limits = _limits(max_runs_per_hour, max_runs_per_day)
     try:
         async with workspace_session(sm, caller.workspace_id) as s:
@@ -147,6 +157,7 @@ async def create_in(
     if await repo.count(s) >= engine.MAX_RULES:
         raise Invalid(f"A workspace can have at most {engine.MAX_RULES} rules.")
     await automation.check_saved(s, caller, rule.conditions, rule.actions)
+    await automation.check_rule_ran(s, rule)
     rule_id = await repo.insert_rule(
         s,
         caller.workspace_id,
@@ -158,6 +169,7 @@ async def create_in(
         created_by=caller.member_id,
         max_runs_per_hour=limits[0],
         max_runs_per_day=limits[1],
+        timer=engine.stored_timer(rule.timer) if rule.timer else None,
     )
     assert rule_id is not None
     row = await repo.get_rule(s, rule_id)
@@ -186,19 +198,25 @@ async def change_rule(
     actions: Sequence[Any] | None,
     max_runs_per_hour: int | None = None,
     max_runs_per_day: int | None = None,
+    timer: Mapping[str, Any] | None = KEEP,
 ) -> RuleView:
-    """Only what is sent changes; the result is checked as a whole rule."""
+    """Only what is sent changes; the result is checked as a whole rule. The timer is kept
+    unless sent, and dropped when the rule stops being a time_passed rule."""
     require(caller, Action.settings)
     try:
         async with workspace_session(sm, caller.workspace_id) as s:
             current = await repo.get_rule(s, rule_id)
             if current is None:
                 raise NotFound("Rule not found.")
+            new_event = current["event"] if event is None else event
+            if timer is KEEP:
+                timer = current["timer"] if new_event == engine.Event.time_passed.value else None
             rule = parse(
                 current["name"] if name is None else name,
-                current["event"] if event is None else event,
+                new_event,
                 current["conditions"] if conditions is None else conditions,
                 current["actions"] if actions is None else actions,
+                timer,
             )
             limits = None
             if max_runs_per_hour is not None or max_runs_per_day is not None:
@@ -233,6 +251,7 @@ async def change_in(
         await automation.check_saved(s, caller, rule.conditions, rule.actions)
     else:
         automation.may_call_webhooks(caller, rule.actions)  # a webhook rule is an Admin's
+    await automation.check_rule_ran(s, replace(rule, id=current["id"]))
     await repo.update_rule(
         s,
         current["id"],
@@ -243,6 +262,7 @@ async def change_in(
         actions=[engine.stored_action(a) for a in rule.actions],
         max_runs_per_hour=limits[0] if limits else None,
         max_runs_per_day=limits[1] if limits else None,
+        timer=engine.stored_timer(rule.timer) if rule.timer else None,
     )
     row = await repo.get_rule(s, current["id"])
     assert row is not None
@@ -306,6 +326,9 @@ class RuleTest:
     actions: list[dict[str, Any]]  # each: {action, would}; would None: no change
     blocked: str | None  # what a safeguard would say now
     ticket_after: dict[str, Any]  # status, priority, type_id, team_id, tags, snoozed
+    # A time_passed rule: where its timer stands on this ticket (state, reason, anchor_at,
+    # due_at); None for other rules.
+    timer: dict[str, Any] | None = None
 
 
 async def evaluate(
@@ -355,19 +378,36 @@ async def test_rule(
             except engine.RuleError as exc:
                 raise Invalid(str(exc)) from exc
             per_hour, per_day = row["max_runs_per_hour"], row["max_runs_per_day"]
+            active_since = row["active_since"] if row["enabled"] else None
         else:
             assert draft is not None
             rule = parse(
                 str(draft.get("name") or "Test"), str(draft.get("event")),
                 list(draft.get("conditions") or []), list(draft.get("actions") or []),
+                draft.get("timer"),
             )  # fmt: skip
             per_hour, per_day = guard.DEFAULT_PER_HOUR, guard.DEFAULT_PER_DAY
+            active_since = None
         await scope.check(s, caller, ticket_id, edit=False)
         detail = await ticket_repo.ticket_detail(s, ticket_id)  # read only: no lock
         if detail is None:
             raise NotFound(NO_TICKET)
         now = datetime.now(UTC)
-        _before, explained = await evaluate(s, rule, detail, now=now)
+        timer = None
+        facts = None
+        if rule.timer is not None:
+            check = await timers.explain(
+                s, rule, ticket_id, rule_id=rule_id, active_since=active_since, now=now
+            )
+            timer = {
+                "state": check.state.value, "reason": check.reason,
+                "anchor_at": check.anchor_at, "due_at": check.due_at,
+                "timer": engine.timer_text(rule.timer),
+            }  # fmt: skip
+            facts = await automation.build_facts(
+                s, detail, rule.event, rule.conditions, now=now, anchor_at=check.anchor_at
+            )
+        _before, explained = await evaluate(s, rule, detail, now=now, facts=facts)
         reason = None
         if explained.matched:
             depth = await automation.event_depth(s, ticket_id, rule.event, now)
@@ -394,6 +434,7 @@ async def test_rule(
             "snoozed": final.snoozed,
             "followers": sorted(str(m) for m in final.followers),
         },
+        timer=timer,
     )
 
 

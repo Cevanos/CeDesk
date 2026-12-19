@@ -26,12 +26,16 @@ Required columns:
 
 | Column | What it holds |
 |--------|---------------|
-| ticket_id | Any value that groups messages of one ticket. |
+| ticket_id | Any value that groups messages of one ticket, up to 200 characters. Uploading the file again updates the tickets it brought; a ticket_id already used by another customer's imported ticket is left out and named in the report. |
 | subject | The ticket's subject. |
 | requester_email | The customer's email. |
 | message_from | customer, agent or note. |
 | message_body | The text. |
 | message_created_at | When it was written, in ISO 8601, such as 2026-11-24T10:30:00Z. |
+
+A time with no offset, such as 2026-11-24 10:30:00, is read as UTC, and the dry run warns how many there are. Add the offset (2026-11-24T10:30:00+02:00) to keep local times right. This applies to ticket_created_at and resolved_at too.
+
+Each column name may appear only once. Names are matched ignoring case and spaces, so Ticket ID and ticket_id count as the same column.
 
 Optional columns: status, priority, channel, team, tags (separate with a semicolon), ticket_created_at, resolved_at, requester_name, assignee_email, csat_score, csat_comment, message_id, author_name, author_email, and field.<key> for a ticket field.
 
@@ -53,4 +57,6 @@ Tickets from the file appear in **Tickets**, tagged as imported from CSV. You ca
 |--------------|-----|------------|
 | The file is too big | It is over 25 MB. | Split it into several files. |
 | Rows are left out | A required column is empty or a date is not ISO 8601. | Fix those rows and import again. |
+| Times are off by some hours | The times have no offset, so they were read as UTC. | Add the offset to each time and import again. |
+| Two columns have the same header | A column name appears twice (ignoring case and spaces). | Rename or remove one of them. |
 | Tickets are unassigned | The assignee_email is not a member. | Invite them first. |

@@ -429,7 +429,8 @@ async def test_a_failed_page_leaves_no_files_behind_and_never_skips_its_place(
     await pass_(sm, importers, w["ws"])
 
     row = await run_row(sm, w["ws"], run_id)
-    assert row["state"] == "running" and row["cursor"] == {}
+    # No page saved: the cursor holds only when the 429s began.
+    assert row["state"] == "running" and set(row["cursor"]) == {"rate_limited_since"}
     assert store.put_keys and set(store.put_keys) <= set(store.deleted)  # nothing orphaned
     assert await sql(sm, w["ws"], "SELECT 1 FROM hd_attachment") == []
 

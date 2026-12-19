@@ -485,8 +485,9 @@ async def test_a_help_desks_records_are_matched_and_mapped(
     second = await im.post(
         f"{I}/connections",
         headers=w["admin"],
-        json={"source": "zendesk", "settings": {}, "credentials": {"token": "tok-secret-5678"}},
-    )
+        json={"source": "zendesk", "settings": {"subdomain": "acme"},
+              "credentials": {"token": "tok-secret-5678"}},
+    )  # fmt: skip
     conn2 = ok(second, 201)
     again = await start(im, w, conn2, team_map={"g1": w["team"]})
     await work(im, sm)
@@ -635,3 +636,27 @@ async def test_a_connection_missing_what_its_source_needs_is_refused_by_name(
         json={"source": "hubspot", "settings": {}, "credentials": {}},
     )
     assert r.status_code == 422
+
+
+async def test_a_connection_cant_claim_stored_files_through_its_settings(
+    im: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    """Review finding (1.F2, pre-existing): closing an API connection deleted whatever
+    object its caller-given `file_key` named."""
+    sm = app_sessionmaker
+    store = importers(im).store
+    w0 = await desk(im, sm)
+    victim = f"imports/{w0['ws']}/someone-elses-file.csv"
+    await store.put(victim, b"keep me", content_type="text/csv")
+    w, _ = await fake_desk(im, sm, Fake())
+    r = await im.post(f"{I}/connections", headers=w["admin"], json={
+        "source": "zendesk", "credentials": {"token": "t-9999"},
+        "settings": {"subdomain": "acme", "file_key": victim, "mode": "export"}})  # fmt: skip
+    made = ok(r, 201)
+    (row,) = await sql(sm, w["ws"], "SELECT settings FROM hd_import_connection WHERE id = :c",
+                       c=made["id"])  # fmt: skip
+    assert "file_key" not in row["settings"] and "mode" not in row["settings"]
+    closed = await im.post(f"{I}/connections/{made['id']}/close", headers=w["admin"])
+    assert closed.status_code == 204
+    assert await store.get(victim) == b"keep me"
+    await end_runs(sm, w["ws"])

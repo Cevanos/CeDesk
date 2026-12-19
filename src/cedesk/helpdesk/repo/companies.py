@@ -1,6 +1,8 @@
 """SQL for companies. Run inside a workspace session."""
 
-from collections.abc import Sequence
+import json
+from collections.abc import Mapping, Sequence
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import RowMapping, text
@@ -13,7 +15,7 @@ Row = RowMapping
 _SELECT = """
 SELECT co.id, co.name, lower(co.name) AS sort_key,
        count(c.id) FILTER (WHERE c.erased_at IS NULL) AS member_count,
-       co.created_at, co.updated_at
+       co.created_at, co.updated_at, co.domains, co.description, co.attributes
 FROM hd_company co
 LEFT JOIN hd_contact c ON c.company_id = co.id
 """
@@ -219,3 +221,67 @@ async def unlink(session: AsyncSession, company_id: UUID, contact_id: UUID) -> b
         {"company": company_id, "contact": contact_id},
     )
     return result.first() is not None
+
+
+# Company metadata and fields (import plan Phase 5)
+
+
+async def fields(session: AsyncSession) -> Sequence[Row]:
+    result = await session.execute(
+        text(
+            "SELECT id, key, label, kind, options, position FROM hd_company_field "
+            "ORDER BY position, lower(label), key"
+        )
+    )
+    return result.mappings().all()
+
+
+async def insert_field(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    key: str,
+    label: str,
+    kind: str,
+    options: Sequence[str],
+    position: int,
+) -> UUID:
+    result = await session.execute(
+        text(
+            "INSERT INTO hd_company_field (workspace_id, key, label, kind, options, position) "
+            "VALUES (:ws, :key, :label, :kind, CAST(:options AS jsonb), :position) RETURNING id"
+        ),
+        {"ws": workspace_id, "key": key, "label": label, "kind": kind,
+         "options": json.dumps(list(options)), "position": position},
+    )  # fmt: skip
+    return UUID(str(result.scalar_one()))
+
+
+async def fill_metadata(
+    session: AsyncSession,
+    company_id: UUID,
+    *,
+    domains: Sequence[str],
+    description: str | None,
+    attributes: Mapping[str, Any],
+    note: str | None = None,
+) -> None:
+    """Fills what the company doesn't have yet: domains when it has none, a description when
+    it has none, attribute keys it has no value for. A value set in CeDesk is never
+    replaced (an import run again, or a company that existed before the import). `note`
+    (values the company's fields couldn't hold) is added to a description it already has,
+    once (final pre-push review: it was dropped)."""
+    await session.execute(
+        text(
+            "UPDATE hd_company SET "
+            "domains = CASE WHEN cardinality(domains) = 0 THEN CAST(:d AS text[]) "
+            "ELSE domains END, "
+            "description = CASE WHEN description IS NULL THEN CAST(:desc AS text) "
+            "WHEN CAST(:note AS text) IS NULL OR strpos(description, CAST(:note AS text)) > 0 "
+            "THEN description ELSE left(description || E'\\n\\n' || CAST(:note AS text), 5000) "
+            "END, "
+            "attributes = CAST(:a AS jsonb) || attributes, updated_at = now() WHERE id = :id"
+        ),
+        {"id": company_id, "d": list(domains)[:100], "desc": description, "note": note,
+         "a": json.dumps(dict(attributes))},
+    )  # fmt: skip

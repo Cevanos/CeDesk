@@ -2,9 +2,13 @@
 No database, no HTTP.
 
 A trigger becomes a draft only when EVERY condition and action maps exactly; otherwise it is
-`Refused` with every reason found (never half a rule). Automations and SLA policies are not
-converted: CeDesk rules fire on events, not on a clock, and SLA policies can only be saved
-live, so they are described for the report (`ReportOnly`).
+`Refused` with every reason found (never half a rule). An automation becomes a `time_passed`
+draft only when its one timer is "hours since created" (is / greater than, calendar hours)
+and every other condition and action maps; it always carries review notes (Zendesk checks
+hourly; CeDesk counts only moments after the draft is switched on). Any other automation,
+and every SLA policy (saved live only), is described for the report (`ReportOnly`).
+An action holding a credential (webhook auth, token in a URL) is never copied. The result
+types live in `rule_model` (Phase 7) and are re-exported here.
 
 Field names are Zendesk's REST names (conditions and actions reference): `update_type`
 (Create | Change, no operator), `comment_is_public`, `subject_includes_word`, `via_id`,
@@ -15,11 +19,12 @@ Field names are Zendesk's REST names (conditions and actions reference): `update
 import html
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from typing import Any, Literal
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID, uuid4
 
 from cedesk.helpdesk.domain import rules as engine
+from cedesk.helpdesk.domain.rule_model import Draft, Refused, ReportOnly, has_credential, redacted
 from cedesk.helpdesk.domain.tickets import TAG, Status
 
 NAME_MAX = engine.NAME_MAX
@@ -87,37 +92,22 @@ class Targets:
     contact_fields: frozenset[str]  # keys of the workspace's contact fields
 
 
-@dataclass(frozen=True)
-class Draft:
-    source_id: str
-    title: str
-    active: bool  # the Zendesk trigger's own flag (the draft is saved disabled regardless)
-    event: str
-    conditions: list[dict[str, Any]]
-    actions: list[dict[str, Any]]
-    notes: list[str] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class Refused:
-    source_id: str
-    title: str
-    active: bool
-    reasons: list[str]
-
-
-@dataclass(frozen=True)
-class ReportOnly:
-    kind: Literal["automation", "sla_policy"]
-    source_id: str
-    title: str
-    active: bool
-    lines: list[str]  # what it does, in plain words
-    hint: str  # where to rebuild it in CeDesk
+__all__ = [
+    "Cannot", "Draft", "Refused", "ReportOnly", "Targets", "convert_automation",
+    "convert_trigger", "email_action",
+]  # fmt: skip
 
 
 class _Cannot(Exception):
     pass
+
+
+Cannot = _Cannot  # for the other converters (rule_convert_freshdesk)
+
+
+def email_action(subject: str, body: str, notes: list[str]) -> dict[str, Any]:
+    """An email to the customer as a CeDesk `send_email` action (raises `Cannot`)."""
+    return _email(["requester_id", subject, body], notes)
 
 
 def _s(value: Any) -> str:
@@ -141,6 +131,9 @@ def convert_trigger(raw: Mapping[str, Any], targets: Targets) -> Draft | Refused
     any_ = [c for c in conds.get("any") or [] if isinstance(c, Mapping)]
 
     event, rest = _event(all_, reasons)
+    if event == "customer_replied":
+        notes.append("CeDesk runs this only while the ticket is Open or Pending (Zendesk also on "
+                     "Solved tickets).")  # fmt: skip
     if any(c.get("field") in ("update_type", "comment_is_public") for c in any_):
         reasons.append("It tests the kind of update inside an 'any' list.")
     converted: list[dict[str, Any]] = []
@@ -278,6 +271,8 @@ def _any(any_: Sequence[Mapping[str, Any]], targets: Targets, notes: list[str]) 
 
 def _action(a: Mapping[str, Any], targets: Targets, notes: list[str]) -> list[dict[str, Any]]:
     name, value = _s(a.get("field")), a.get("value")
+    if has_credential(a):
+        raise _Cannot(f"The action '{name}' contains a credential, which is never copied.")
     if name == "status":
         source_status = _s(value)
         status = _STATUS.get(source_status)
@@ -431,13 +426,88 @@ def summarize_automation(raw: Mapping[str, Any]) -> ReportOnly:
     ] + [
         "or " + _line(c) for c in conds.get("any") or [] if isinstance(c, Mapping)
     ] + [
-        f"then {_s(a.get('field'))}: {_s(a.get('value'))}"[:160]
+        f"then {_s(a.get('field'))}: {_s(redacted(a).get('value'))}"[:160]
         for a in raw.get("actions") or [] if isinstance(a, Mapping)
     ]  # fmt: skip
     return ReportOnly(
         "automation", _s(raw.get("id")), _s(raw.get("title")), raw.get("active") is not False,
         lines, "Zendesk runs this every hour. Rebuild it with a Workflow wait step.",
     )  # fmt: skip
+
+
+# Automations: a time_passed draft where the timer maps exactly
+
+HOURS_MAX = engine.MAX_MINUTES // 60
+_EXACT_TIMER = "NEW"  # Zendesk "Hours since created"
+_TIMER_OPS = ("is", "greater_than")
+
+
+def convert_automation(raw: Mapping[str, Any], targets: Targets) -> Draft | ReportOnly:
+    """A Zendesk automation as a disabled `time_passed` draft counting from the ticket's
+    creation, or (anything else) the plain-words report with every reason it isn't one."""
+    report = summarize_automation(raw)
+    reasons: list[str] = []
+    notes: list[str] = []
+    conds = raw.get("conditions")
+    conds = conds if isinstance(conds, Mapping) else {}
+    all_ = [c for c in conds.get("all") or [] if isinstance(c, Mapping)]
+    if any(isinstance(c, Mapping) for c in conds.get("any") or []):
+        reasons.append("It uses 'any' conditions together with a timer.")
+    timers = [c for c in all_ if _s(c.get("field")) in _TIME]
+    minutes = _automation_timer(timers, reasons)
+    converted: list[dict[str, Any]] = []
+    for c in all_:
+        if not any(c is t for t in timers):
+            _try(lambda c=c: converted.append(_condition(c, targets, notes)), reasons)
+    actions: list[dict[str, Any]] = []
+    for a in [x for x in raw.get("actions") or [] if isinstance(x, Mapping)]:
+        _try(lambda a=a: actions.extend(_action(a, targets, notes)), reasons)
+    if not actions and not reasons:
+        reasons.append("It has no action.")
+    if not converted and not reasons:
+        converted.append({"kind": "status_in", "statuses": _ALL_STATUSES})
+        notes.append("It has no condition besides the timer, so the draft matches a ticket in "
+                     "any status.")  # fmt: skip
+    timer = {"since": "created", "minutes": minutes, "unit": "hours"} if minutes else None
+    if not reasons and timer is not None:
+        try:
+            engine.parse_rule(
+                uuid4(), report.title[:NAME_MAX] or "x", "time_passed", converted, actions, timer
+            )
+        except engine.RuleError as exc:
+            reasons.append(str(exc))
+    if reasons or timer is None:
+        lines = [*report.lines, *(f"not converted: {r}" for r in dict.fromkeys(reasons))]
+        return ReportOnly(report.kind, report.source_id, report.title, report.active, lines,
+                          report.hint)  # fmt: skip
+    notes += [
+        "Zendesk checks automations once an hour; CeDesk runs the draft once per ticket, as "
+        "soon as the time has passed.",
+        "CeDesk counts only tickets created after the draft is switched on; Zendesk also "
+        "acted on older tickets.",
+    ]
+    title = report.title or f"Zendesk automation {report.source_id}"
+    return Draft(report.source_id, title, report.active, "time_passed", converted, actions,
+                 list(dict.fromkeys(notes)), timer)  # fmt: skip
+
+
+def _automation_timer(timers: Sequence[Mapping[str, Any]], reasons: list[str]) -> int | None:
+    """Minutes of the one exact timer, or None with the reason."""
+    if len(timers) != 1:
+        reasons.append("It needs exactly one 'hours since' condition to become a timer.")
+        return None
+    name, op, value = (_s(timers[0].get(k)) for k in ("field", "operator", "value"))
+    if name != _EXACT_TIMER:
+        reasons.append(f"CeDesk can't count from when the ticket was {_TIME[name]}.")
+        return None
+    if op not in _TIMER_OPS:
+        reasons.append(f"The timer uses '{op}'; only calendar hours 'is' or 'more than' map.")
+        return None
+    if not value.isdigit() or not 1 <= int(value) <= HOURS_MAX:
+        reasons.append(f"The timer's hours '{value}' are not a whole number from 1 to "
+                       f"{HOURS_MAX}.")  # fmt: skip
+        return None
+    return int(value) * 60
 
 
 _SLA_USED = {"first_reply_time": "first reply", "total_resolution_time": "resolve"}

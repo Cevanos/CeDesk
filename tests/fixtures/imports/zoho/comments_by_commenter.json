@@ -1,0 +1,76 @@
+{
+ "data": [
+  {
+   "id": "c1",
+   "content": "I sent the photo you asked for",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:00:00.000Z",
+   "isPublic": true,
+   "commenterId": "u1",
+   "commenter": {
+    "name": "Asha",
+    "type": "END_USER",
+    "email": "asha@example.com"
+   }
+  },
+  {
+   "id": "c2",
+   "content": "Following up from the contact portal",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:05:00.000Z",
+   "isPublic": true,
+   "commenterId": "u1",
+   "commenter": {
+    "name": "Asha",
+    "type": "End User",
+    "email": "asha@example.com"
+   }
+  },
+  {
+   "id": "c3",
+   "content": "Contact comment named on the comment itself",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:10:00.000Z",
+   "isPublic": true,
+   "commenterType": "contact",
+   "commenterId": "u1"
+  },
+  {
+   "id": "c4",
+   "content": "We have shipped a replacement",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:15:00.000Z",
+   "isPublic": true,
+   "commenterId": "a1",
+   "commenter": {
+    "name": "Neha",
+    "type": "AGENT",
+    "email": "neha@acme.com"
+   }
+  },
+  {
+   "id": "c5",
+   "content": "Commenter of unknown type",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:20:00.000Z",
+   "isPublic": true,
+   "commenterId": "x1",
+   "commenter": {
+    "name": "Someone"
+   }
+  },
+  {
+   "id": "c6",
+   "content": "A customer's private comment stays a note",
+   "contentType": "plainText",
+   "commentedTime": "2025-03-01T13:25:00.000Z",
+   "isPublic": false,
+   "commenterId": "u1",
+   "commenter": {
+    "name": "Asha",
+    "type": "END_USER",
+    "email": "asha@example.com"
+   }
+  }
+ ]
+}

@@ -31,6 +31,33 @@ def test_priority_and_channel_fall_back_sensibly() -> None:
     assert rules.channel("carrier pigeon") == "api"
 
 
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("Customer Portal", "portal"),  # Zoho
+        ("Feedback Widget", "web"),
+        ("Forums", "web"),
+        ("facebook-messenger", "chat"),  # Gorgias
+        ("facebook-mention", "chat"),
+        ("facebook", "chat"),
+        ("instagram-direct-message", "chat"),
+        ("instagram-comment", "chat"),
+        ("instagram-ad-comment", "chat"),
+        ("twitter-direct-message", "chat"),
+        ("twitter", "chat"),
+        ("whatsapp", "chat"),
+        ("sms", "chat"),
+        ("aircall", "phone"),
+        ("phone", "phone"),
+        ("yotpo-review", "web"),
+        ("live-chat", "chat"),
+        ("some-new-thing", "api"),
+    ],
+)
+def test_provider_channel_words_with_hyphens_find_their_channel(raw: str, want: str) -> None:
+    assert rules.channel(raw) == want
+
+
 def test_team_is_suggested_by_name_then_by_words_and_only_if_it_exists() -> None:
     teams = ["Billing", "Shipping", "Tech"]
     assert rules.suggest_team("billing", teams) == "Billing"
@@ -84,6 +111,7 @@ def test_options_default_to_everything_in_run_order() -> None:
     assert chosen.kinds == ("tickets", "replies")  # always in run order
     assert chosen.team_map == {"g1": team, "g2": None}
     assert chosen.as_json() == {
+        "names": rules.NAMES_NOW,
         "kinds": ["tickets", "replies"],
         "team_map": {"g1": str(team), "g2": None},
     }
@@ -138,15 +166,22 @@ def test_a_result_is_what_an_admin_reads() -> None:
 
 
 def test_a_message_is_new_by_its_source_id_else_by_kind_and_second() -> None:
-    from cedesk.helpdesk.service.imports.framework import _is_new
+    from cedesk.helpdesk.service.imports.framework import _fresh
 
     at = datetime(2025, 1, 1, 10, 0, 5, 700_000, tzinfo=UTC)
-    known = ({"m1"}, {("agent", int(at.timestamp()))})
-    assert _is_new(Message("agent", "x", at, "m1"), known) is False
-    assert _is_new(Message("agent", "x", at, "m2"), known) is True
-    assert _is_new(Message("agent", "x", at), known) is False  # no id: same kind and second
-    assert _is_new(Message("customer", "x", at), known) is True
-    assert _is_new(Message("agent", "x", at, "m1"), None) is True  # a ticket not here yet
+    stamp = ("agent", int(at.timestamp()))
+    known: tuple[set[str], set[tuple[str, int]], dict[tuple[str, int], int]] = (
+        {"m1"}, {stamp}, {},
+    )  # fmt: skip
+
+    def new(m: Message) -> bool:
+        return _fresh([m], known)[0] == [m]
+
+    assert new(Message("agent", "x", at, "m1")) is False
+    assert new(Message("agent", "x", at, "m2")) is True
+    assert new(Message("agent", "x", at)) is False  # no id: same kind and second
+    assert new(Message("customer", "x", at)) is True
+    assert _fresh([Message("agent", "x", at, "m1")], None)[0] != []  # a ticket not here yet
 
 
 def test_syncing_is_offered_for_every_source_but_a_csv_file() -> None:

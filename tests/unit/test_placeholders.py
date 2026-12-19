@@ -28,3 +28,31 @@ def test_numbers_read_naturally() -> None:
 
 def test_unknown_placeholders_stay_visible() -> None:
     assert fill("{{customer.phone}} {{oops}}") == "{{customer.phone}} {{oops}}"
+
+
+def test_ticket_link_is_filled_where_there_is_a_ticket() -> None:
+    link = "https://portal.test/acme/tickets/1"
+    body = "Answer here: {{ticket.link}}"
+    got = render(body, customer_name="Ana", agent_name="Neha", fields={}, ticket_link=link)
+    assert got == f"Answer here: {link}"
+    # no portal address or slug: a dash, never the raw placeholder in a customer's email
+    assert render(body, customer_name="Ana", agent_name="Neha", fields={}, ticket_link="") == (
+        f"Answer here: {EMPTY}"
+    )
+    # no ticket at all (a campaign): stays as written
+    assert fill(body) == body
+
+
+def test_ticket_link_is_a_known_placeholder() -> None:
+    from cedesk.helpdesk.domain.scheduled_replies import RuleError, check_placeholders
+    from cedesk.helpdesk.service.ticket_links import wants_link
+
+    check_placeholders("Reply at {{ ticket.link }}")  # accepted
+    try:
+        check_placeholders("{{ticket.url}}")
+    except RuleError:
+        pass
+    else:
+        raise AssertionError("an unknown placeholder must be refused")
+    assert wants_link("go: {{ ticket.link }}")
+    assert not wants_link("Hi {{customer.name}}, see ticket.link")

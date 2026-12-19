@@ -329,6 +329,7 @@ def _worker(once: bool) -> int:
     from cedesk.dnscheck import DnsLookup
     from cedesk.helpdesk.api.campaigns import config_of as campaign_config
     from cedesk.helpdesk.domain import signup as signup_rules
+    from cedesk.helpdesk.domain.import_lifecycle import Mode as ImportMode
     from cedesk.helpdesk.domain.limits import parse_plans
     from cedesk.helpdesk.service import limits as plan_limits
     from cedesk.helpdesk.service.agent import expire_everywhere as expire_proposals
@@ -367,8 +368,16 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.help_gaps import prune_everywhere as prune_search_misses
     from cedesk.helpdesk.service.help_gaps import run_due as run_help_gaps
     from cedesk.helpdesk.service.idempotency import sweep_everywhere
-    from cedesk.helpdesk.service.imports.framework import make_importers, retry_policy
+    from cedesk.helpdesk.service.imports.framework import (
+        file_limits,
+        lifecycle_policy,
+        make_importers,
+        retry_policy,
+    )
+    from cedesk.helpdesk.service.imports.framework import oauth_apps as import_oauth_apps
     from cedesk.helpdesk.service.imports.framework import run_due as run_imports
+    from cedesk.helpdesk.service.imports.lifecycle import sweep as import_lifecycle_sweep
+    from cedesk.helpdesk.service.imports.uploads import check_due as check_uploads
     from cedesk.helpdesk.service.incidents import detect_everywhere as detect_incidents
     from cedesk.helpdesk.service.jira import make_post
     from cedesk.helpdesk.service.leave import prune_everywhere as prune_leaves
@@ -397,6 +406,7 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.snooze import wake_everywhere
     from cedesk.helpdesk.service.stream import prune_everywhere as prune_stream
     from cedesk.helpdesk.service.task_alerts import alert_everywhere as alert_tasks
+    from cedesk.helpdesk.service.timers import run_everywhere as run_timer_rules
     from cedesk.helpdesk.service.webhooks import WebhookFanout
     from cedesk.helpdesk.service.webhooks import prune_everywhere as prune_webhooks
     from cedesk.helpdesk.service.webhooks import send_due as send_webhooks
@@ -490,7 +500,15 @@ def _worker(once: bool) -> int:
         webhook_client = WebhookClient()
         chats = ChatPoller(sm, cevanos, batch=settings.cevanos_poll_batch)
         importers = make_importers(
-            settings.secret_key.get_secret_value(), store, retry=retry_policy(settings)
+            settings.secret_key.get_secret_value(),
+            store,
+            retry=retry_policy(settings),
+            limits=file_limits(settings),
+            lifecycle=lifecycle_policy(settings),
+            zendesk_export=settings.import_zendesk_export,
+            intercom_export=settings.import_intercom_export,
+            gorgias_export=settings.import_gorgias_export,
+            oauth_apps=import_oauth_apps(settings),
         )
         swept_at = 0.0
         alerted_at = 0.0
@@ -510,6 +528,7 @@ def _worker(once: bool) -> int:
         # Self-service sign-up codes go out on their own lane, beside this loop, so no job
         # below can hold a code back. Only with sign-up on; off, nothing here changes.
         lane: asyncio.Task[None] | None = None
+        upload_check: asyncio.Task[int] | None = None  # big uploads (import plan 1.F1)
         listening = contextlib.AsyncExitStack()
         if settings.signup_enabled:
             wake = None
@@ -603,6 +622,17 @@ def _worker(once: bool) -> int:
                     )
                 # Imports from other help desks work in slices of about 20 seconds, so the
                 # email, outbox and SLA work below is never held up by a big import.
+                # Big uploads are checked here, not in the request (import plan 1.F1), in a
+                # task of their own: a 20 GiB check never holds up email, SLA or imports.
+                if upload_check is None or upload_check.done():
+                    if upload_check is not None:
+                        if upload_check.exception() is not None:
+                            logger.error("upload check pass failed",
+                                         exc_info=upload_check.exception())  # fmt: skip
+                        elif upload_check.result():
+                            logger.info(f"uploads checked: {upload_check.result()}",
+                                        extra={"event": "import"})  # fmt: skip
+                    upload_check = asyncio.create_task(check_uploads(sm, importers))
                 try:
                     importing = await run_imports(sm, importers)
                 except Exception:
@@ -726,6 +756,14 @@ def _worker(once: bool) -> int:
                         logger.exception("Waking snoozed tickets failed")
                     if woke:
                         logger.info(f"Snoozed tickets woke: {woke}", extra={"event": "snooze"})
+                    try:  # time-passed rules whose time came (once a minute)
+                        timed = await run_timer_rules(sm)
+                    except Exception:
+                        timed = 0
+                        logger.exception("Time-passed rules failed")
+                    if timed:
+                        logger.info(f"Time-passed rules ran: {timed}",
+                                    extra={"event": "automation"})  # fmt: skip
                     try:
                         scheduled_sent = await run_scheduled_replies(sm)
                     except Exception:
@@ -779,6 +817,12 @@ def _worker(once: bool) -> int:
                     detected_at = time.monotonic()
                 if time.monotonic() - swept_at > SWEEP_EVERY_SECONDS:
                     await sweep_everywhere(sm)
+                    try:  # credentials and uploaded files kept too long (import plan Phase 2)
+                        await import_lifecycle_sweep(
+                            sm, store, importers.lifecycle, ImportMode(settings.import_lifecycle)
+                        )
+                    except Exception:
+                        logger.exception("Import lifecycle sweep failed")
                     try:  # customer exports past their 7 days (S11)
                         await remove_expired_exports(sm, store)
                     except Exception:
@@ -913,6 +957,11 @@ def _worker(once: bool) -> int:
                     return
                 await asyncio.sleep(settings.worker_interval_seconds)
         finally:
+            if upload_check is not None:
+                if not once:  # a cut check is taken again when its lease runs out
+                    upload_check.cancel()
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await upload_check
             if lane is not None:
                 lane.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

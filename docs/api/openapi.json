@@ -2862,7 +2862,7 @@
           "ticket tools"
         ],
         "summary": "Split a ticket: move chosen messages to a new ticket",
-        "description": "The messages move (they keep their ids, times and files), so a customer replying to a moved email lands on the new ticket. The new ticket has the same customer, channel, priority, type, team, fields and tags; its SLA clock starts at the earliest moved message; its 'ticket created' rules do not run and it does not count toward the plan's tickets a month. The two tickets are linked and each gets a line. The customer is not told. Not for live chats, demo tickets, merged tickets or erased customers (409). Needs the reply, change-fields and create-ticket rights.",
+        "description": "The messages move (they keep their ids, times and files), so a customer replying to a moved email lands on the new ticket. The new ticket has the same customer, channel, priority, type, team, fields and tags; its SLA clock starts at the earliest moved message (not for imported history, which gives no SLA); its 'ticket created' rules do not run and it does not count toward the plan's tickets a month. The two tickets are linked and each gets a line. The customer is not told. Not for live chats, demo tickets, merged tickets or erased customers (409). Needs the reply, change-fields and create-ticket rights.",
         "operationId": "split_ticket_api_v1_tickets__ticket_id__split_post",
         "security": [
           {
@@ -4391,6 +4391,64 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v1/contacts/{contact_id}/email": {
+      "put": {
+        "tags": [
+          "contacts"
+        ],
+        "summary": "Change a customer's email address (audited)",
+        "description": "Needs the right to merge customers, and a role that isn't limited to one team (403). The customer's portal sign-ins and unused codes end, campaign emails still waiting are skipped, and an unsubscribe follows to the new address. When the old address was wrong, ticket emails still waiting go to the new one (surveys and transcripts are not sent).",
+        "operationId": "change_email_api_v1_contacts__contact_id__email_put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "contact_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Contact Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactEmailIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactDetailOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such customer"
+          },
+          "409": {
+            "description": "Another customer has the address (merge them instead)"
+          },
+          "422": {
+            "description": "Not a valid address, or an erased customer"
           }
         }
       }
@@ -16050,7 +16108,7 @@
             "description": "No reports right"
           },
           "404": {
-            "description": "No such ticket, or not one the caller can open"
+            "description": "No such ticket, one the caller can't open, or no SLA yet"
           },
           "422": {
             "description": "Validation Error",
@@ -16302,7 +16360,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CustomerOut"
+                  "$ref": "#/components/schemas/PortalMeOut"
                 }
               }
             }
@@ -16541,6 +16599,78 @@
         }
       }
     },
+    "/api/v1/portal/tickets/with-files": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Open a ticket with files (customer)",
+        "description": "As `POST /portal/tickets`, as a form (`multipart/form-data`): `message`, optional `type_id`, `fields` (a JSON object as text) and up to 5 files in `files`. The limits are in `files` of GET /portal/me. Nothing is saved when a file is refused.",
+        "operationId": "open_ticket_with_files_api_v1_portal_tickets_with_files_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "message": {
+                    "type": "string"
+                  },
+                  "type_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "fields": {
+                    "type": "string",
+                    "description": "A JSON object, by field key."
+                  },
+                  "files": {
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object",
+                "required": [
+                  "message"
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalTicketOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The workspace turned off customer files"
+          },
+          "413": {
+            "description": "The form is over the size limit"
+          },
+          "422": {
+            "description": "A file or the message is not accepted"
+          },
+          "429": {
+            "description": "Too many tickets or files this hour; see Retry-After"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/portal/tickets/{ticket_id}": {
       "get": {
         "tags": [
@@ -16677,6 +16807,85 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/portal/tickets/{ticket_id}/messages/with-files": {
+      "post": {
+        "tags": [
+          "portal"
+        ],
+        "summary": "Reply on my ticket with files (customer)",
+        "description": "As the reply above, as a form (`multipart/form-data`): `body` and up to 5 files in `files`. The limits are in `files` of GET /portal/me. Nothing is saved when a file is refused. A reply with files is never treated as a thank-you.",
+        "operationId": "reply_with_files_api_v1_portal_tickets__ticket_id__messages_with_files_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalTicketOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "View-only ticket, or the workspace turned off customer files"
+          },
+          "404": {
+            "description": "Not found, or not this customer's"
+          },
+          "413": {
+            "description": "The form is over the size limit"
+          },
+          "422": {
+            "description": "A file or the message is not accepted"
+          },
+          "429": {
+            "description": "Too many files this hour; see Retry-After"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "body": {
+                    "type": "string"
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  }
+                },
+                "required": [
+                  "body"
+                ]
               }
             }
           }
@@ -19166,7 +19375,7 @@
           "reports"
         ],
         "summary": "Open tickets at the end of each past day (Supervisor, Admin)",
-        "description": "From daily snapshots the worker takes, so history starts the day this feature shipped and a day the worker was down is missing. The days a period touches are the workspace's local days (its SLA calendar's time zone). `breaching`: open or pending and past their SLA time at that moment; imported tickets never count. Tickets merged into another are left out.",
+        "description": "From daily snapshots the worker takes, so history starts the day this feature shipped and a day the worker was down is missing. The days a period touches are the workspace's local days (its SLA calendar's time zone). `breaching`: open or pending and past their SLA time at that moment; an imported ticket counts only once its SLA has started. Tickets merged into another are left out.",
         "operationId": "backlog_report_api_v1_reports_backlog_get",
         "security": [
           {
@@ -20005,7 +20214,7 @@
           "reports"
         ],
         "summary": "The queue right now: open, waiting, SLA due soon, agents (Supervisor, Admin)",
-        "description": "Refreshed by the page on the live stream's ticket events and every 30 s; many viewers of the same scope share one answer for about 5 seconds. A role limited to one team gets that team's queue. Imported tickets never count as waiting, at risk or breached; merged tickets are left out.",
+        "description": "Refreshed by the page on the live stream's ticket events and every 30 s; many viewers of the same scope share one answer for about 5 seconds. A role limited to one team gets that team's queue. An imported ticket counts as waiting, at risk or breached only once its SLA has started; merged tickets are left out.",
         "operationId": "live_view_api_v1_reports_live_get",
         "security": [
           {
@@ -20364,7 +20573,7 @@
           "imports"
         ],
         "summary": "Connect a help desk to import from (Admin)",
-        "description": "The credentials are checked with the source, then kept encrypted. 422 when the source refuses them, 503 when it can't be reached. Intercom, Zendesk, Freshdesk, Gorgias and Help Scout (HubSpot and Zoho Desk come in Phase 3). Accepts `Idempotency-Key`.",
+        "description": "The credentials are checked with the source, then kept encrypted. 422 when the source refuses them, 503 when it can't be reached. 409 when the workspace already has data from another account of the source (Intercom, Help Scout, HubSpot, Zoho Desk). Intercom, Zendesk, Freshdesk, Gorgias, Help Scout, HubSpot and Zoho Desk. Help Scout, HubSpot and Zoho Desk can also be connected with their own sign-in page (`/imports/oauth`), where the server offers it. Accepts `Idempotency-Key`.",
         "operationId": "connect_api_v1_imports_connections_post",
         "security": [
           {
@@ -20503,6 +20712,346 @@
               "schema": {
                 "type": "string",
                 "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/uploads": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Start uploading export files (Admin)",
+        "description": "Names and sizes of the files; then send each file's parts (PUT .../parts/{n}) and complete the upload. Its connection can't be discovered, dry run or run until then. 404 unless the server allows uploads (CEDESK_IMPORT_FILE_UPLOADS). Accepts `Idempotency-Key`.",
+        "operationId": "start_upload_api_v1_imports_uploads_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/uploads/{upload_id}/files/{file_index}/parts/{n}": {
+      "put": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Send one part of an uploaded file (Admin)",
+        "description": "The body is the part's bytes (every part of a file but its last is exactly `part_size` long). `X-Content-SHA256` (optional): the part's SHA-256 in hex; when sent, the bytes must match it (422 otherwise). Browsers can hash only on HTTPS pages, so a page served over plain HTTP may leave it out. Sending a part again with the same bytes changes nothing (safe to retry); with other bytes it is refused (409). 413 over the part size.",
+        "operationId": "put_part_api_v1_imports_uploads__upload_id__files__file_index__parts__n__put",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Upload Id"
+            }
+          },
+          {
+            "name": "file_index",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 0,
+              "title": "File Index"
+            }
+          },
+          {
+            "name": "n",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000000,
+              "minimum": 0,
+              "title": "N"
+            }
+          },
+          {
+            "name": "x-content-sha256",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Content-Sha256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PartOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/uploads/{upload_id}": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "An upload: the parts that arrived, its problems (Admin)",
+        "description": "After a browser reload, send only the parts not in `received`.",
+        "operationId": "upload_status_api_v1_imports_uploads__upload_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Abandon an upload: its parts are deleted (Admin)",
+        "description": "The connection is closed; the history stays. Again: nothing more happens. 409 while a run of it is in progress.",
+        "operationId": "abandon_upload_api_v1_imports_uploads__upload_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Upload Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/uploads/{upload_id}/complete": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Check a whole upload and make it importable (Admin)",
+        "description": "Every part must have arrived. Each file is read once: its SHA-256 and the format's checks. Without problems the upload is `complete` and its connection is used like any other (discover, dry run, run). With problems, 422, and the upload keeps them (GET it). An upload over 256 MiB is checked by the worker instead: 202 with state `checking`; poll `GET /imports/uploads/{id}` until it is `complete` or back to `receiving` with `problems`. The body is optional: `accept` lists the problems the Admin chose to continue past (those listed with `acceptable: true`). Accepts `Idempotency-Key`.",
+        "operationId": "complete_upload_api_v1_imports_uploads__upload_id__complete_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "upload_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Upload Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/UploadCompleteIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -20723,6 +21272,122 @@
         }
       }
     },
+    "/api/v1/imports/rule-files/zendesk": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Bring rules from a Zendesk rules JSON file over as sandbox drafts (Admin)",
+        "description": "The request body is the JSON file as Zendesk's API returns it (`{\"triggers\": [...]}` and/or `{\"automations\": [...]}`, at most 5 MB, 2,000 rules). Converted like `POST /imports/connections/{id}/rules`: a preview by default; with `preview=false` drafts are saved DISABLED in the Sandbox, never in live rules. The file is not kept. 422 when the file is not such JSON.",
+        "operationId": "bring_rule_file_over_api_v1_imports_rule_files_zendesk_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Preview"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleImportOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/rule-files/intercom": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Bring Intercom workflows from export files over as sandbox drafts (Admin)",
+        "description": "The request body is what Intercom's `GET /export/workflows/{id}` returns (one, a list, or `{\"workflows\": [...], \"teams\": [...]}` with a saved `GET /teams` to name teams), at most 5 MB. Intercom documents only the export's envelope: a workflow becomes a draft only when every condition and step is one the converter recognises; anything else is refused with its reasons. A preview by default; with `preview=false` drafts are saved DISABLED in the Sandbox, never in live rules. The file is not kept. 422 when the file is not such JSON.",
+        "operationId": "bring_intercom_workflows_over_api_v1_imports_rule_files_intercom_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Preview"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RuleImportOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {}
+            }
+          }
+        }
+      }
+    },
     "/api/v1/imports/connections/{connection_id}/report": {
       "get": {
         "tags": [
@@ -20884,6 +21549,104 @@
             }
           }
         },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__imports__ConnectionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/connections/{connection_id}": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "A connection, and until when it keeps its credentials or files (Admin)",
+        "description": "`credentials_until` / `files_until`: when the server closes it (import lifecycle). A failed run's connection is kept 14 days for a resume; one never run, 7 days; an upload never completed, 48 hours; a sync, while it looks successfully, up to 90 days (extendable).",
+        "operationId": "get_connection_api_v1_imports_connections__connection_id__get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__imports__ConnectionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/connections/{connection_id}/extend-sync": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Keep a syncing connection 30 days longer (Admin)",
+        "description": "Moves the sync's maximum (`credentials_until`) 30 days later. Audited. 409 when the connection isn't syncing, is closed, or was extended 12 times.",
+        "operationId": "extend_sync_api_v1_imports_connections__connection_id__extend_sync_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "connection_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Connection Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -21612,6 +22375,266 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HistoryOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/oauth": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Which help desks can be connected with their sign-in page (Admin)",
+        "operationId": "availability_api_v1_imports_oauth_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OAuthSourceOut"
+                  },
+                  "type": "array",
+                  "title": "Response Availability Api V1 Imports Oauth Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/imports/oauth/{source}/start": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Start connecting a help desk with its sign-in page (Admin)",
+        "description": "503: not set up on this server. 404: reconnecting a connection that doesn't exist (or is of another source). 409: that connection was closed.",
+        "operationId": "start_api_v1_imports_oauth__source__start_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "helpscout",
+                "hubspot",
+                "zoho"
+              ],
+              "type": "string",
+              "title": "Source"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthStartIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthStartOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/oauth/{source}/callback": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "The help desk sends the Admin back here after the approval screen",
+        "description": "Saves nothing. Redirects to `<app_url>/settings/imports?import_oauth=finish&source=<source>[&connection=<id>]#state=...&code=...[&location=...]`: the app posts the fragment's values to `POST /imports/oauth/{source}/finish`. Or, when there is nothing to finish, `?import_oauth=<result>&source=<source>[&connection=<id>]` with expired or denied. Not called by an app.",
+        "operationId": "callback_api_v1_imports_oauth__source__callback_get",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Source"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1500
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "State"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Code"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Error"
+            }
+          },
+          {
+            "name": "location",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 20
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Location"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/imports/oauth/{source}/finish": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Finish connecting a help desk after its sign-in page (Admin)",
+        "description": "Send the `state`, `code` and `location` the callback put in the URL fragment, signed in as the member who started. Exchanges the one-time code, checks the account and saves the connection (credentials encrypted). Results: connected, expired, wrong_member (started by someone else, or in another workspace: nothing saved), refused, wrong_account, account_taken, pick_org, unsupported_region, try_again, unavailable. A code works once: sending it again answers refused.",
+        "operationId": "finish_api_v1_imports_oauth__source__finish_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "helpscout",
+                "hubspot",
+                "zoho"
+              ],
+              "type": "string",
+              "title": "Source"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthFinishIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthFinishOut"
                 }
               }
             }
@@ -33030,6 +34053,31 @@
             "format": "date-time",
             "title": "Updated At"
           },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Domains",
+            "description": "Web domains (lower case)."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "attributes": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Attributes",
+            "description": "Custom values, keyed by company field key."
+          },
           "open_tickets": {
             "type": "integer",
             "title": "Open Tickets"
@@ -33147,6 +34195,31 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Domains",
+            "description": "Web domains (lower case)."
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "attributes": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Attributes",
+            "description": "Custom values, keyed by company field key."
           }
         },
         "type": "object",
@@ -33888,6 +34961,28 @@
           "organization"
         ],
         "title": "ContactDetailOut"
+      },
+      "ContactEmailIn": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 254,
+            "minLength": 3,
+            "title": "Email"
+          },
+          "keep_old_address": {
+            "type": "boolean",
+            "title": "Keep Old Address",
+            "description": "true: the customer changed address; mail from the old one still finds them. false: the old address was wrong and is removed. No default on purpose."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "email",
+          "keep_old_address"
+        ],
+        "title": "ContactEmailIn"
       },
       "ContactFieldBrief": {
         "properties": {
@@ -36018,6 +37113,14 @@
             "title": "Status Map",
             "description": "The source's status -> open/pending/resolved."
           },
+          "statuses": {
+            "items": {
+              "$ref": "#/components/schemas/SourceStatusOut"
+            },
+            "type": "array",
+            "title": "Statuses",
+            "description": "Statuses the source account defines itself (Freshdesk): each must be mapped in the run's `status_map` before a run with tickets can start."
+          },
           "warnings": {
             "items": {
               "type": "string"
@@ -36188,6 +37291,14 @@
             "type": "array",
             "title": "Warnings",
             "description": "For example \"No team picked for Billing.\""
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/FieldOutcomeOut"
+            },
+            "type": "array",
+            "title": "Fields",
+            "description": "Every custom field the source defines, with its outcome (import plan Phase 5). Empty when the source gives no definitions."
           }
         },
         "type": "object",
@@ -37534,6 +38645,102 @@
           "select"
         ],
         "title": "FieldKind"
+      },
+      "FieldOutcomeOut": {
+        "properties": {
+          "ref": {
+            "type": "string",
+            "title": "Ref",
+            "description": "How `field_plan` names it: \"contact:tier\", \"ticket:plan\"."
+          },
+          "entity": {
+            "type": "string",
+            "enum": [
+              "contact",
+              "company",
+              "ticket"
+            ],
+            "title": "Entity"
+          },
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "source_kind": {
+            "type": "string",
+            "title": "Source Kind",
+            "description": "The source's own type name."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "exact",
+              "needs_choice",
+              "unsupported",
+              "over_limit"
+            ],
+            "title": "Status",
+            "description": "builtin: the importer maps it itself; exact: stored as `target_kind` unless skipped; needs_choice / unsupported / over_limit: a run can't start until `field_plan` answers with one of `allowed`."
+          },
+          "target_key": {
+            "type": "string",
+            "title": "Target Key",
+            "description": "The CeDesk field key the values go to."
+          },
+          "target_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Kind"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "allowed": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed",
+            "description": "keep, text, select, tags, skip"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "reuse": {
+            "type": "boolean",
+            "title": "Reuse",
+            "description": "A CeDesk field with this key exists.",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "ref",
+          "entity",
+          "source_key",
+          "label",
+          "source_kind",
+          "status",
+          "target_key"
+        ],
+        "title": "FieldOutcomeOut"
       },
       "FlowIn": {
         "properties": {
@@ -41767,7 +42974,7 @@
             "type": "string",
             "maxLength": 50000,
             "title": "Body",
-            "description": "Replies fill {{customer.first_name}}, {{customer.name}}, {{agent.name}} and {{fields.<key>}} (\"—\" when empty). May be empty only when sending files.",
+            "description": "Replies fill {{customer.first_name}}, {{customer.name}}, {{agent.name}}, {{fields.<key>}} and {{ticket.link}} (the customer's page for this ticket in the portal) (\"—\" when empty). May be empty only when sending files.",
             "default": ""
           },
           "mention_ids": {
@@ -42695,6 +43902,175 @@
         ],
         "title": "NotificationOut"
       },
+      "OAuthFinishIn": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "maxLength": 1500,
+            "minLength": 1,
+            "title": "State",
+            "description": "From the URL fragment."
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Code",
+            "description": "From the URL fragment."
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location",
+            "description": "From the URL fragment, when there (Zoho)."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "code"
+        ],
+        "title": "OAuthFinishIn"
+      },
+      "OAuthFinishOut": {
+        "properties": {
+          "result": {
+            "type": "string",
+            "enum": [
+              "connected",
+              "expired",
+              "wrong_member",
+              "denied",
+              "refused",
+              "wrong_account",
+              "account_taken",
+              "pick_org",
+              "unsupported_region",
+              "try_again",
+              "unavailable"
+            ],
+            "title": "Result"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id",
+            "description": "The connection made or reconnected; null when nothing was saved."
+          }
+        },
+        "type": "object",
+        "required": [
+          "result",
+          "connection_id"
+        ],
+        "title": "OAuthFinishOut"
+      },
+      "OAuthSourceOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "helpscout",
+              "hubspot",
+              "zoho"
+            ],
+            "title": "Source"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available",
+            "description": "Connect with the vendor's sign-in page is offered."
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "Why not, for the Admin; null when available."
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "label",
+          "available",
+          "reason"
+        ],
+        "title": "OAuthSourceOut"
+      },
+      "OAuthStartIn": {
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id",
+            "description": "Reconnect this open connection (its access ended or was refused): new tokens for the same account. Null: a new connection."
+          },
+          "settings": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Settings",
+            "description": "Zoho Desk only: org_id (when the account has several organisations), include_archived. Ignored for the other sources."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "OAuthStartIn"
+      },
+      "OAuthStartOut": {
+        "properties": {
+          "authorize_url": {
+            "type": "string",
+            "title": "Authorize Url",
+            "description": "Open this in the browser: the vendor asks the Admin to approve CeDesk's read-only access. It works for 15 minutes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "authorize_url"
+        ],
+        "title": "OAuthStartOut"
+      },
       "OpsCheckOut": {
         "properties": {
           "name": {
@@ -42837,6 +44213,34 @@
             "type": "object",
             "title": "Field Map",
             "description": "A source field (as discover lists it) -> the CeDesk field key it fills (null: drop it). Fields not here keep their own key."
+          },
+          "status_map": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "open",
+                "pending",
+                "resolved"
+              ]
+            },
+            "type": "object",
+            "title": "Status Map",
+            "description": "A status the source defines itself (discover's `statuses`, by code) -> open, pending or resolved. A run with tickets can't start while one is unmapped."
+          },
+          "field_plan": {
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "keep",
+                "text",
+                "select",
+                "tags",
+                "skip"
+              ]
+            },
+            "type": "object",
+            "title": "Field Plan",
+            "description": "The dry run's `fields` by `ref` -> the Admin's choice (one of that field's `allowed`). `exact` fields default to keep. A run can't start while a field needs a choice."
           },
           "sync": {
             "type": "boolean",
@@ -43113,6 +44517,35 @@
         ],
         "title": "OutcomesOut"
       },
+      "PartOut": {
+        "properties": {
+          "file": {
+            "type": "integer",
+            "title": "File"
+          },
+          "part": {
+            "type": "integer",
+            "title": "Part"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "replayed": {
+            "type": "boolean",
+            "title": "Replayed",
+            "description": "The part had already arrived with the same bytes."
+          }
+        },
+        "type": "object",
+        "required": [
+          "file",
+          "part",
+          "sha256",
+          "replayed"
+        ],
+        "title": "PartOut"
+      },
       "PaymentOut": {
         "properties": {
           "id": {
@@ -43250,6 +44683,25 @@
           "to"
         ],
         "title": "PeriodOut"
+      },
+      "PermissionOut": {
+        "properties": {
+          "area": {
+            "type": "string",
+            "title": "Area",
+            "description": "tickets, archived_tickets, contacts, companies, agents, groups, knowledge_base, canned_responses, ticket_fields, contact_fields, company_fields"
+          },
+          "readable": {
+            "type": "boolean",
+            "title": "Readable"
+          }
+        },
+        "type": "object",
+        "required": [
+          "area",
+          "readable"
+        ],
+        "title": "PermissionOut"
       },
       "Platform": {
         "type": "string",
@@ -43529,6 +44981,73 @@
         ],
         "title": "PortalFileOut"
       },
+      "PortalFilesOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Customers may attach files (Settings > Portal)."
+          },
+          "max_files": {
+            "type": "integer",
+            "title": "Max Files",
+            "description": "Files with one message."
+          },
+          "max_file_bytes": {
+            "type": "integer",
+            "title": "Max File Bytes"
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "title": "Max Total Bytes",
+            "description": "All the files of one message together."
+          },
+          "blocked_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocked Extensions",
+            "description": "File types that are refused."
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "max_files",
+          "max_file_bytes",
+          "max_total_bytes",
+          "blocked_extensions"
+        ],
+        "title": "PortalFilesOut"
+      },
+      "PortalMeOut": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "workspace_name": {
+            "type": "string",
+            "title": "Workspace Name"
+          },
+          "files": {
+            "$ref": "#/components/schemas/PortalFilesOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "name",
+          "workspace_name",
+          "files"
+        ],
+        "title": "PortalMeOut"
+      },
       "PortalMessageOut": {
         "properties": {
           "id": {
@@ -43631,6 +45150,18 @@
             ],
             "title": "Show Owner",
             "description": "Portal tickets show the assignee's first name. Off: the team's name only. Not sent (or null): kept as it is (on for a new workspace)."
+          },
+          "customer_files": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customer Files",
+            "description": "Customers can attach files to a reply or a new ticket. Off: such requests are refused (403). Not sent (or null): kept as it is (on for a new workspace)."
           }
         },
         "additionalProperties": false,
@@ -43662,6 +45193,11 @@
             "title": "Show Owner",
             "description": "Tickets in the portal show the assignee's first name; off: the team's name only."
           },
+          "customer_files": {
+            "type": "boolean",
+            "title": "Customer Files",
+            "description": "Customers can attach files in the portal."
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -43692,6 +45228,7 @@
           "csat_survey",
           "web_form",
           "show_owner",
+          "customer_files",
           "updated_at",
           "updated_by_name"
         ],
@@ -45865,7 +47402,7 @@
           "accounted_for": {
             "type": "integer",
             "title": "Accounted For",
-            "description": "Created + already here + noted as failed."
+            "description": "Created + updated + already here + noted as failed."
           },
           "difference": {
             "anyOf": [
@@ -47608,10 +49145,11 @@
               "created",
               "customer_replied",
               "sla_breached",
-              "snooze_ended"
+              "snooze_ended",
+              "time_passed"
             ],
             "title": "Event",
-            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. Agent edits never run rules."
+            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
           },
           "conditions": {
             "items": {
@@ -47622,7 +49160,7 @@
             "maxItems": 10,
             "minItems": 1,
             "title": "Conditions",
-            "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}. GET /automation/catalog has each one's parameters."
+            "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}; {\"kind\": \"last_reply_by\", \"by\": [\"human\", \"ai\"]} (who wrote our last public reply that is not automatic); {\"kind\": \"rule_ran\", \"rule_id\": \"...\", \"negate\": false} (time_passed rules only: that time_passed rule, counting from the same kind of moment, already ran on the ticket for this same moment). GET /automation/catalog has each one's parameters."
           },
           "actions": {
             "items": {
@@ -47634,6 +49172,16 @@
             "minItems": 1,
             "title": "Actions",
             "description": "Run in order. Each is one of: {\"kind\": \"set_type\", \"type_id\": \"...\", \"only_if_empty\": false}; {\"kind\": \"set_team\", \"team_id\": \"...\"}; {\"kind\": \"set_priority\", \"priority\": \"high\", \"keep_urgent\": true}; {\"kind\": \"set_status\", \"status\": \"open\"}; {\"kind\": \"add_tag\", \"tag\": \"upset\"}; {\"kind\": \"snooze\", \"minutes\": 1440}; {\"kind\": \"add_follower\", \"member_id\": \"...\"}; {\"kind\": \"send_email\", \"body\": \"Hi {{customer.first_name}}, ...\"}; {\"kind\": \"call_webhook\", \"webhook_id\": \"...\"} (Admins only)."
+          },
+          "timer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleTimer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -47652,9 +49200,14 @@
             "enum": [
               "trigger",
               "automation",
-              "sla_policy"
+              "sla_policy",
+              "ticket_creation",
+              "hourly",
+              "ticket_update",
+              "workflow"
             ],
-            "title": "Kind"
+            "title": "Kind",
+            "description": "Zendesk: trigger, automation, sla_policy. Freshdesk automation types: ticket_creation, hourly, ticket_update. Intercom: workflow."
           },
           "source_id": {
             "type": "string",
@@ -47726,6 +49279,29 @@
           "can_replay": {
             "type": "boolean",
             "title": "Can Replay"
+          },
+          "compatibility": {
+            "type": "string",
+            "enum": [
+              "full",
+              "review",
+              "unsupported"
+            ],
+            "title": "Compatibility",
+            "description": "full: every part maps. review: a draft with notes to read before switching it on. unsupported: refused or report only."
+          },
+          "original": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original",
+            "description": "The source rule's own conditions and actions (credentials removed)."
           }
         },
         "type": "object",
@@ -47740,7 +49316,9 @@
           "notes",
           "lines",
           "hint",
-          "can_replay"
+          "can_replay",
+          "compatibility",
+          "original"
         ],
         "title": "RuleImportItemOut"
       },
@@ -47769,11 +49347,17 @@
                 "type": "null"
               }
             ],
-            "title": "Sla Note"
+            "title": "Sla Note",
+            "description": "Why part of the source's rules could not be read (SLA policies, a Freshdesk automation type the key may not read)."
           },
           "preview": {
             "type": "boolean",
             "title": "Preview"
+          },
+          "source_total": {
+            "type": "integer",
+            "title": "Source Total",
+            "description": "Every source rule read; the sum of `totals`."
           }
         },
         "type": "object",
@@ -47781,7 +49365,8 @@
           "items",
           "totals",
           "sla_note",
-          "preview"
+          "preview",
+          "source_total"
         ],
         "title": "RuleImportOut"
       },
@@ -47804,10 +49389,11 @@
               "created",
               "customer_replied",
               "sla_breached",
-              "snooze_ended"
+              "snooze_ended",
+              "time_passed"
             ],
             "title": "Event",
-            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. Agent edits never run rules."
+            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
           },
           "conditions": {
             "items": {
@@ -47818,7 +49404,7 @@
             "maxItems": 10,
             "minItems": 1,
             "title": "Conditions",
-            "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}. GET /automation/catalog has each one's parameters."
+            "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}; {\"kind\": \"last_reply_by\", \"by\": [\"human\", \"ai\"]} (who wrote our last public reply that is not automatic); {\"kind\": \"rule_ran\", \"rule_id\": \"...\", \"negate\": false} (time_passed rules only: that time_passed rule, counting from the same kind of moment, already ran on the ticket for this same moment). GET /automation/catalog has each one's parameters."
           },
           "actions": {
             "items": {
@@ -47846,6 +49432,17 @@
             "title": "Max Runs Per Day",
             "description": "At most this many runs in any 24 hours. Default 10000; not below the hourly limit.",
             "default": 10000
+          },
+          "timer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleTimer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required for time_passed, and only for it."
           }
         },
         "additionalProperties": false,
@@ -47934,6 +49531,32 @@
             "type": "integer",
             "title": "Max Runs Per Day"
           },
+          "timer": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timer",
+            "description": "A time_passed rule's: since, minutes, unit."
+          },
+          "active_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Since",
+            "description": "Read only. When it was last switched on (or its event or timer changed while on). A time_passed rule only counts from moments on or after it."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -47996,9 +49619,10 @@
                   "created",
                   "customer_replied",
                   "sla_breached",
-                  "snooze_ended"
+                  "snooze_ended",
+                  "time_passed"
                 ],
-                "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. Agent edits never run rules."
+                "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
               },
               {
                 "type": "null"
@@ -48016,7 +49640,7 @@
                 "type": "array",
                 "maxItems": 10,
                 "minItems": 1,
-                "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}. GET /automation/catalog has each one's parameters."
+                "description": "All must match. Each is one of: {\"kind\": \"text_contains_any\", \"words\": [\"refund\"]} (subject and customer messages, any case); {\"kind\": \"channel_in\", \"channels\": [\"email\"]}; {\"kind\": \"to_address_contains\", \"text\": \"billing@\"}; {\"kind\": \"status_in\", \"statuses\": [\"pending\"]}; {\"kind\": \"sentiment_in\", \"sentiments\": [\"negative\"]}; {\"kind\": \"sla_in\", \"states\": [\"breached\"]} (the SLA pill's clock: on_track, close, breached, met; not on created); {\"kind\": \"contact_field\", \"key\": \"plan\", \"op\": \"equals\", \"value\": \"gold\"} (op: equals, not_equals, is_set, not_set, contains, more_than, less_than); {\"kind\": \"contact_vip\", \"value\": true}; {\"kind\": \"contact_in_segment\", \"segment_ids\": [\"...\"], \"negate\": false}; {\"kind\": \"time_since\", \"of\": \"customer_reply\", \"op\": \"more_than\", \"minutes\": 2880} (of: customer_reply or agent_reply); {\"kind\": \"snoozed\", \"value\": true}; {\"kind\": \"has_followers\", \"value\": true}; {\"kind\": \"last_reply_by\", \"by\": [\"human\", \"ai\"]} (who wrote our last public reply that is not automatic); {\"kind\": \"rule_ran\", \"rule_id\": \"...\", \"negate\": false} (time_passed rules only: that time_passed rule, counting from the same kind of moment, already ran on the ticket for this same moment). GET /automation/catalog has each one's parameters."
               },
               {
                 "type": "null"
@@ -48069,6 +49693,17 @@
               }
             ],
             "title": "Max Runs Per Day"
+          },
+          "timer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RuleTimer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Leave it out to keep it (it is dropped when the event stops being time_passed); null removes it."
           }
         },
         "additionalProperties": false,
@@ -48181,6 +49816,17 @@
             "type": "object",
             "title": "Ticket After",
             "description": "The ticket as the actions would leave it: status, priority, type_id, team_id, tags, snoozed, followers."
+          },
+          "timer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TimerCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A time_passed rule only: where its timer stands on this ticket now, e.g. not due yet, the customer wrote after our last reply, or it already ran for this moment. The rule runs once its state is `due` and `matched` is true."
           }
         },
         "type": "object",
@@ -48194,6 +49840,46 @@
           "ticket_after"
         ],
         "title": "RuleTestOut"
+      },
+      "RuleTimer": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "enum": [
+              "our_reply",
+              "customer_message",
+              "created"
+            ],
+            "title": "Since",
+            "description": "our_reply: our last public reply (a person's or the AI's; automatic replies such as a rule's email never count) while the customer has not written since. customer_message: the customer's message we have not answered. created: when the ticket was made. Only moments on or after the rule was switched on count."
+          },
+          "minutes": {
+            "type": "integer",
+            "maximum": 525600.0,
+            "minimum": 1.0,
+            "title": "Minutes",
+            "description": "How long, in minutes in all (1 minute to a year)."
+          },
+          "unit": {
+            "type": "string",
+            "enum": [
+              "minutes",
+              "hours",
+              "days"
+            ],
+            "title": "Unit",
+            "description": "How the editor shows it; `minutes` must be whole units of it.",
+            "default": "minutes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "since",
+          "minutes"
+        ],
+        "title": "RuleTimer",
+        "description": "A time_passed rule's clock."
       },
       "RunCardIn": {
         "properties": {
@@ -48227,6 +49913,92 @@
         "additionalProperties": false,
         "type": "object",
         "title": "RunCardIn"
+      },
+      "RunEmailOut": {
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Message Id",
+            "description": "The reply on the ticket."
+          },
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "description": "pending (queued or retrying), sent, failed or bounced."
+          },
+          "attempts": {
+            "type": "integer",
+            "title": "Attempts"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error",
+            "description": "The last sending error."
+          },
+          "sent_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sent At"
+          },
+          "bounced_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounced At"
+          },
+          "bounce_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounce Status",
+            "description": "E.g. 5.1.1."
+          },
+          "bounce_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bounce Reason",
+            "description": "The mail server's reason."
+          }
+        },
+        "type": "object",
+        "required": [
+          "message_id",
+          "status",
+          "attempts"
+        ],
+        "title": "RunEmailOut"
       },
       "RunIn": {
         "properties": {
@@ -48586,7 +50358,7 @@
             "maxLength": 10000,
             "minLength": 1,
             "title": "Body",
-            "description": "The text. Placeholders such as {{customer.first_name}} are filled when the reply is sent."
+            "description": "The text. Placeholders such as {{customer.first_name}} and {{ticket.link}} (the customer's portal page for the ticket) are filled when the reply is sent."
           }
         },
         "additionalProperties": false,
@@ -48662,7 +50434,7 @@
                 "type": "string",
                 "maxLength": 10000,
                 "minLength": 1,
-                "description": "The text. Placeholders such as {{customer.first_name}} are filled when the reply is sent."
+                "description": "The text. Placeholders such as {{customer.first_name}} and {{ticket.link}} (the customer's portal page for the ticket) are filled when the reply is sent."
               },
               {
                 "type": "null"
@@ -49069,7 +50841,7 @@
             "type": "string",
             "maxLength": 50000,
             "title": "Body",
-            "description": "Reply text. May be empty only when files are included. Supports {{customer.first_name}}, {{customer.name}}, {{agent.name}} and {{fields.<key>}}.",
+            "description": "Reply text. May be empty only when files are included. Supports {{customer.first_name}}, {{customer.name}}, {{agent.name}}, {{fields.<key>}} and {{ticket.link}}.",
             "default": ""
           },
           "send_at": {
@@ -51007,6 +52779,24 @@
         ],
         "title": "Sort",
         "description": "Ticket list orders. `priority`: Open and Pending most urgent first, then oldest;\nResolved after them, newest resolved first. `sla`: Open and Pending by SLA time left,\nsoonest due (or most overdue) first; Resolved after them, newest resolved first (T9).\n`waiting`: tickets the customer is waiting on (`waiting_since`, not resolved) first,\nthe one waiting longest on top; then every other ticket, most recently updated first."
+      },
+      "SourceStatusOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "label"
+        ],
+        "title": "SourceStatusOut"
       },
       "SplitIn": {
         "properties": {
@@ -54062,6 +55852,60 @@
         "type": "object",
         "title": "TimePatch"
       },
+      "TimerCheckOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "ineligible (resolved, merged or imported), no_moment (nothing to count from), before_active (the moment is older than the rule's active_since, or the rule is off), not_due, ran (already ran or was given up for this moment), or due."
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "description": "The same, in plain words."
+          },
+          "timer": {
+            "type": "string",
+            "title": "Timer",
+            "description": "The timer in words, e.g. 3 minutes after our last reply."
+          },
+          "anchor_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor At",
+            "description": "The moment it counts from."
+          },
+          "due_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due At",
+            "description": "When it is due (on or after)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "reason",
+          "timer",
+          "anchor_at",
+          "due_at"
+        ],
+        "title": "TimerCheckOut"
+      },
       "TimerOut": {
         "properties": {
           "ticket_id": {
@@ -54573,6 +56417,256 @@
         },
         "type": "object",
         "title": "UnsubscribedOut"
+      },
+      "UploadCompleteIn": {
+        "properties": {
+          "accept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Accept",
+            "description": "Problems (their `code`) the Admin chose to continue past, e.g. `bad_attachment_links`. Only problems that came with `acceptable: true`; anything else is 422."
+          }
+        },
+        "type": "object",
+        "title": "UploadCompleteIn"
+      },
+      "UploadFileIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "description": "A label; never a path."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Size",
+            "description": "Bytes."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "size"
+        ],
+        "title": "UploadFileIn"
+      },
+      "UploadFileOut": {
+        "properties": {
+          "index": {
+            "type": "integer",
+            "title": "Index"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "parts": {
+            "type": "integer",
+            "title": "Parts",
+            "description": "How many parts the file is sent in."
+          },
+          "part_size": {
+            "type": "integer",
+            "title": "Part Size",
+            "description": "Bytes in each part but the last."
+          },
+          "received": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Received",
+            "description": "The parts that arrived (numbers from 0)."
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "What the file holds, once the upload is complete."
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256",
+            "description": "Of the whole file, once the upload is complete."
+          }
+        },
+        "type": "object",
+        "required": [
+          "index",
+          "name",
+          "size",
+          "parts",
+          "part_size",
+          "received",
+          "kind",
+          "sha256"
+        ],
+        "title": "UploadFileOut"
+      },
+      "UploadIn": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "intercom",
+              "zendesk",
+              "freshdesk",
+              "gorgias",
+              "helpscout",
+              "hubspot",
+              "zoho",
+              "csv"
+            ],
+            "title": "Source",
+            "description": "The help desk the export comes from."
+          },
+          "format": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Format",
+            "description": "The export format's id."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/UploadFileIn"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Files"
+          },
+          "account": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Account",
+            "description": "Intercom and Gorgias exports only. Intercom: the Intercom workspace id (the code after /apps/ in the address of the Intercom inbox). Gorgias: the account (`acme` or `acme.gorgias.com`). Needed when the export's records carry none; refused when they carry another."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "format",
+          "files"
+        ],
+        "title": "UploadIn"
+      },
+      "UploadOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id",
+            "description": "The upload's id; also its connection's id."
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "receiving",
+              "checking",
+              "complete",
+              "closed"
+            ],
+            "title": "State",
+            "description": "checking: a big upload waiting for (or in) the worker's check; poll until it is complete, or back to receiving with `problems`."
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/UploadFileOut"
+            },
+            "type": "array",
+            "title": "Files"
+          },
+          "problems": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Problems",
+            "description": "`{file, reason, line?, member?, code?, acceptable?}`: why the upload can't be completed. `acceptable: true`: the Admin may continue anyway (`POST .../complete` with `accept: [code]`)."
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts",
+            "description": "What the files hold, once complete."
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "report": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Report",
+            "description": "The format's discovery report, once checked (empty when the format has none). For `zendesk-export-v1`: counts of tickets, comments, private notes, users, agents, organizations, groups, tags, custom fields, attachments, statuses and priorities; the date range; deleted, duplicate and unsupported records; users and organizations the tickets name that the files lack; tickets whose comments are absent (imported incomplete); the account the files come from."
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "connection": {
+            "$ref": "#/components/schemas/cedesk__helpdesk__api__imports__ConnectionOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "format",
+          "state",
+          "files",
+          "problems",
+          "counts",
+          "warnings",
+          "created_at",
+          "completed_at",
+          "connection"
+        ],
+        "title": "UploadOut"
       },
       "UsageDayOut": {
         "properties": {
@@ -56338,6 +58432,27 @@
             "title": "Resume At",
             "description": "Waiting runs: when it goes on at the latest."
           },
+          "anchor_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor At",
+            "description": "A time_passed rule's run: the moment its timer counted from (our last reply, the customer's unanswered message, or the ticket's creation)."
+          },
+          "emails": {
+            "items": {
+              "$ref": "#/components/schemas/RunEmailOut"
+            },
+            "type": "array",
+            "title": "Emails",
+            "description": "A rule run: the replies it queued and how each was delivered."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -56474,6 +58589,102 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "credentials_stored": {
+            "type": "boolean",
+            "title": "Credentials Stored",
+            "description": "Source credentials are stored (encrypted) right now.",
+            "default": false
+          },
+          "credentials_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credentials Until",
+            "description": "When the server deletes the stored credentials and closes the connection (none: kept while a run is in progress, or nothing stored). In report mode the server only records that it would."
+          },
+          "files_until": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Files Until",
+            "description": "The same, for an uploaded CSV or export files."
+          },
+          "sync_warn_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sync Warn At",
+            "description": "Syncing: from when the Admin is asked to extend (or let it end)."
+          },
+          "sync_extensions": {
+            "type": "integer",
+            "title": "Sync Extensions",
+            "description": "How many times an Admin extended the sync by 30 days.",
+            "default": 0
+          },
+          "credential_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "service_account",
+                  "agent",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Kind",
+            "description": "Whose key it is, when the source can tell (Freshdesk): a service account (recommended), a person's agent account, or unknown. Null: not checked."
+          },
+          "credential_admin": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Admin",
+            "description": "The key has administrator rights (null: can't be told)."
+          },
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/PermissionOut"
+            },
+            "type": "array",
+            "title": "Permissions",
+            "description": "Each area the import reads, probed with one read when connecting."
+          },
+          "credential_notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credential Notes",
+            "description": "Warnings for the Admin about the key (not recommended kind, refusals)."
           }
         },
         "type": "object",

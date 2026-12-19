@@ -46,7 +46,7 @@ Tickets
   dropped by `edge_ids`. If a whole window shares one `updated_at` (30,000 tickets in one
   second) the window steps one second on and the ties beyond the cap are lost.
 - Status codes arrive as numbers; `status_map` knows their string forms (2 open, 3 pending,
-  4 and 5 resolved). A custom status code is open by the framework's default.
+  4 and 5 resolved). A custom status code is mapped by the Admin (see Custom statuses).
 - Conversations: `private` is a note; `incoming` is the customer; anything else is an agent
   whose email comes from `/agents` by `user_id` (cached for the run). All pages of a ticket's
   conversations are read up to `CONVERSATION_PAGES`; past that the ticket is noted
@@ -65,7 +65,8 @@ Tickets
   closed tickets are asked. A 401/403 (the plan or the key's role has no ratings) switches
   ratings off for the run (kept in the cursor), counts every ticket left without one
   (`csat_unavailable`) and `warnings()` says so; any other refusal is noted against that one
-  ticket only.
+  ticket only. An archived ticket's rating is not asked (the archive has none to give): it is
+  counted as `archived_no_rating`, and one without `stats` dates as `archived_no_resolved_at`.
 
 Archived tickets (on by default; the setting `include_archived = false` turns them off)
 Freshdesk archives a closed ticket 120 days after its last activity. The list and the filter
@@ -107,6 +108,40 @@ with `updated_since` set to that time, oldest update first, same parsing and the
 look-back. Archived tickets are NOT looked at (no archive walk), so a ticket archived since is
 not reported.
 
+Connecting (import plan Phase 4). The recommended key is a Freshdesk **service account's**
+API key with read-only permissions, deleted in Freshdesk after the import. `check()` reads
+`/agents/me` and says whose key it is (`credential_kind`): `service_account` when the agent's
+`agent_type` is 8 or its `type` names a service account, `agent` for a person's key, else
+`unknown`; and whether it has administrator rights (its `role_ids` against `/roles`, when the
+key may read roles). It is a warning, never a refusal. Then it probes one row of each area
+the import reads (`GET`, `per_page=1`) and reports which are readable, so missing data is
+known before a run. Cannot verify live: no Freshdesk account was available; `agent_type` 8
+for a service account comes from the plan and is not in Freshdesk's public API reference
+(which lists 1 support agent, 2 field agent, 3 collaborator), so a key whose agent says
+neither is `unknown`, not guessed.
+
+Field definitions (`field_definitions()`): `/ticket_fields`, `/contact_fields`,
+`/company_fields`, each normalised to `SourceField` (id, name, label, type, choices; `default`
+for built-in ones). Choices come as a list of strings, a list of `{label, value}` objects, or
+an object of code -> label(s) (the status field: code -> [agent label, customer label]).
+Read for Phase 5, which creates CeDesk fields; not stored here.
+
+Custom statuses (`custom_statuses()`): the status field's codes that `STATUS_MAP` doesn't
+know (Freshdesk's own are 2-5). They are shown at discovery and a run can't start until the
+Admin maps each (`status_map` option); never "open" by default.
+
+Companies (`companies()`): `/companies`, paged, as `SourceCompany` (name, `domains`,
+`description`, `custom_fields`), for Phase 5. Contacts are still linked by company name.
+Contact `custom_fields` go into `Contact.attributes` as they are (Phase 5 stores them).
+
+Authors: a conversation by a user that `/agents` doesn't list (a deleted agent: Freshdesk
+turns it into a contact) is looked up in `/contacts/{id}` for a name and address; with
+neither it is "Former agent" and counted (`author_unknown`). No member is ever created.
+
+Custom ticket field values (`cf_*`) are kept under their keys as before (so runs of older
+connections keep matching); Freshdesk sends a dropdown's chosen text as the value, so it is
+already its label (UNVERIFIED live).
+
 Not verified against a live account (UNVERIFIED): whether the ticket list (not only the single
 ticket view) carries `attachments` and `association_type`; whether `updated_since` combines
 with `order_by` as documented; the satisfaction scale beyond the values in Freshdesk's
@@ -147,11 +182,16 @@ from cedesk.helpdesk.domain.imports import (
     Page,
     RateLimited,
     Reply,
+    SourceCompany,
     SourceConnector,
     SourceError,
+    SourceField,
+    SourceRules,
+    SourceStatus,
     Ticket,
 )
 from cedesk.helpdesk.domain.portal import normalise_email
+from cedesk.helpdesk.service.imports import freshdesk_rules
 from cedesk.helpdesk.service.imports.http import SourceHttp, basic, segment, when
 
 PER_PAGE = 100
@@ -165,13 +205,43 @@ EARLIEST = "2000-01-01T00:00:00Z"
 STATUS_MAP = {"2": "open", "3": "pending", "4": "resolved", "5": "resolved"}
 _PRIORITY = {1: "low", 2: "medium", 3: "high", 4: "urgent"}
 _SOURCE = {
-    1: "email", 2: "portal", 3: "phone", 5: "twitter", 6: "facebook", 7: "chat",
-    9: "web", 10: "email",
+    1: "email", 2: "portal", 3: "phone", 4: "forum", 5: "twitter", 6: "facebook", 7: "chat",
+    8: "mobihelp", 9: "web", 10: "email", 11: "ecommerce", 12: "bot",
+    13: "whatsapp",
 }  # fmt: skip
+OUTBOUND_EMAIL = 10  # `source` of a ticket an agent opened by emailing the requester
+PHONE = 3  # `source` of a ticket an agent logged from a call: its description is their notes
 _CSAT = {103: 5, 102: 5, 101: 4, 100: 3, -101: 2, -102: 1, -103: 1}
 # `association_type` of the ticket -> what the tickets in its `associated_tickets_list` are to
 # it: a parent (1) lists its children, a child (2) its parent, a tracker (3) the tickets it
 # tracks, a related ticket (4) its tracker.
+SERVICE_ACCOUNT_TYPE = 8  # `agent_type` of a service account (plan; Cannot verify live)
+FORMER_AGENT = "Former agent"
+# What the import reads, probed one row each at connect: (area shown, path)
+PROBES = (
+    ("tickets", "/api/v2/tickets"),
+    ("contacts", "/api/v2/contacts"),
+    ("companies", "/api/v2/companies"),
+    ("agents", "/api/v2/agents"),
+    ("groups", "/api/v2/groups"),
+    ("knowledge_base", "/api/v2/solutions/categories"),
+    ("canned_responses", "/api/v2/canned_response_folders"),
+    ("ticket_fields", "/api/v2/ticket_fields"),
+    ("contact_fields", "/api/v2/contact_fields"),
+    ("company_fields", "/api/v2/company_fields"),
+)
+AREA_NAMES = {
+    "tickets": "tickets", "archived_tickets": "archived tickets", "contacts": "contacts",
+    "companies": "companies", "agents": "agents", "groups": "groups",
+    "knowledge_base": "knowledge base", "canned_responses": "canned responses",
+    "ticket_fields": "ticket fields", "contact_fields": "contact fields",
+    "company_fields": "company fields",
+}  # fmt: skip
+FIELD_PATHS = {
+    "ticket": "/api/v2/ticket_fields",
+    "contact": "/api/v2/contact_fields",
+    "company": "/api/v2/company_fields",
+}
 _ASSOCIATION = {1: "child", 2: "parent", 3: "related", 4: "related"}
 _LIST_INCLUDE = "requester,stats,description"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -273,6 +343,9 @@ class FreshdeskConnector:
         self._archive_off = False  # the account may not use the archive API
         self._top_id = 0  # the newest ticket's id, when `discover` found it
         self._files: dict[str, tuple[str, bool, str]] = {}  # url -> ticket, archived, file id
+        self._fields: list[SourceField] | None = None
+        self._fields_refused: list[str] = []
+        self._former: dict[str, tuple[str | None, str | None]] = {}
         self.failures = rules.RecordFailures()  # tickets deleted or failing mid-import (P0-2)
 
     # Helpers
@@ -363,8 +436,113 @@ class FreshdeskConnector:
     # The connector interface
 
     async def check(self) -> AccountInfo:
-        await self._http.get("/api/v2/agents/me")
-        return AccountInfo(self._host)
+        """Whose key this is and what it may read (Phase 4). Warns, never refuses, for a key
+        that isn't a service account's or has administrator rights."""
+        me = await self._http.get("/api/v2/agents/me")
+        me = me if isinstance(me, dict) else {}
+        kind = credential_kind(me)
+        admin = await self._is_admin(me)
+        permissions: list[tuple[str, bool]] = []
+        first_ticket: int | None = None
+        for area, path in PROBES:
+            # The ticket list is asked as the import asks it (all time, not the last 30 days).
+            extra = {"updated_since": EARLIEST} if area == "tickets" else None
+            rows = await self._probe(path, extra=extra)
+            permissions.append((area, rows is not None))
+            if area == "tickets" and rows:
+                first_ticket = _int(rows[0].get("id")) if isinstance(rows[0], dict) else None
+        if self._archived and first_ticket:
+            refused = await self._archive_refused(first_ticket)
+            permissions.insert(1, ("archived_tickets", not refused))
+        return AccountInfo(
+            self._host, credential_kind=kind, admin=admin, permissions=tuple(permissions),
+            notes=tuple(check_notes(kind, admin, permissions, me)),
+        )  # fmt: skip
+
+    async def _probe(
+        self, path: str, *, whole: bool = False, extra: Mapping[str, Any] | None = None
+    ) -> list[Any] | None:
+        """One row of a list (`whole`: all of an unpaginated one), or None when the key may
+        not read it (any refusal or a 404: the plan has no such feature). A temporary error
+        is raised: try again."""
+        try:
+            params = None if whole else {**(extra or {}), "per_page": 1, "page": 1}
+            return _rows(await self._http.get(path, params))
+        except SourceError as exc:
+            if isinstance(exc, RateLimited) or not exc.permanent:
+                raise
+            return None
+
+    async def _is_admin(self, me: Mapping[str, Any]) -> bool | None:
+        """True when one of the key's roles is an administrator role; None when the key
+        may not read roles (then it can't be told)."""
+        ids = {str(i) for i in _list_of(me.get("role_ids"))}
+        roles = await self._probe("/api/v2/roles", whole=True)  # every role, not the first
+        if roles is None:
+            return None
+        names = [str(r.get("name") or "") for r in roles if str(r.get("id")) in ids]
+        return any("admin" in n.lower() for n in names)
+
+    # What Phase 5 stores (read here, not stored)
+
+    async def field_definitions(self) -> list[SourceField]:
+        """Ticket, contact and company field definitions. An area the key may not read is
+        left out and named in `warnings()`."""
+        if self._fields is None:
+            found: list[SourceField] = []
+            for entity, path in FIELD_PATHS.items():
+                rows = await self._probe(path, whole=True)  # not paginated: the whole list
+                if rows is None:
+                    self._fields_refused.append(entity)
+                    continue
+                found += [
+                    source_field(entity, r) for r in rows if isinstance(r, dict) and "id" in r
+                ]
+            self._fields = found
+        return self._fields
+
+    async def custom_statuses(self) -> list[SourceStatus]:
+        """The ticket statuses this account added (codes `STATUS_MAP` doesn't know). When the
+        key may not read the ticket fields they can't be known: the run is refused rather than
+        letting a custom status become Open unseen (final pre-push review)."""
+        out: list[SourceStatus] = []
+        defs = await self.field_definitions()
+        if "ticket" in self._fields_refused:
+            raise SourceError(
+                "Freshdesk refused this key the ticket fields, so CeDesk can't check for custom "
+                "ticket statuses (they would be imported as Open). Give the key permission to "
+                "read ticket fields and try again.",
+                permanent=True,
+            )
+        for f in defs:
+            if f.entity == "ticket" and f.key == "status":
+                out += [SourceStatus(code, label) for code, label in f.choices
+                        if code not in STATUS_MAP]  # fmt: skip
+        return out
+
+    async def companies(self) -> list[SourceCompany]:
+        """All companies; a key that may not read them gets none, with a warning (contacts
+        come without a company, as before Phase 5), never a stopped run."""
+        try:
+            rows = await self._all("/api/v2/companies")
+        except SourceError as exc:
+            if isinstance(exc, RateLimited) or not exc.permanent:
+                raise
+            self._companies_off = True
+            return []
+        return [source_company(r) for r in rows if isinstance(r, dict) and "id" in r]
+
+    async def rules(self) -> SourceRules:
+        """Automation rules, read-only (import plan Phase 7, `freshdesk_rules`)."""
+        return await freshdesk_rules.read(self._automations, self.groups)
+
+    async def _automations(self, path: str) -> Any:
+        """One automation type's rules, whole: a list or `{"rules": [...]}` (the
+        documentation shows both; Cannot verify live), paged like other lists."""
+        rows, more = await self._pages(path)
+        if rows or more:
+            return rows
+        return await self._http.get(path, {"per_page": PER_PAGE, "page": 1})
 
     async def groups(self) -> Sequence[Group]:
         rows = await self._all("/api/v2/groups")
@@ -381,9 +559,9 @@ class FreshdeskConnector:
                 f"/api/v2/solutions/folders/{segment(folder[0])}/articles"
             )
         replies = 0
-        for folder in await self._reply_folders():
+        for reply_folder in await self._reply_folders():
             replies += await self._count(
-                f"/api/v2/canned_response_folders/{segment(folder[0])}/responses"
+                f"/api/v2/canned_response_folders/{segment(reply_folder[0])}/responses"
             )
         if self._archived:
             # For the dry run: what the archive walk will cost, and whether it can run at all.
@@ -438,10 +616,18 @@ class FreshdeskConnector:
             )
         if self._companies_off:
             out.append("Freshdesk refused company details, so contacts come without a company.")
+        if self._fields_refused:
+            out.append(
+                "Freshdesk refused the field definitions of: "
+                + ", ".join(self._fields_refused)
+                + ". CeDesk can't make fields for them: their custom values are kept as text "
+                "(a note on the contact, the company's description) and counted, or left out "
+                "when Freshdesk gave no field definitions at all."
+            )
         out.append(
             "Satisfaction ratings are folded onto 1 to 5 (happy 4, extremely or very happy 5, "
-            "neutral 3, unhappy 2, very or extremely unhappy 1). Custom ticket statuses come "
-            "in as open."
+            "neutral 3, unhappy 2, very or extremely unhappy 1). Custom ticket statuses must "
+            "be mapped to open, pending or resolved before the import starts."
         )
         return out
 
@@ -453,6 +639,8 @@ class FreshdeskConnector:
                 return await self._archived_page(cursor)
             return await self._listed_page(cursor)
         if kind == "articles":
+            if cursor and any(len(folder) < 3 for folder in cursor["folders"]):
+                cursor = await self._with_visibility(cursor)
             return await self._nested(
                 cursor,
                 self._article_folders,
@@ -737,7 +925,30 @@ class FreshdeskConnector:
         messages: list[Message] = []
         first = str(raw.get("description_text") or "") or html_to_text(raw.get("description"))
         first_files = self._attachments(raw, ticket_id, archived)
-        if first.strip() or first_files:
+        source = _int(raw.get("source"))
+        if (first.strip() or first_files) and source in (OUTBOUND_EMAIL, PHONE):
+            # An outbound ticket's description is the agent's email to the requester; a phone
+            # ticket's is the agent's notes of the call, never sent, so it is a private note.
+            # Freshdesk names no writer; the responder is the nearest agent it does name.
+            email, name = (await self._agent_book()).get(str(raw.get("responder_id")), (None, None))
+            messages.append(
+                Message(
+                    "agent" if source == OUTBOUND_EMAIL else "note",
+                    first,
+                    created,
+                    author_name=name,
+                    author_email=email,
+                    attachments=first_files,
+                    to=(
+                        _emails(raw.get("to_emails"))
+                        or ([requester.email] if requester.email else [])
+                        if source == OUTBOUND_EMAIL
+                        else []
+                    ),
+                    cc=_emails(raw.get("cc_emails")) if source == OUTBOUND_EMAIL else [],
+                )
+            )
+        elif first.strip() or first_files:
             messages.append(
                 Message(
                     "customer",
@@ -772,6 +983,19 @@ class FreshdeskConnector:
         stats: Mapping[str, Any] = raw_stats if isinstance(raw_stats, dict) else {}
         status_code = raw.get("status")
         group = raw.get("group_id")
+        resolved_at = rules.first_date(when(stats.get("resolved_at")), when(stats.get("closed_at")))
+        done = _int(status_code) in (4, 5)
+        csat: Csat | None = None
+        if archived:
+            # The archive's ticket view carries no rating, and the live ratings endpoint
+            # isn't asked for an archived ticket; its resolved date is kept only if `stats`
+            # comes with it. Both gaps are counted, never silent.
+            if done:
+                rules.loss("archived_no_rating")
+            if resolved_at is None:
+                rules.loss("archived_no_resolved_at")
+        elif done:
+            csat = await self._csat(ticket_id)
         return Ticket(
             external_id=ticket_id,
             subject=str(raw.get("subject") or ""),
@@ -783,13 +1007,14 @@ class FreshdeskConnector:
             channel=_SOURCE.get(_int(raw.get("source"))),
             group_id=None if group is None else str(group),
             assignee_email=await self._agent_email(raw.get("responder_id")),
+            assignee_name=(await self._agent_book()).get(
+                str(raw.get("responder_id")), (None, None)
+            )[1],
             tags=[str(t) for t in raw.get("tags") or []],
             fields=dict(raw.get("custom_fields") or {}),
             updated_at=rules.valid_date(when(raw.get("updated_at"))),
-            resolved_at=rules.first_date(
-                when(stats.get("resolved_at")), when(stats.get("closed_at"))
-            ),
-            csat=await self._csat(ticket_id) if _int(status_code) in (4, 5) else None,
+            resolved_at=resolved_at,
+            csat=csat,
             ticket_type=str(raw.get("type") or "").strip() or None,
             source_url=f"https://{self._host}/a/tickets/{segment(ticket_id)}",
             cc=_emails([*_list_of(raw.get("cc_emails")), *_list_of(raw.get("reply_cc_emails"))]),
@@ -836,9 +1061,11 @@ class FreshdeskConnector:
             what="message date",
         )
         external_id = None if conv.get("id") is None else str(conv["id"])
+        # `incoming` is false on a requester's reply made in the portal, so the requester's
+        # own id marks it as theirs too.
         if conv.get("private"):
             kind = "note"
-        elif conv.get("incoming"):
+        elif conv.get("incoming") or str(conv.get("user_id")) == requester.external_id:
             kind = "customer"
         else:
             kind = "agent"
@@ -846,13 +1073,17 @@ class FreshdeskConnector:
         cc = _emails(conv.get("cc_emails"))
         bcc = _emails(conv.get("bcc_emails"))
         if kind == "customer":
-            sender = normalise_email(parseaddr(str(conv.get("from_email") or ""))[1])
+            # A CC'd person or third party who replies keeps their own name, never the
+            # requester's: their display name, else their address.
+            display, address = parseaddr(str(conv.get("from_email") or ""))
+            sender = normalise_email(address)
+            who = display.strip() or sender if sender and sender != requester.email else None
             return Message(
                 kind,
                 text,
                 created,
                 external_id,
-                requester.name,
+                who or requester.name,
                 sender or requester.email,
                 files,
                 to=to,
@@ -860,7 +1091,31 @@ class FreshdeskConnector:
                 bcc=bcc,
             )
         email, name = (await self._agent_book()).get(str(conv.get("user_id")), (None, None))
+        if email is None and name is None:
+            email, name = await self._former_agent(conv.get("user_id"))
         return Message(kind, text, created, external_id, name, email, files, to=to, cc=cc, bcc=bcc)
+
+    async def _former_agent(self, user_id: object) -> tuple[str | None, str | None]:
+        """An author `/agents` doesn't list: Freshdesk keeps a deleted agent as a contact.
+        Never a member; with nothing found, "Former agent" and counted."""
+        key = str(user_id)
+        if key not in self._former:
+            raw = None
+            if user_id is not None:
+                try:
+                    raw = await self._http.get(f"/api/v2/contacts/{segment(key)}", missing_ok=True)
+                except SourceError as exc:
+                    if not exc.permanent:
+                        raise
+            if isinstance(raw, dict) and (raw.get("email") or raw.get("name")):
+                email = normalise_email(str(raw.get("email") or ""))
+                self._former[key] = (email, str(raw.get("name") or "").strip() or None)
+            else:
+                self._former[key] = (None, FORMER_AGENT)
+        found = self._former[key]
+        if found == (None, FORMER_AGENT):
+            rules.loss("author_unknown")
+        return found
 
     async def _csat(self, ticket_id: str) -> Csat | None:
         if self._csat_off:
@@ -945,9 +1200,10 @@ class FreshdeskConnector:
 
     # Articles and saved replies: a list of folders, then the rows of each
 
-    async def _article_folders(self) -> list[tuple[str, str]]:
-        """(folder id, "Category / Folder") for every folder and subfolder."""
-        out: list[tuple[str, str]] = []
+    async def _article_folders(self) -> list[tuple[str, str, int]]:
+        """(folder id, "Category / Folder", visibility) for every folder and subfolder.
+        Visibility 1 is everyone; a folder that doesn't say is taken as 1."""
+        out: list[tuple[str, str, int]] = []
         for category in await self._all("/api/v2/solutions/categories"):
             path = f"/api/v2/solutions/categories/{segment(category['id'])}/folders"
             cat_name = str(category.get("name") or category["id"]).strip()
@@ -956,10 +1212,10 @@ class FreshdeskConnector:
         return out
 
     async def _folder_tree(
-        self, folder: Mapping[str, Any], parent: str, out: list[tuple[str, str]], depth: int
+        self, folder: Mapping[str, Any], parent: str, out: list[tuple[str, str, int]], depth: int
     ) -> None:
         name = f"{parent} / {str(folder.get('name') or folder['id']).strip()}"
-        out.append((str(folder["id"]), name))
+        out.append((str(folder["id"]), name, _int(folder.get("visibility")) or 1))
         if depth >= FOLDER_DEPTH or _int(folder.get("sub_folders_count")) < 1:
             return
         subs = await self._http.get(
@@ -972,6 +1228,13 @@ class FreshdeskConnector:
     async def _reply_folders(self) -> list[tuple[str, str]]:
         rows = await self._all("/api/v2/canned_response_folders")
         return [(str(f["id"]), str(f.get("name") or f["id"])) for f in rows]
+
+    async def _with_visibility(self, cursor: Mapping[str, Any]) -> dict[str, Any]:
+        """A cursor saved without folder visibility, read again. A folder no longer listed
+        counts as restricted."""
+        now = {folder_id: seen for folder_id, _, seen in await self._article_folders()}
+        folders = [[f[0], f[1], now.get(f[0], 0)] for f in cursor["folders"]]
+        return {**cursor, "folders": folders}
 
     async def _nested(
         self, cursor: Mapping[str, Any] | None, folders: Any, path: str, build: Any
@@ -987,7 +1250,8 @@ class FreshdeskConnector:
             }
         )
         while c["i"] < len(c["folders"]):
-            folder_id, name = c["folders"][c["i"]]
+            # Article folders also carry their visibility.
+            folder_id, name, *visibility = c["folders"][c["i"]]
             data = await self._http.get(
                 path.format(segment(folder_id)), {"per_page": PER_PAGE, "page": c["p"]}
             )
@@ -996,16 +1260,20 @@ class FreshdeskConnector:
             c = {**c, "p": c["p"] + 1} if more else {**c, "i": c["i"] + 1, "p": 1}
             if rows:
                 done = c["i"] >= len(c["folders"])
-                return Page([build(r, folder_id, name) for r in rows], None if done else c)
+                return Page(
+                    [build(r, folder_id, name, *visibility) for r in rows], None if done else c
+                )
         return Page([], None)
 
     @staticmethod
-    def _article(raw: Mapping[str, Any], folder_id: str, folder_name: str) -> Article:
+    def _article(
+        raw: Mapping[str, Any], folder_id: str, folder_name: str, visibility: int = 1
+    ) -> Article:
         # The HTML keeps the article's headings, lists and links; text only when there is none.
         text = markdown.from_html(str(raw.get("description") or "")) or markdown.from_text(
             str(raw.get("description_text") or "")
         )
-        published = _int(raw.get("status")) == 2
+        published = _int(raw.get("status")) == 2 and visibility == 1  # restricted: a draft
         return Article(
             external_id=str(raw["id"]),
             title=str(raw.get("title") or ""),
@@ -1084,9 +1352,99 @@ def _contact(raw: Mapping[str, Any], organization: str | None = None) -> Contact
     name = str(raw.get("name") or "").strip() or (email or "").split("@")[0] or "Unknown"
     phone = str(raw.get("phone") or raw.get("mobile") or "").strip() or None
     others = tuple(e for e in _emails(raw.get("other_emails")) if e != email)
+    custom = raw.get("custom_fields")
+    attributes = (
+        {str(k): v for k, v in custom.items() if v is not None and v != ""}
+        if isinstance(custom, dict) else {}
+    )  # fmt: skip
     return Contact(
-        str(raw["id"]), email, name, phone=phone, other_emails=others, organization=organization
-    )
+        str(raw["id"]), email, name, phone=phone, other_emails=others, organization=organization,
+        attributes=attributes,
+    )  # fmt: skip
+
+
+def credential_kind(me: Mapping[str, Any]) -> str:
+    """`service_account`, `agent` or `unknown`, from `/agents/me` (see the module docstring:
+    the service-account marker can't be verified live)."""
+    kind = str(me.get("type") or "").strip().lower().replace(" ", "_")
+    if _int(me.get("agent_type")) == SERVICE_ACCOUNT_TYPE or kind in ("service_account",
+                                                                     "service"):  # fmt: skip
+        return "service_account"
+    if _int(me.get("agent_type")) in (1, 2, 3) or kind in ("support_agent", "field_agent",
+                                                           "collaborator"):  # fmt: skip
+        return "agent"
+    return "unknown"
+
+
+def check_notes(
+    kind: str, admin: bool | None, permissions: Sequence[tuple[str, bool]], me: Mapping[str, Any]
+) -> list[str]:
+    """What the Admin is told after "Test connection"."""
+    out: list[str] = []
+    if kind == "service_account":
+        out.append("This key belongs to a Freshdesk service account: recommended. Delete the "
+                   "key in Freshdesk when the import is done.")  # fmt: skip
+    elif kind == "agent":
+        contact = me.get("contact")
+        who = str((contact if isinstance(contact, Mapping) else {}).get("email") or "a person")
+        out.append(
+            f"This key belongs to a person's agent account ({who}): not recommended. Use a "
+            "Freshdesk service account with read-only permissions instead."
+        )
+    else:
+        out.append(
+            "CeDesk couldn't tell whether this key belongs to a service account. A Freshdesk "
+            "service account with read-only permissions is recommended."
+        )
+    if admin:
+        out.append("This key has administrator rights: not recommended. The import needs read "
+                   "permissions only.")  # fmt: skip
+    refused = [AREA_NAMES.get(n, n) for n, ok in permissions if not ok]
+    if refused:
+        out.append("Freshdesk refused this key: " + ", ".join(refused) + ". That data will NOT "
+                   "be imported unless the key is given permission to read it.")  # fmt: skip
+    return out
+
+
+def _choices(raw: object) -> tuple[tuple[str, str], ...]:
+    """(stored value, label) from any of Freshdesk's choice shapes."""
+    out: list[tuple[str, str]] = []
+    if isinstance(raw, dict):
+        for code, label in raw.items():
+            if isinstance(label, list):
+                label = label[0] if label else code
+            elif not isinstance(label, str):  # priority/source: label -> number
+                code, label = str(label), code
+            out.append((str(code), str(label)))
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                label = str(item.get("label") or item.get("value") or "")
+                out.append((str(item.get("value") or label), label))
+            elif item is not None:
+                out.append((str(item), str(item)))
+    return tuple(out)
+
+
+def source_field(entity: str, raw: Mapping[str, Any]) -> SourceField:
+    key = str(raw.get("name") or raw["id"])
+    return SourceField(
+        entity=entity, external_id=str(raw["id"]), key=key,
+        label=str(raw.get("label") or raw.get("label_for_customers") or key),
+        kind=str(raw.get("type") or ""), choices=_choices(raw.get("choices")),
+        default=bool(raw.get("default")),
+    )  # fmt: skip
+
+
+def source_company(raw: Mapping[str, Any]) -> SourceCompany:
+    custom = raw.get("custom_fields")
+    return SourceCompany(
+        external_id=str(raw["id"]), name=str(raw.get("name") or "").strip() or str(raw["id"]),
+        domains=tuple(str(d).strip().lower() for d in _list_of(raw.get("domains")) if d),
+        description=str(raw.get("description") or "").strip() or None,
+        fields=({str(k): v for k, v in custom.items() if v is not None}
+                if isinstance(custom, dict) else {}),
+    )  # fmt: skip
 
 
 def make(

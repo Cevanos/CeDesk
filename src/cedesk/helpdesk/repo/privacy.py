@@ -353,7 +353,7 @@ async def erase_tickets(session: AsyncSession, ids: list[UUID]) -> dict[str, int
         ),
         "emails": await _changed(
             session,
-            "UPDATE hd_email_out SET subject = :erased, body_text = :erased, "
+            "UPDATE hd_email_out SET subject = :erased, body_text = :erased, body_html = NULL, "
             "to_addresses = ARRAY['erased@erased.invalid'], cc_addresses = '{}', "
             "status = CASE WHEN status = 'pending' THEN 'failed' ELSE status END, "
             "last_error = CASE WHEN status = 'pending' THEN :stopped ELSE last_error END "
@@ -459,7 +459,7 @@ _STRIP_SENT = (
     f"WHERE ticket_id IS NOT NULL AND {_NAMES_THEM}"
 )
 _ERASE_UNTICKETED = (
-    "UPDATE hd_email_out SET subject = :erased, body_text = :erased, "  # noqa: S608
+    "UPDATE hd_email_out SET subject = :erased, body_text = :erased, body_html = NULL, "  # noqa: S608
     "to_addresses = ARRAY['erased@erased.invalid'], cc_addresses = '{}', "
     "status = CASE WHEN status = 'pending' THEN 'failed' ELSE status END, "
     "last_error = CASE WHEN status = 'pending' THEN :stopped ELSE NULL END "

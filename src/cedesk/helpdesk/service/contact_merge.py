@@ -138,7 +138,7 @@ async def merge(
             merged_by=caller.member_id,
             moved=moved,
         )
-        await campaign_repo.skip_merged(s, duplicate_id)
+        await campaign_repo.skip_queued(s, duplicate_id, campaign_repo.MERGED)
         await share_repo.move_contact(s, duplicate_id, survivor_id)  # before the row goes
         await repo.delete_contact(s, duplicate_id)
         # Moved tickets now belong to the survivor, whose VIP flag picks their SLA policy.

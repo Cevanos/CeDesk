@@ -79,6 +79,24 @@ def test_fixed_hosts_ignore_anything_typed() -> None:
         egress.fixed_host("intercom", "evil.com")
 
 
+def test_zoho_hosts_are_exactly_each_data_centres_desk_and_sign_in() -> None:
+    # ca, sa, uk, cn: Zoho's documented data-centre domains (Canada is zohocloud.ca).
+    assert dict(egress.FIXED_HOSTS["zoho"]) == {
+        "us": "desk.zoho.com", "accounts-us": "accounts.zoho.com",
+        "eu": "desk.zoho.eu", "accounts-eu": "accounts.zoho.eu",
+        "in": "desk.zoho.in", "accounts-in": "accounts.zoho.in",
+        "au": "desk.zoho.com.au", "accounts-au": "accounts.zoho.com.au",
+        "jp": "desk.zoho.jp", "accounts-jp": "accounts.zoho.jp",
+        "ca": "desk.zohocloud.ca", "accounts-ca": "accounts.zohocloud.ca",
+        "sa": "desk.zoho.sa", "accounts-sa": "accounts.zoho.sa",
+        "uk": "desk.zoho.uk", "accounts-uk": "accounts.zoho.uk",
+        "cn": "desk.zoho.com.cn", "accounts-cn": "accounts.zoho.com.cn",
+    }  # fmt: skip
+    for typed in ("zoho.ca", "desk.zoho.ca", "accounts.zoho.ca"):
+        with pytest.raises(BadAddress):
+            egress.fixed_host("zoho", typed)
+
+
 @pytest.mark.parametrize(
     "address",
     [

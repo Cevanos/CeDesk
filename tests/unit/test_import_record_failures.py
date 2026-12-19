@@ -234,7 +234,8 @@ def test_helpscout_a_conversation_whose_threads_are_gone_is_left_out_and_noted()
     fake = HelpScoutGone()
     connector = hst.connector(fake)
     page = hst.run(connector.page("tickets", None))
-    assert page.items == [] and page.cursor == {"page": 2}  # 1001 was the page's only one
+    assert page.items == [] and page.cursor is not None  # 1001 was the page's only one
+    assert page.cursor["page"] == 2
     [noted] = connector.failures.take()
     assert (noted.external_id, noted.category) == ("1001", "not_found")
     assert fake.tokens == 1  # a gone record is not mistaken for an expired token

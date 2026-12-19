@@ -60,6 +60,7 @@ from cedesk.helpdesk.api import flows as flows_api
 from cedesk.helpdesk.api import handover_insights as handover_insights_api
 from cedesk.helpdesk.api import help_domain as help_domain_api
 from cedesk.helpdesk.api import help_gaps as help_gaps_api
+from cedesk.helpdesk.api import import_oauth as import_oauth_api
 from cedesk.helpdesk.api import imports as imports_api
 from cedesk.helpdesk.api import inbound_api as inbound_api_api
 from cedesk.helpdesk.api import inbox as inbox_api
@@ -116,7 +117,13 @@ from cedesk.helpdesk.service import apps as apps_service
 from cedesk.helpdesk.service import jira as jira_service
 from cedesk.helpdesk.service import limits as limits_service
 from cedesk.helpdesk.service.errors import ServiceError, TooManyAttempts
-from cedesk.helpdesk.service.imports.framework import make_importers, retry_policy
+from cedesk.helpdesk.service.imports.framework import (
+    file_limits,
+    lifecycle_policy,
+    make_importers,
+    retry_policy,
+)
+from cedesk.helpdesk.service.imports.framework import oauth_apps as import_oauth_apps
 from cedesk.helpdesk.service.live import LiveCache
 from cedesk.helpdesk.service.ops import migration_head
 from cedesk.helpdesk.service.report_engine import ReportSlots
@@ -233,7 +240,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.live_cache = LiveCache()  # the live view's answer, shared for a few seconds
     # Imports from other help desks (md section 8); tests replace `build` with a fake source.
     app.state.importers = make_importers(
-        settings.secret_key.get_secret_value(), app.state.store, retry=retry_policy(settings)
+        settings.secret_key.get_secret_value(),
+        app.state.store,
+        retry=retry_policy(settings),
+        limits=file_limits(settings),
+        lifecycle=lifecycle_policy(settings),
+        zendesk_export=settings.import_zendesk_export,
+        intercom_export=settings.import_intercom_export,
+        gorgias_export=settings.import_gorgias_export,
+        oauth_apps=import_oauth_apps(settings),
     )
     app.state.attempts = SlidingWindowLimiter(
         settings.sign_in_limit, settings.sign_in_window_seconds
@@ -485,6 +500,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(live_api.router, prefix="/api/v1")
     app.include_router(report_schedules_api.router, prefix="/api/v1")
     app.include_router(imports_api.router, prefix="/api/v1")
+    app.include_router(import_oauth_api.router, prefix="/api/v1")
     app.include_router(stream_api.router, prefix="/api/v1")
     app.include_router(mobile_api.router, prefix="/api/v1")
     app.include_router(api_keys_api.router, prefix="/api/v1")

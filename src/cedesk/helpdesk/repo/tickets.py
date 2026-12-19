@@ -25,7 +25,7 @@ _COLUMNS = """
            t.first_reply_at, t.resolved_at, t.reopen_count, t.created_at, t.updated_at,
            t.accepted, t.conversation_id, t.handover, t.topic, t.sentiment, t.language,
            t.source, t.source_id, t.parent_id, t.merged_into_id, t.snoozed_until,
-           t.waiting_since,
+           t.waiting_since, t.sla_started_at,
            (SELECT count(*) FROM hd_ticket ch WHERE ch.parent_id = t.id) AS child_count,
            ARRAY(SELECT j.issue_key FROM hd_jira_issue j WHERE j.ticket_id = t.id
                  ORDER BY j.workspace_id, j.ticket_id, j.issue_key) AS jira_keys
@@ -260,6 +260,22 @@ async def lock_ticket(session: AsyncSession, ticket_id: UUID) -> Row | None:
     return result.mappings().first()
 
 
+async def try_lock_ticket(session: AsyncSession, ticket_id: UUID) -> Row | None:
+    """As `lock_ticket`, plus what a timer rule counts from, without waiting: None when the
+    ticket is gone or someone else holds it (the timer worker tries again next pass)."""
+    result = await session.execute(
+        text(
+            "SELECT id, number, subject, status, priority, channel, type_id, team_id, "
+            "assignee_id, fields, tags, resolved_at, reopen_count, updated_at, parent_id, "
+            "merged_into_id, snoozed_until, language, source, created_at, "
+            "awaiting_customer_since, unanswered_since, last_reply_id "
+            "FROM hd_ticket WHERE id = :id FOR UPDATE SKIP LOCKED"
+        ),
+        {"id": ticket_id},
+    )
+    return result.mappings().first()
+
+
 async def update_ticket(session: AsyncSession, ticket_id: UUID, values: Mapping[str, Any]) -> None:
     params = dict(values)
     params["fields"] = json.dumps(params["fields"])
@@ -460,13 +476,16 @@ async def insert_message(
     email: Mapping[str, Any] | None = None,
     channel_message_id: str | None = None,
     author_contact_id: UUID | None = None,
+    automatic: bool = False,
 ) -> UUID:
+    """`automatic`: a public reply an automation wrote (it never starts a timer rule's
+    clock, migration 0128)."""
     result = await session.execute(
         text(
             "INSERT INTO hd_message (workspace_id, ticket_id, kind, body, author_member_id, "
-            "author_name, email, channel_message_id, author_contact_id) VALUES (:ws, :ticket, "
-            ":kind, :body, :author, :name, CAST(:email AS jsonb), :channel_id, :author_contact) "
-            "RETURNING id"
+            "author_name, email, channel_message_id, author_contact_id, automatic) VALUES "
+            "(:ws, :ticket, :kind, :body, :author, :name, CAST(:email AS jsonb), :channel_id, "
+            ":author_contact, :automatic) RETURNING id"
         ),
         {
             "ws": workspace_id,
@@ -478,6 +497,7 @@ async def insert_message(
             "email": None if email is None else json.dumps(dict(email)),
             "channel_id": channel_message_id,
             "author_contact": author_contact_id,
+            "automatic": automatic,
         },
     )
     return UUID(str(result.scalar_one()))

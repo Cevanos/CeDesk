@@ -19,6 +19,7 @@ from cedesk.helpdesk.domain import split as rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
 from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import Channel, Priority, label
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
@@ -151,7 +152,13 @@ async def split(
         new_label = label(new_number)
         await repo.move_messages(s, ticket_id, new_id, ids)
         # The new ticket's clock starts when the customer's first moved message was written.
-        await repo.set_created_at(s, new_id, min(m.created_at for m in picked))
+        # Imported history gives no SLA: only what was written since the SLA started counts.
+        times = [m.created_at for m in picked]
+        if detail["source"] in IMPORT_SOURCES:
+            started = detail["sla_started_at"]
+            times = [at for at in times if started is not None and at >= started]
+        if times:
+            await repo.set_created_at(s, new_id, min(times))
         await repo.recompute(s, ticket_id, first_reply=any(m.kind == "agent" for m in picked))
         await repo.recompute(s, new_id, first_reply=True)
         first, second = sorted((ticket_id, new_id))

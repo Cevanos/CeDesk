@@ -29,11 +29,13 @@ _MAILABLE = (
     "(c.email NOT LIKE '%.invalid' AND split_part(c.email, '@', 1) <> ALL(:roles) "
     "AND NOT EXISTS (SELECT 1 FROM email_address_directory d WHERE d.address = c.email))"
 )
-# Suppressed: the address, or any other address of theirs (merged in), is on the list.
+# Suppressed: the address, or any other address of theirs, is on the list. A bounce of an
+# extra address says nothing about the one that is mailed.
 _SUPPRESSED = (
     f"(EXISTS (SELECT 1 FROM hd_suppression x WHERE x.email_hash = {_hash('c.email')}) "  # noqa: S608
     "OR EXISTS (SELECT 1 FROM hd_contact_alias a JOIN hd_suppression x "
-    f"ON x.email_hash = {_hash('a.email')} WHERE a.contact_id = c.id))"
+    f"ON x.email_hash = {_hash('a.email')} "
+    "WHERE a.contact_id = c.id AND x.reason <> 'hard_bounce'))"
 )
 
 
@@ -456,7 +458,8 @@ async def expire_claims(session: AsyncSession, now: datetime, error: str) -> int
 _CLAIM_SUPPRESSED = (
     f"(EXISTS (SELECT 1 FROM hd_suppression x WHERE x.email_hash = {_hash('r.email')}) "  # noqa: S608
     "OR EXISTS (SELECT 1 FROM hd_contact_alias a JOIN hd_suppression x "
-    f"ON x.email_hash = {_hash('a.email')} WHERE a.contact_id = r.contact_id))"
+    f"ON x.email_hash = {_hash('a.email')} "
+    "WHERE a.contact_id = r.contact_id AND x.reason <> 'hard_bounce'))"
 )
 
 
@@ -484,15 +487,16 @@ async def claim(
 MERGED = "The customer was merged into another customer."
 
 
-async def skip_merged(session: AsyncSession, contact_id: UUID) -> int:
-    """Before a merged duplicate's row goes: its emails still waiting are skipped with the
-    true reason (its row going would read as an erase at send time)."""
+async def skip_queued(session: AsyncSession, contact_id: UUID, reason: str) -> int:
+    """The contact's campaign emails still waiting are skipped with the true reason: for a
+    merged duplicate (its row going would read as an erase at send time) or a changed
+    address."""
     result = await session.execute(
         text(
             "UPDATE hd_campaign_recipient SET status = 'skipped', error = :reason "
             "WHERE contact_id = :c AND status = 'queued'"
         ),
-        {"c": contact_id, "reason": MERGED},
+        {"c": contact_id, "reason": reason},
     )
     return int(result.rowcount)  # type: ignore[attr-defined]
 

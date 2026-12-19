@@ -9,6 +9,8 @@ from typing import Any
 import httpx
 from httpx import AsyncClient
 
+from cedesk.db import workspace_session
+from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service.imports import framework, hubspot
 from tests.db.helpers import Sm, ok
 from tests.db.test_imports import SETTINGS, I, desk, im, run_state, sql, work
@@ -84,6 +86,16 @@ async def test_a_hubspot_import_end_to_end(im: AsyncClient, app_sessionmaker: Sm
         "WHERE t.source_id = '101' AND m.kind <> 'system' ORDER BY m.created_at",
     )  # fmt: skip
     assert [m["kind"] for m in messages] == ["customer", "note", "agent"]
+    aliases = await sql(
+        sm, w["ws"],
+        "SELECT a.email FROM hd_contact_alias a JOIN hd_contact c ON c.id = a.contact_id "
+        "WHERE c.email = 'priya@example.org' ORDER BY a.email",
+    )  # fmt: skip
+    assert [a["email"] for a in aliases] == ["priya.home@example.org", "priya.work@example.org"]
+    async with workspace_session(sm, w["ws"]) as s:
+        found = await ticket_repo.upsert_contact(s, w["ws"], "priya.work@example.org", "Priya")
+        main = await ticket_repo.upsert_contact(s, w["ws"], "priya@example.org", "Priya")
+    assert found == main
     files = await sql(sm, w["ws"], "SELECT name, size FROM hd_attachment")
     assert [(f["name"], f["size"]) for f in files] == [("label.pdf", len(b"%PDF-label"))]
     assert all(TOKEN not in str(x) for x in await sql(sm, w["ws"], "SELECT * FROM hd_message"))

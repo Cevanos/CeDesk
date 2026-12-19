@@ -463,6 +463,7 @@ Show them as they are in the editor.
 ### 2.17 Settings: imports
 
 - Connect a help desk (or upload a CSV), see what it holds and the team each group maps to, dry run, run, watch progress, sync now, go live (stop syncing), history.
+- Connect with the vendor's sign-in page (Help Scout, HubSpot, Zoho Desk): open `authorize_url` from `/imports/oauth/{source}/start`. The vendor comes back to `/settings/imports?import_oauth=finish&source=...#state=...&code=...`: post the fragment's `state`, `code` and `location` (when there) to `/imports/oauth/{source}/finish` signed in, then clear the fragment and show its `result`. Any other `import_oauth` value is already the result.
 
 | | Route | What it does |
 |---|---|---|

@@ -466,6 +466,26 @@ def test_a_comment_with_only_a_file_is_kept() -> None:
     assert comment.body == "(attachment only)" and len(comment.attachments) == 1
 
 
+def test_a_public_comment_by_the_customer_is_a_customer_message() -> None:
+    def by_commenter(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/tickets/z1/comments":
+            return httpx.Response(200, json=fixture("comments_by_commenter"))
+        return route(request)
+
+    z1 = run(connector(by_commenter).page("tickets", None)).items[0]
+    kinds = {
+        m.external_id: m.kind for m in z1.messages if (m.external_id or "").startswith("comment-")
+    }
+    assert kinds == {
+        "comment-c1": "customer",  # commenter.type END_USER
+        "comment-c2": "customer",  # "End User", any case or spacing
+        "comment-c3": "customer",  # commenterType on the comment itself
+        "comment-c4": "agent",
+        "comment-c5": "agent",  # commenter of unknown type: an agent reply, as before
+        "comment-c6": "note",  # private stays a note, whoever wrote it
+    }
+
+
 def test_a_thread_gone_mid_read_keeps_its_summary_marked_as_such() -> None:
     def gone(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/v1/tickets/z1/threads/t1":
@@ -715,6 +735,38 @@ def test_it_only_reads_and_only_the_two_zoho_hosts() -> None:
 
 
 @pytest.mark.parametrize(
+    ("region", "desk", "accounts"),
+    [
+        ("ca", "desk.zohocloud.ca", "accounts.zohocloud.ca"),
+        ("sa", "desk.zoho.sa", "accounts.zoho.sa"),
+        ("uk", "desk.zoho.uk", "accounts.zoho.uk"),
+        ("cn", "desk.zoho.com.cn", "accounts.zoho.com.cn"),
+    ],
+)
+def test_canada_saudi_uk_and_china_read_their_own_hosts(
+    region: str, desk: str, accounts: str
+) -> None:
+    # From Zoho's documented data-centre domains; not yet tried on a live account.
+    seen: list[httpx.Request] = []
+
+    def moved(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        host = {desk: DESK, accounts: ACCOUNTS}.get(request.url.host)
+        assert host is not None, request.url.host
+        url = request.url.copy_with(host=host)
+        return route(httpx.Request(request.method, url, headers=request.headers))
+
+    c = zoho.make(
+        {"region": region},
+        {"client_id": "1000.CLIENT", "client_secret": SECRET, "refresh_token": REFRESH},
+        transport=httpx.MockTransport(moved),
+        guard=allow,
+    )
+    assert run(c.check()).name == f"Acme Support ({desk})"
+    assert {r.url.host for r in seen} == {desk, accounts}
+
+
+@pytest.mark.parametrize(
     ("settings", "creds", "said"),
     [
         ({"region": "moon"}, {"client_id": "x", "client_secret": "y", "refresh_token": "z"},
@@ -729,3 +781,59 @@ def test_connecting_checks_region_and_credentials(
     with pytest.raises(SourceError) as err:
         run(build_connector("zoho", settings, json.dumps(creds)))
     assert err.value.permanent and said in str(err.value)
+
+
+def test_a_restricted_article_is_a_draft() -> None:
+    def restricted(request: httpx.Request) -> httpx.Response:
+        if "/api/v1/articles/" in request.url.path:
+            return httpx.Response(200, json={"status": "Published", "permission": "AGENTS"})
+        return route(request)
+
+    article = run(connector(restricted)._article({"id": "1", "title": "T"}))
+    assert not article.published
+
+
+def _with_ticket(name: str, **extra: Any) -> Any:
+    """`route`, with ticket `name`'s record (and the list row) carrying `extra`."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == f"/api/v1/tickets/{name}":
+            return httpx.Response(200, json={**fixture(f"ticket_{name}"), **extra})
+        return route(request)
+
+    return handler
+
+
+def test_a_ticket_with_no_thread_keeps_its_description_as_the_first_message() -> None:
+    c = connector(_with_ticket("z2", description="<div>Please refund order 7</div>"))
+    _, z2 = run(c.page("tickets", None)).items
+    assert [(m.kind, m.body, m.author_name) for m in z2.messages] == [
+        ("customer", "Please refund order 7", z2.requester.name),
+    ]
+    assert z2.messages[0].created_at == z2.created_at
+
+
+def test_an_email_tickets_description_is_not_added_twice() -> None:
+    # The same text as its first thread, and a different text from when it opened.
+    for text in ("<p>Where is my order 1042?</p>", "<p>Where is my order (sent from phone)</p>"):
+        z1, _ = run(connector(_with_ticket("z1", description=text)).page("tickets", None)).items
+        assert z1.messages[0].external_id == "thread-t1"
+        assert all(m.external_id is not None for m in z1.messages)
+
+
+def test_a_web_form_ticket_answered_by_an_agent_keeps_its_description() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/tickets/z1":
+            return httpx.Response(
+                200, json={**fixture("ticket_z1"), "channel": "Web", "description": "Form text"}
+            )
+        if path == "/api/v1/tickets/z1/threads":
+            rows = [r for r in fixture("threads_z1")["data"] if r["id"] != "t1"]
+            return httpx.Response(200, json={"data": rows})
+        return route(request)
+
+    z1, _ = run(connector(handler).page("tickets", None)).items
+    assert (z1.messages[0].kind, z1.messages[0].body) == ("customer", "Form text")
+    assert z1.messages[0].external_id is None
