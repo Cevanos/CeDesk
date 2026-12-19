@@ -17,14 +17,15 @@ _ZERO = "'00000000-0000-0000-0000-000000000000'"
 # Counts of what is open now: one row for the workspace (`total`, always there, so "was a
 # snapshot taken" is one lookup), one for every team (zeros included, so a quiet team shows 0
 # and not a gap) and one for tickets with no team. Merged tickets are left out, as in every
-# report; a ticket from another help desk never counts as breaching (its times are not ours).
+# report; a ticket from another help desk counts as breaching only once its SLA has started here.
 _CAPTURE = f"""
 WITH c AS (
     SELECT t.team_id,
            count(*) FILTER (WHERE t.status = 'open') AS open,
            count(*) FILTER (WHERE t.status = 'pending') AS pending,
            count(*) FILTER (WHERE t.sla_due_at < :now
-                            AND NOT coalesce(t.source = ANY(CAST(:imported AS text[])), false))
+                            AND NOT (coalesce(t.source = ANY(CAST(:imported AS text[])), false)
+                                     AND t.sla_started_at IS NULL))
                AS breaching
     FROM hd_ticket t
     WHERE t.status <> 'resolved' AND t.merged_into_id IS NULL

@@ -70,7 +70,8 @@ def _tables(found: backlog.BacklogReport) -> list[Table]:
     description="From daily snapshots the worker takes, so history starts the day this "
     "feature shipped and a day the worker was down is missing. The days a period touches "
     "are the workspace's local days (its SLA calendar's time zone). `breaching`: open or "
-    "pending and past their SLA time at that moment; imported tickets never count. "
+    "pending and past their SLA time at that moment; an imported ticket "
+    "counts only once its SLA has started. "
     "Tickets merged into another are left out.",
     responses=CSV_OK | REPORT_ERRORS | TEAM_ERRORS,
 )

@@ -1,0 +1,6 @@
+{"user_fields":[
+{"id":701,"key":"tier","type":"dropdown","title":"Customer tier","active":true,"custom_field_options":[
+{"id":1,"name":"Gold","raw_name":"Gold","value":"tier_gold"},{"id":2,"name":"Silver","raw_name":"Silver","value":"tier_silver"}]},
+{"id":702,"key":"vip_since","type":"date","title":"VIP since","active":true},
+{"id":703,"key":"account_code","type":"regexp","title":"Account code","active":true}],
+"meta":{"has_more":false,"after_cursor":null},"links":{"next":null}}

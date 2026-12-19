@@ -7,7 +7,7 @@ live CeDesk rules:
    `preview=true`). Review every converted, refused, and report-only item.
    A preview is a snapshot. If the Sandbox changes before you save, the saved names or outcomes
    can differ from the preview.
-2. Repeat with `?preview=false`. Convertible triggers are added to the Sandbox as disabled
+2. Repeat with `?preview=false`. Convertible triggers and automations are added to the Sandbox as disabled
    drafts; live rules are untouched.
 3. Review the drafts and enable only the ones you want to test. **Replay** can compare enabled
    `created` drafts with the live rules on past tickets; other events cannot be replayed.
@@ -29,9 +29,26 @@ live CeDesk rules:
 
 A trigger is converted only when every condition and action maps safely; CeDesk never creates
 a partial rule. Priority, tags, group, assignee, organisation, and similar ticket conditions
-have no CeDesk equivalent and are refused. Zendesk automations and SLA policies are described
-in the report only: rebuild automations with Workflow wait steps and enter SLA targets on the
-SLA page.
+have no CeDesk equivalent and are refused. An action holding a credential (a webhook with a
+user:password, a token in its address, an auth header) is refused and never copied.
+
+**Automations (import plan Phase 7).** An automation becomes a disabled `time_passed` draft
+only when its one timer is "Hours since created" with `is` or `greater than`, in calendar
+hours, and every other condition and action maps as above. The draft always needs review:
+Zendesk checks automations once an hour, while CeDesk runs the draft once per ticket as soon
+as the time has passed, and CeDesk counts only tickets created after the draft is switched
+on. Every other automation (other timers, business hours, `less than`, `any` lists,
+unmapped parts) stays in the report with a "not converted:" line for each reason. SLA
+policies are described in the report only: enter SLA targets on the SLA page.
+
+**From a file.** `POST /api/v1/imports/rule-files/zendesk` takes the JSON that Zendesk's API
+returns (`{"triggers": [...]}` and/or `{"automations": [...]}`, up to 5 MB and 2,000 rules)
+and converts it exactly like the connection route, preview first. The file is not kept. It
+has no group names, so a "set group" action from a file is refused.
+
+**Every item** in the report carries `compatibility` (`full`, `review` or `unsupported`) and
+`original`: the source rule's own conditions and actions, credentials replaced by
+`[removed]`. `source_total` equals the sum of `totals`: no rule is dropped.
 
 ## Limits and re-run behavior
 

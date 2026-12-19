@@ -22,6 +22,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import signup as rules
 from cedesk.helpdesk.domain.email import new_message_id
 from cedesk.helpdesk.repo import signup as repo
@@ -64,6 +65,9 @@ async def send_due(
             to=[str(row["to_address"])],
             subject=str(row["subject"]),
             text=str(row["body_text"]),
+            html=layout.render_card(
+                brand="CeDesk", tag="", text=str(row["body_text"]), code_box=True
+            ),
             message_id=new_message_id(sender.address),
         )
         async with slots:

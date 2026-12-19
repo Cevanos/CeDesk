@@ -60,6 +60,7 @@ class Source(Fake):
         super().__init__(**kw)
         self.files: dict[str, bytes] = {}
         self.changed: list[Ticket] = []
+        self.gone: dict[str, str] = {}
         self.asked: list[datetime] = []
 
     async def fetch(self, attachment: Attachment, limit: int) -> bytes | None:
@@ -70,7 +71,7 @@ class Source(Fake):
         self, since: datetime, cursor: Mapping[str, Any] | None
     ) -> Page[Ticket]:
         self.asked.append(since)
-        return Page(list(self.changed), None)
+        return Page(list(self.changed), None, dict(self.gone))
 
 
 def with_files(i: int, *files: Attachment) -> Ticket:
@@ -210,6 +211,78 @@ async def test_a_sync_brings_new_tickets_and_only_new_messages(
     await stop_all(sm, w["ws"])
 
 
+async def test_a_ticket_marked_spam_or_deleted_at_the_source_is_resolved_with_a_line(
+    im: AsyncClient,
+    app_sessionmaker: Sm,
+) -> None:
+    sm = app_sessionmaker
+    src = Source(tickets=3)
+    w, conn = await fake_desk(im, sm, src)
+    run = ok(await im.post(f"{I}/connections/{conn['id']}/run", headers=w["admin"],
+                           json={"kinds": ["tickets"], "sync": True}), 202)  # fmt: skip
+    await work(im, sm)
+    await sql(sm, w["ws"], "UPDATE hd_ticket SET status = 'open', resolved_at = NULL, "
+              "sla_due_at = now() - interval '1 hour' WHERE source_id IN ('Z0', 'Z1')")  # fmt: skip
+    await sql(sm, w["ws"], "UPDATE hd_ticket SET status = 'resolved', resolved_at = now() "
+              "WHERE source_id = 'Z2'")  # fmt: skip
+
+    # Z0 spam, Z1 deleted, Z2 trashed but already resolved, Z7 never imported.
+    src.gone = {"Z0": "spam", "Z1": "deleted", "Z2": "trashed", "Z7": "spam"}
+    await sql(sm, w["ws"], "UPDATE hd_import_run SET next_run_at = now()")
+    await work(im, sm)
+    rows = await sql(sm, w["ws"], "SELECT source_id, status, resolved_at, sla_due_at "
+                     "FROM hd_ticket ORDER BY source_id")  # fmt: skip
+    assert [(r["source_id"], r["status"]) for r in rows] == [
+        ("Z0", "resolved"), ("Z1", "resolved"), ("Z2", "resolved"),
+    ]  # fmt: skip
+    assert rows[0]["resolved_at"] is not None
+    assert rows[0]["sla_due_at"] is None and rows[1]["sla_due_at"] is None  # no longer due
+    lines = await sql(sm, w["ws"], "SELECT t.source_id, m.body FROM hd_message m "
+                      "JOIN hd_ticket t ON t.id = m.ticket_id WHERE m.kind = 'system' "
+                      "AND m.body LIKE 'Resolved by the%' ORDER BY t.source_id")  # fmt: skip
+    assert [r["source_id"] for r in lines] == ["Z0", "Z1"]
+    assert "marked spam there" in lines[0]["body"] and "marked deleted" in lines[1]["body"]
+    look = (await run_state(im, w, run["id"]))["counts"]["sync"]
+    assert look["closed_at_source"] == 2
+
+    # Seen again: already resolved, so nothing more is written or counted.
+    await sql(sm, w["ws"], "UPDATE hd_import_run SET next_run_at = now()")
+    await work(im, sm)
+    assert (await run_state(im, w, run["id"]))["counts"]["sync"]["closed_at_source"] == 2
+    await stop_all(sm, w["ws"])
+
+
+async def test_a_sync_started_before_the_naming_change_keeps_its_names_and_mappings(
+    im: AsyncClient,
+    app_sessionmaker: Sm,
+) -> None:
+    """A run saved without a naming version began under the old rules: its Admin's mapping,
+    keyed by the old cleaned tag (`caf` for `Café`), still drops the tag, and the tags it
+    brings are named as before, so a sync doesn't rename every ticket's tags."""
+    sm = app_sessionmaker
+    src = Source(tickets=1)
+    w, conn = await fake_desk(im, sm, src)
+    ok(await im.post(f"{I}/connections/{conn['id']}/run", headers=w["admin"],
+                     json={"kinds": ["tickets"], "sync": True}), 202)  # fmt: skip
+    await work(im, sm)
+    assert (await sql(sm, w["ws"], "SELECT options FROM hd_import_run"))[0]["options"][
+        "names"
+    ] == 2  # a new run saves its rules
+
+    # As a run saved before the change: no version, a mapping under the old name.
+    await sql(
+        sm, w["ws"],
+        "UPDATE hd_import_run SET options = (options - 'names') || "
+        "jsonb_build_object('tag_map', jsonb_build_object('caf', NULL)), next_run_at = now()",
+    )  # fmt: skip
+    src.changed = [Fake.ticket(0, tags=["Café", "Ünïcödé"])]
+    await work(im, sm)
+    tags = (await sql(sm, w["ws"], "SELECT tags FROM hd_ticket"))[0]["tags"]
+    assert "caf" not in tags and "cafe" not in tags  # the Admin dropped it, still dropped
+    assert "n-c-d" in tags  # the old rule's name, not `unicode`
+    await stop_all(sm, w["ws"])
+
+
 async def test_a_sync_brings_the_owner_team_and_new_tags(
     im: AsyncClient,
     app_sessionmaker: Sm,
@@ -260,19 +333,20 @@ async def test_a_sync_brings_the_owner_team_and_new_tags(
     await work(im, sm)
     assert (await run_state(im, w, started["id"]))["counts"]["sync"]["updated"] == 1
 
-    # The source reassigned it to someone not in CeDesk and dropped its two tags (P1-10:
-    # before, Asha and the dropped tags stayed for good). The tag added in CeDesk stays.
+    # The source reassigned it to someone not in CeDesk and dropped its two tags (P1-10).
+    # The tags go; Asha stays, as CeDesk doesn't know the new owner. The CeDesk tag stays.
     src.changed = [Fake.ticket(0, assignee_email="nobody@example.org", group_id="g2", tags=[])]
     await sql(sm, w["ws"], "UPDATE hd_import_run SET next_run_at = now()")
     await work(im, sm)
     assert (await run_state(im, w, started["id"]))["counts"]["sync"]["updated"] == 2
     row = await sql(sm, w["ws"], "SELECT assignee_id, tags FROM hd_ticket")
-    assert row[0]["assignee_id"] is None and row[0]["tags"] == ["imported-zendesk", "local"]
+    assert row[0]["assignee_id"] == w["asha_id"]
+    assert row[0]["tags"] == ["imported-zendesk", "local"]
     lines = await sql(
         sm, w["ws"],
         "SELECT body FROM hd_message WHERE body LIKE 'Updated from%' ORDER BY created_at",
     )  # fmt: skip
-    assert lines[-1]["body"] == "Updated from Zendesk: unassigned; tags removed: refund, vip"
+    assert lines[-1]["body"] == "Updated from Zendesk: tags removed: refund, vip"
     await stop_all(sm, w["ws"])
 
 
@@ -497,10 +571,11 @@ async def test_a_dry_run_says_when_its_count_is_a_guess(
                      json={"kinds": ["tickets"]}), 202)  # fmt: skip
     await work(im, sm)
 
-    # Another account: two tickets, neither of them here.
+    # The same account, its three tickets deleted there since: two new tickets, neither here.
+    # (Another account of the same help desk is refused in this workspace.)
     src.tickets = [Fake.ticket(7), Fake.ticket(8)]
     conn2 = ok(await im.post(f"{I}/connections", headers=w["admin"], json={
-        "source": "zendesk", "settings": {"subdomain": "other"},
+        "source": "zendesk", "settings": {"subdomain": "acme"},
         "credentials": {"token": "tok-secret-1234"}}), 201)  # fmt: skip
     dry = ok(await im.post(f"{I}/connections/{conn2['id']}/dry-run", headers=w["admin"],
                            json={"kinds": ["tickets"]}))  # fmt: skip

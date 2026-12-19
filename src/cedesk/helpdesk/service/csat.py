@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import auth as auth_rules
 from cedesk.helpdesk.domain import csat as rules
+from cedesk.helpdesk.domain import email_layout as layout
 from cedesk.helpdesk.domain import events, seeds
 from cedesk.helpdesk.domain.email import new_message_id
 from cedesk.helpdesk.domain.tickets import label
@@ -225,6 +226,14 @@ class CsatHandler:
                 expires_at=datetime.now(UTC) + rules.LINK_LIFETIME,
             )
             ticket_label = label(int(ticket["number"]))
+            text = rules.survey_email(
+                str(ticket["contact_name"]),
+                name,
+                ticket_label,
+                str(ticket["subject"]),
+                self._base_url,
+                token,
+            )
             await email_repo.enqueue(
                 s,
                 ws,
@@ -238,13 +247,9 @@ class CsatHandler:
                 to=[email],
                 cc=[],
                 subject=rules.survey_subject(ticket_label),
-                body=rules.survey_email(
-                    str(ticket["contact_name"]),
-                    name,
-                    ticket_label,
-                    str(ticket["subject"]),
-                    self._base_url,
-                    token,
+                body=text,
+                body_html=layout.render_card(
+                    brand=name, tag=ticket_label, text=text, rating_base=self._base_url
                 ),
                 header_message_id=new_message_id(sender.address),
                 in_reply_to=None,

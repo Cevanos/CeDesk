@@ -51,11 +51,21 @@ FIXED_HOSTS: Mapping[str, Mapping[str, str]] = {
         "in": "desk.zoho.in",
         "au": "desk.zoho.com.au",
         "jp": "desk.zoho.jp",
+        # ca, sa, uk, cn: from Zoho's documented data-centre domains (Canada is zohocloud.ca,
+        # not zoho.ca); not yet tried on a live account.
+        "ca": "desk.zohocloud.ca",
+        "sa": "desk.zoho.sa",
+        "uk": "desk.zoho.uk",
+        "cn": "desk.zoho.com.cn",
         "accounts-us": "accounts.zoho.com",
         "accounts-eu": "accounts.zoho.eu",
         "accounts-in": "accounts.zoho.in",
         "accounts-au": "accounts.zoho.com.au",
         "accounts-jp": "accounts.zoho.jp",
+        "accounts-ca": "accounts.zohocloud.ca",
+        "accounts-sa": "accounts.zoho.sa",
+        "accounts-uk": "accounts.zoho.uk",
+        "accounts-cn": "accounts.zoho.com.cn",
     },
 }
 

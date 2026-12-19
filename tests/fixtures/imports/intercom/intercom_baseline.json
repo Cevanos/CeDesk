@@ -1,0 +1,354 @@
+{
+ "articles": [
+  {
+   "body": "wip",
+   "status": "draft",
+   "title": "Draft idea"
+  },
+  {
+   "body": "Click reset",
+   "status": "published",
+   "title": "Reset password"
+  }
+ ],
+ "companies": [
+  {
+   "attributes": {
+    "tier": "A"
+   },
+   "description": "Intercom company id: co1\nCompany id (yours): acme-42\nPlan: Gold\nIndustry: Retail\nSize: 50\nWebsite: https://www.acme.example/\nMonthly spend: 900\nUsers: 2\nCreated: 2023-11-14\nTags: key-account\nNot imported (objects or lists): meta",
+   "domains": [
+    "acme.example"
+   ],
+   "name": "Acme & Co"
+  }
+ ],
+ "contacts": [
+  {
+   "attributes": {},
+   "email": "intercom-602@intercom.invalid",
+   "external_id": "602",
+   "has_company": false,
+   "name": "Unknown",
+   "phone": null
+  },
+  {
+   "attributes": {
+    "intercom_role": "user",
+    "plan": "pro",
+    "seats": 12
+   },
+   "email": "ann@example.org",
+   "external_id": "c1",
+   "has_company": true,
+   "name": "Ann Customer",
+   "phone": "+15551234567"
+  },
+  {
+   "attributes": {
+    "intercom_role": "lead"
+   },
+   "email": "intercom-c2@intercom.invalid",
+   "external_id": "c2",
+   "has_company": false,
+   "name": "Contact c2",
+   "phone": null
+  },
+  {
+   "attributes": {
+    "intercom_role": "user"
+   },
+   "email": "bob@example.org",
+   "external_id": "c3",
+   "has_company": false,
+   "name": "Bob",
+   "phone": null
+  }
+ ],
+ "csat": [
+  {
+   "comment": "Thanks!",
+   "score": 5,
+   "source": "intercom",
+   "source_id": "501"
+  }
+ ],
+ "files": [
+  {
+   "mime": "application/pdf",
+   "name": "invoice.pdf",
+   "on_message": true,
+   "size": 27,
+   "source_id": "503"
+  },
+  {
+   "mime": "image/png",
+   "name": "screen.png",
+   "on_message": true,
+   "size": 27,
+   "source_id": "503"
+  }
+ ],
+ "messages": [
+  {
+   "author_name": "Ann Customer",
+   "body": "Where is my refund?\nOrder 1042 please",
+   "by_member": false,
+   "channel_message_id": "s1",
+   "created_at": "2025-03-01T10:00:00+00:00",
+   "kind": "customer",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Fin (Intercom, not in CeDesk)",
+   "body": "Anything else?",
+   "by_member": false,
+   "channel_message_id": "p5",
+   "created_at": "2025-03-01T10:46:40+00:00",
+   "kind": "agent",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Sam Agent",
+   "body": "Refund sent.\nAllow 3 days.",
+   "by_member": true,
+   "channel_message_id": "p2",
+   "created_at": "2025-03-01T11:00:00+00:00",
+   "kind": "agent",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Kim Note (Intercom, not in CeDesk)",
+   "body": "Checked with finance",
+   "by_member": false,
+   "channel_message_id": "p3",
+   "created_at": "2025-03-01T11:03:20+00:00",
+   "kind": "note",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Ann Customer",
+   "body": "Thank you",
+   "by_member": false,
+   "channel_message_id": "p4",
+   "created_at": "2025-03-01T11:20:00+00:00",
+   "kind": "customer",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Kim Note (Intercom, not in CeDesk)",
+   "body": "Sent with an assignment in Intercom (may have been a reply to the customer): VIP, please handle today",
+   "by_member": false,
+   "channel_message_id": "p7",
+   "created_at": "2025-03-01T11:36:40+00:00",
+   "kind": "note",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Kim Note (Intercom, not in CeDesk)",
+   "body": "Reopened: finance follow-up",
+   "by_member": false,
+   "channel_message_id": "p8",
+   "created_at": "2025-03-01T11:45:00+00:00",
+   "kind": "note",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Kim Note (Intercom, not in CeDesk)",
+   "body": "Internal workflow text",
+   "by_member": false,
+   "channel_message_id": "p9",
+   "created_at": "2025-03-01T11:46:40+00:00",
+   "kind": "note",
+   "source_id": "501"
+  },
+  {
+   "author_name": "Contact c2",
+   "body": "Hi there",
+   "by_member": false,
+   "channel_message_id": "s2",
+   "created_at": "2025-03-03T11:06:40+00:00",
+   "kind": "customer",
+   "source_id": "502"
+  },
+  {
+   "author_name": "Ann Customer",
+   "body": "See photo",
+   "by_member": false,
+   "channel_message_id": "s3",
+   "created_at": "2025-03-02T04:33:20+00:00",
+   "kind": "customer",
+   "source_id": "503"
+  },
+  {
+   "author_name": "Sam Agent",
+   "body": "(attachment)",
+   "by_member": true,
+   "channel_message_id": "p31",
+   "created_at": "2025-03-02T05:56:40+00:00",
+   "kind": "agent",
+   "source_id": "503"
+  },
+  {
+   "author_name": "Ann Customer",
+   "body": "The app crashes when I log in",
+   "by_member": false,
+   "channel_message_id": "601-description",
+   "created_at": "2025-03-04T14:53:20+00:00",
+   "kind": "customer",
+   "source_id": "601"
+  },
+  {
+   "author_name": "Sam Agent",
+   "body": "We are on it",
+   "by_member": true,
+   "channel_message_id": "t1",
+   "created_at": "2025-03-04T14:55:00+00:00",
+   "kind": "agent",
+   "source_id": "601"
+  },
+  {
+   "author_name": "Kim Note (Intercom, not in CeDesk)",
+   "body": "Escalated to eng",
+   "by_member": false,
+   "channel_message_id": "t2",
+   "created_at": "2025-03-04T14:56:40+00:00",
+   "kind": "note",
+   "source_id": "601"
+  },
+  {
+   "author_name": "Ann Customer",
+   "body": "Thanks",
+   "by_member": false,
+   "channel_message_id": "t3",
+   "created_at": "2025-03-04T14:58:20+00:00",
+   "kind": "customer",
+   "source_id": "601"
+  },
+  {
+   "author_name": "An agent (Intercom, not in CeDesk)",
+   "body": "Finance must approve",
+   "by_member": false,
+   "channel_message_id": "602-description",
+   "created_at": "2025-03-04T14:53:20+00:00",
+   "kind": "note",
+   "source_id": "602"
+  },
+  {
+   "author_name": "Sam Agent",
+   "body": "Approved up to 50 EUR",
+   "by_member": true,
+   "channel_message_id": "t9",
+   "created_at": "2025-03-04T15:01:40+00:00",
+   "kind": "note",
+   "source_id": "602"
+  }
+ ],
+ "replies": [
+  {
+   "body": "Closing this now.",
+   "shortcut": "macro-m2"
+  },
+  {
+   "body": "Hi {{user.name|fallback:\"there\"}}, refunds take 3 days.",
+   "shortcut": "refund-how-long"
+  }
+ ],
+ "tickets": [
+  {
+   "assignee": "sam@example.com",
+   "channel": "email",
+   "created_at": "2025-03-01T10:00:00+00:00",
+   "fields": {
+    "order_id": "1042",
+    "source_cc": "bob@example.org",
+    "source_links": "related 601",
+    "source_sla_breached": "true"
+   },
+   "has_team": true,
+   "priority": "high",
+   "requester": "ann@example.org",
+   "resolved_at": "2025-03-01T11:58:20+00:00",
+   "source_id": "501",
+   "status": "resolved",
+   "subject": "Refund & returns",
+   "tags": [
+    "imported-intercom",
+    "vip",
+    "refund"
+   ]
+  },
+  {
+   "assignee": null,
+   "channel": "chat",
+   "created_at": "2025-03-03T11:06:40+00:00",
+   "fields": {},
+   "has_team": false,
+   "priority": "medium",
+   "requester": "intercom-c2@intercom.invalid",
+   "resolved_at": null,
+   "source_id": "502",
+   "status": "pending",
+   "subject": "Hi there",
+   "tags": [
+    "imported-intercom"
+   ]
+  },
+  {
+   "assignee": null,
+   "channel": "email",
+   "created_at": "2025-03-02T04:33:20+00:00",
+   "fields": {},
+   "has_team": false,
+   "priority": "medium",
+   "requester": "ann@example.org",
+   "resolved_at": null,
+   "source_id": "503",
+   "status": "open",
+   "subject": "Broken screen",
+   "tags": [
+    "imported-intercom"
+   ]
+  },
+  {
+   "assignee": "sam@example.com",
+   "channel": "email",
+   "created_at": "2025-03-04T14:53:20+00:00",
+   "fields": {
+    "order_number": "A-77",
+    "source_links": "related 501",
+    "source_type": "Bug report"
+   },
+   "has_team": true,
+   "priority": "medium",
+   "requester": "ann@example.org",
+   "resolved_at": "2025-03-04T15:00:00+00:00",
+   "source_id": "601",
+   "status": "resolved",
+   "subject": "App crashes on login",
+   "tags": [
+    "imported-intercom"
+   ]
+  },
+  {
+   "assignee": "sam@example.com",
+   "channel": "email",
+   "created_at": "2025-03-04T14:53:20+00:00",
+   "fields": {
+    "order_number": "A-77",
+    "source_links": "related 501",
+    "source_type": "Refund approval"
+   },
+   "has_team": true,
+   "priority": "medium",
+   "requester": "intercom-602@intercom.invalid",
+   "resolved_at": null,
+   "source_id": "602",
+   "status": "open",
+   "subject": "Refund for order A-77",
+   "tags": [
+    "imported-intercom"
+   ]
+  }
+ ]
+}

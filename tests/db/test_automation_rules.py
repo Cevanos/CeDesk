@@ -629,3 +629,23 @@ async def test_an_api_key_cant_save_a_webhook_rule(
     )
     assert r.status_code == 403
     assert bearer(await sign_in(client, w["slug"], "admin@example.com"))
+
+
+async def test_a_rule_email_reaches_a_portal_customer_by_email(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    sm = app_sessionmaker
+    w = await desk(client, sm)
+    address = {"address": f"support@{w['slug']}.test", "name": "Acme"}
+    ok(await client.post("/api/v1/email-addresses", headers=w["h"], json=address), 201)
+    await rule(
+        client, w, "created", [{"kind": "channel_in", "channels": ["portal"]}],
+        [{"kind": "send_email", "body": "Hi {{customer.first_name}}, we got it."}],
+        name="Portal welcome",
+    )  # fmt: skip
+    t = await new_ticket(client, w, channel="portal")
+    [email] = await sql(
+        sm, w["ws"], "SELECT to_addresses, body_text FROM hd_email_out WHERE ticket_id = :t",
+        t=t["id"],
+    )  # fmt: skip
+    assert email[0] == ["ana@shop.test"] and email[1].startswith("Hi Ana, we got it.")

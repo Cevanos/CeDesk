@@ -218,11 +218,12 @@ def test_contacts() -> None:
 def test_tickets_across_two_pages_with_threads() -> None:
     c = connector(Fake())
     first = run(c.page("tickets", None))
-    assert first.cursor == {"page": 2}
+    assert first.cursor == {"page": 2, "last": 2, "seen": ["1002"]}  # the last number read
     assert [t.external_id for t in first.items] == ["1001"]  # the spam one is left out
     assert c.spam_skipped == 1
     second = run(c.page("tickets", first.cursor))
     assert second.cursor is None and [t.external_id for t in second.items] == ["1003"]
+    assert c.spam_skipped == 1  # page 1, read again for the overlap, is not counted twice
     json.dumps(first.cursor)  # serialisable
 
 
@@ -304,7 +305,9 @@ def test_changed_tickets_sends_modified_since() -> None:
     c = connector(fake)
     since = datetime(2025, 3, 1, 9, 30, tzinfo=UTC)
     page = run(c.changed_tickets(since, None))
-    assert [t.external_id for t in page.items] == ["1001"] and page.cursor == {"page": 2}
+    assert [t.external_id for t in page.items] == ["1001"]
+    assert page.cursor == {"page": 2, "last": 2, "seen": ["1002"]}
+    assert page.gone == {"1002": "spam"}  # so the sync resolves the copy imported before
     listing = next(r for r in fake.requests if r.url.path == "/v2/conversations")
     assert listing.url.params["modifiedSince"] == "2025-03-01T09:30:00Z"
     assert listing.method == "GET"
@@ -556,3 +559,64 @@ def test_lists_are_paged_in_a_stable_order() -> None:
 
 def test_the_dry_run_says_ratings_are_not_imported() -> None:
     assert helpscout.RATINGS_WARNING in connector(Fake()).warnings()
+
+
+@pytest.mark.parametrize("kind", ["forwardparent", "forwardchild"])
+def test_a_forward_is_a_note_the_customer_never_sees(kind: str) -> None:
+    raw = {"type": kind, "body": "To our courier", "createdBy": {"type": "user"}}
+    message = connector(Fake())._message(raw, "1", "https://example.org", datetime.now(UTC))
+    assert message is not None and message.kind == "note"
+
+
+def test_a_reply_under_review_is_left_out_and_a_hidden_one_is_a_note() -> None:
+    c = connector(Fake())
+    thread = {"id": 1, "type": "message", "body": "hi", "createdBy": {"type": "user"}}
+    at = datetime(2025, 3, 1, tzinfo=UTC)
+    assert c._message({**thread, "state": "underreview"}, "1", "w", at) is None
+    hidden = c._message({**thread, "state": "hidden"}, "1", "w", at)
+    assert hidden is not None and hidden.kind == "note"
+
+
+def test_articles_of_a_private_collection_are_drafts() -> None:
+    class Private(Fake):
+        def docs(self, request: httpx.Request, path: str) -> httpx.Response:
+            answer = super().docs(request, path)
+            if path != "/v1/collections":
+                return answer
+            data = answer.json()
+            for item in data["collections"]["items"]:
+                item["visibility"] = "private"
+            return httpx.Response(200, json=data)
+
+    page = run(connector(Private(), docs_key="k").page("articles", None))
+    assert page.items and not any(a.published for a in page.items)
+
+
+def test_a_customer_thread_an_agent_logged_is_by_the_customer() -> None:
+    raw = {"type": "customer", "body": "Called about the refund",
+           "createdBy": {"type": "user", "first": "Sam", "last": "Agent",
+                         "email": "sam@example.com"},
+           "customer": {"id": 7, "first": "Ann", "last": "Lee",
+                        "email": "ann@example.org"}}  # fmt: skip
+    message = connector(Fake())._message(raw, "1", "https://example.org", datetime.now(UTC))
+    assert message is not None
+    assert (message.kind, message.author_name, message.author_email) == (
+        "customer", "Ann Lee", "ann@example.org",
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("kind", "by", "want"),
+    [
+        ("message", {}, "agent"),
+        ("message", {"type": "workflow"}, "agent"),
+        ("phone", {"type": "user", "email": "sam@example.com"}, "agent"),
+        ("chat", {"type": "customer", "email": "ann@example.org"}, "customer"),
+    ],
+)
+def test_only_the_customer_is_imported_as_the_customer(
+    kind: str, by: dict[str, str], want: str
+) -> None:
+    raw = {"type": kind, "body": "Text", "createdBy": by}
+    message = connector(Fake())._message(raw, "1", "https://example.org", datetime.now(UTC))
+    assert message is not None and message.kind == want

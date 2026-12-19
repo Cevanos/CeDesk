@@ -18,6 +18,7 @@ its line number and left out; it never stops the import.
 """
 
 import csv
+import hashlib
 import io
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -25,6 +26,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from cedesk.helpdesk.domain import imports as rules
+from cedesk.helpdesk.domain.import_files import RECORD_MAX_BYTES
 from cedesk.helpdesk.domain.imports import (
     AccountInfo,
     Contact,
@@ -33,6 +35,7 @@ from cedesk.helpdesk.domain.imports import (
     Group,
     Message,
     Page,
+    SourceStatus,
     Ticket,
 )
 from cedesk.helpdesk.domain.portal import normalise_email
@@ -53,6 +56,10 @@ _FROM = {
     "note": "note", "internal": "note",
 }  # fmt: skip
 _BAD_ROWS_SHOWN = 20
+
+# The csv module refuses a field over 128 KiB by default, and one message body may be longer.
+# The limit is process-wide: raised once, at import, to the bound the export reader uses too.
+csv.field_size_limit(max(csv.field_size_limit(), RECORD_MAX_BYTES))
 
 
 class BadFile(ValueError):
@@ -84,12 +91,43 @@ class _Draft:
     messages: list[Message] = field(default_factory=list)
 
 
+# Written where there is no email: no identity, so such rows are not one customer.
+_NO_EMAIL = frozenset({"n/a", "na", "none", "null", "nil", "unknown", "-", "--", "?", "no email"})
+
+
+def _column(name: str | None) -> str:
+    return (name or "").strip().lower().replace(" ", "_")
+
+
+def _check_quotes(text: str) -> None:
+    """A quote that is never closed makes the rest of the file one cell, without an error:
+    a last line of our own is then read as part of that cell instead of as a row."""
+    end_row = ["cedesk-end-of-file"]
+    reader = csv.reader(io.StringIO(f"{text}\n{end_row[0]}", newline=""))
+    start, end, last = 1, 0, end_row
+    try:
+        for row in reader:
+            start, end, last = end + 1, reader.line_num, row
+    except csv.Error:  # a cell past the reader's size limit
+        raise BadFile(
+            f"A cell starting on line {end + 1} is too long. Check for a quote that is never "
+            "closed."
+        ) from None
+    if last != end_row:
+        raise BadFile(f"A quote opened on line {start} is never closed.")
+
+
 def _date(raw: str) -> datetime:
     value = raw.strip()
     if value.endswith(("Z", "z")):
         value = value[:-1] + "+00:00"
     parsed = datetime.fromisoformat(value)
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _has_offset(raw: str) -> bool:
+    value = raw.strip()
+    return value.endswith(("Z", "z")) or datetime.fromisoformat(value).tzinfo is not None
 
 
 class CsvConnector:
@@ -104,6 +142,7 @@ class CsvConnector:
         self._tickets: dict[str, Ticket] = {}
         self._groups: dict[str, Group] = {}
         self._rows = 0
+        self.times_without_offset = 0
         self._parse(data)
 
     # Parsing
@@ -112,27 +151,32 @@ class CsvConnector:
         if len(data) > MAX_BYTES:
             raise BadFile("The file is larger than 25 MB.")
         try:
-            text = data.decode("utf-8-sig")
+            text = data.decode("utf-8-sig").replace("\x00", "")  # Postgres refuses NUL
         except UnicodeDecodeError:
             raise BadFile("The file isn't UTF-8. Save it as CSV (UTF-8).") from None
-        reader = csv.DictReader(io.StringIO(text))
-        header = {
-            (name or "").strip().lower().replace(" ", "_") for name in reader.fieldnames or []
-        }
-        missing = [c for c in REQUIRED if c not in header]
-        if missing:
-            raise BadFile("The header is missing: " + ", ".join(missing) + ".")
+        _check_quotes(text)
+        # newline="": a line may end in \r\n, \n or a lone \r, and a quoted field keeps its own.
+        reader = csv.DictReader(io.StringIO(text, newline=""))
         drafts: dict[str, _Draft] = {}
-        for row_number, raw in enumerate(reader, start=2):
-            self._rows += 1
-            if self._rows > MAX_ROWS:
-                raise BadFile(f"More than {MAX_ROWS:,} rows. Split the file.")
-            row = {(k or "").strip().lower().replace(" ", "_"): (v or "").strip()
-                   for k, v in raw.items() if k}  # fmt: skip
-            try:
-                self._row(drafts, row)
-            except ValueError as exc:
-                self.bad_rows.append(BadRow(row_number, str(exc)))
+        try:
+            names = [_column(name) for name in reader.fieldnames or []]
+            twice = sorted({n for n in names if n and names.count(n) > 1})
+            if twice:
+                raise BadFile("Two columns have the same header: " + ", ".join(twice) + ".")
+            missing = [c for c in REQUIRED if c not in names]
+            if missing:
+                raise BadFile("The header is missing: " + ", ".join(missing) + ".")
+            for row_number, raw in enumerate(reader, start=2):
+                self._rows += 1
+                if self._rows > MAX_ROWS:
+                    raise BadFile(f"More than {MAX_ROWS:,} rows. Split the file.")
+                row = {_column(k): (v or "").strip() for k, v in raw.items() if k}
+                try:
+                    self._row(drafts, row)
+                except ValueError as exc:
+                    self.bad_rows.append(BadRow(row_number, str(exc)))
+        except csv.Error as exc:
+            raise BadFile(f"Line {reader.reader.line_num} can't be read as CSV: {exc}.") from None
         for draft in drafts.values():
             self._finish(draft)
 
@@ -153,6 +197,9 @@ class CsvConnector:
         # Everything in the row is checked before any of it is kept, so a row that is
         # reported as bad leaves no trace in its ticket.
         ticket_level = self._ticket_columns(row)
+        for column in ("message_created_at", "ticket_created_at", "resolved_at"):
+            if row.get(column) and not _has_offset(row[column]):
+                self.times_without_offset += 1
         draft = drafts.setdefault(ticket_id, _Draft(ticket_id))
         draft.messages.append(
             Message(
@@ -214,10 +261,13 @@ class CsvConnector:
         group = None
         if draft.team:
             group = self._groups.setdefault(draft.team, Group(draft.team, draft.team)).external_id
-        name = draft.requester_name or (email or draft.requester_email).split("@")[0]
-        requester = Contact(
-            external_id=(email or draft.requester_email).lower(), email=email, name=name
-        )
+        if draft.requester_email.lower() in _NO_EMAIL:  # a contact of its own per ticket
+            key = "no-email-" + hashlib.sha256(draft.external_id.encode()).hexdigest()[:24]
+            name = draft.requester_name or "Unknown customer"
+        else:
+            key = (email or draft.requester_email).lower()
+            name = draft.requester_name or (email or draft.requester_email).split("@")[0]
+        requester = Contact(external_id=key, email=email, name=name)
         self._tickets[draft.external_id] = Ticket(
             external_id=draft.external_id,
             subject=draft.subject,
@@ -256,17 +306,36 @@ class CsvConnector:
             contacts=len(self._contacts()), tickets=len(self._tickets), groups=len(self._groups)
         )
 
+    async def custom_statuses(self) -> list[SourceStatus]:
+        """The file's status words `status_map` doesn't know: the Admin maps them."""
+        found: dict[str, str] = {}
+        for ticket in self._tickets.values():
+            word = ticket.status.strip()
+            if word and word.lower() not in self.status_map:
+                found.setdefault(word.lower(), word)
+        return [SourceStatus(word, word) for word in found.values()]
+
     async def groups(self) -> Sequence[Group]:
         return list(self._groups.values())
 
     def warnings(self) -> list[str]:
-        """What the Admin should read before running: rows left out, with the first few."""
-        if not self.bad_rows:
-            return []
-        shown = "; ".join(f"line {b.line}: {b.reason}" for b in self.bad_rows[:_BAD_ROWS_SHOWN])
-        more = len(self.bad_rows) - _BAD_ROWS_SHOWN
-        tail = f" (and {more} more)" if more > 0 else ""
-        return [f"{len(self.bad_rows)} rows can't be imported and are left out: {shown}{tail}"]
+        """What the Admin should read before running: rows left out, with the first few, and
+        times read as UTC because they had no offset."""
+        found: list[str] = []
+        if self.bad_rows:
+            shown = "; ".join(f"line {b.line}: {b.reason}" for b in self.bad_rows[:_BAD_ROWS_SHOWN])
+            more = len(self.bad_rows) - _BAD_ROWS_SHOWN
+            tail = f" (and {more} more)" if more > 0 else ""
+            found.append(
+                f"{len(self.bad_rows)} rows can't be imported and are left out: {shown}{tail}"
+            )
+        if self.times_without_offset:
+            found.append(
+                f"{self.times_without_offset} dates have no timezone and were read as UTC. If "
+                "they are local times, add the offset (2025-03-01T10:15:00+02:00) and upload "
+                "the file again."
+            )
+        return found
 
     async def page(self, kind: str, cursor: Mapping[str, Any] | None) -> Page[Any]:
         if kind == "contacts":

@@ -50,7 +50,7 @@ class OutgoingEmail:
     in_reply_to: str | None = None
     references: list[str] = field(default_factory=list)
     attachments: list[MailFile] = field(default_factory=list)
-    # An HTML part next to the text (campaign emails); None: text only, as replies are.
+    # An HTML part next to the text (campaigns, ticket replies); None: text only.
     html: str | None = None
     # Extra headers (a campaign's List-Unsubscribe); never From, To, Subject or the ids.
     headers: tuple[tuple[str, str], ...] = ()

@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import email as rules
+from cedesk.helpdesk.repo import email as email_repo
 from cedesk.helpdesk.service.customer_replies import customer_reply
 from cedesk.helpdesk.service.email import NO_ADDRESS_LINE, send_due
 from cedesk.mail import OutgoingEmail, SendError
@@ -450,3 +451,55 @@ async def test_a_repeated_macro_run_emails_once(client: AsyncClient, app_session
     other = await client.post(f"{T}/{t['id']}/macros/{macro['id']}", headers=w["agent"])
     assert other.status_code == 200  # no key: runs again
     assert len(await queued(app_sessionmaker, w["ws"])) == 2
+
+
+async def test_a_reply_is_queued_with_an_html_part_next_to_the_unchanged_text(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    await address(client, w, "support", signature="Thanks,\n{{agent.name}}")
+    t = await email_ticket(client, w)
+    await reply(client, w["agent"], t["id"], "Hi {{customer.first_name}}, <b>sorry</b>!")
+    [row] = await queued(app_sessionmaker, w["ws"])
+    assert row["body_text"] == "Hi Priya, <b>sorry</b>!\n\n-- \nThanks,\nNeha"
+    html = row["body_html"]
+    assert "Hi Priya, &lt;b&gt;sorry&lt;/b&gt;!" in html and "<b>sorry</b>" not in html
+    assert "Neha" in html and "Acme support" in html and f"Ticket {t['label']}" in html
+    assert "Thanks,<br>Neha" in html
+
+
+async def test_the_html_part_reaches_the_mailer(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    sm = app_sessionmaker
+    w = await desk(client, sm)
+    await address(client, w, "support")
+    t = await email_ticket(client, w)
+    await reply(client, w["agent"], t["id"], "On it")
+    await make_due(sm, w["ws"])
+    mailer = FakeMailer(w["domain"])
+    await send_due(sm, mailer)
+    [email] = mailer.sent
+    assert email.html is not None and "On it" in email.html
+    assert email.text.startswith("On it")
+
+
+async def test_a_failed_sensitive_email_loses_its_html_too(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    async with workspace_session(app_sessionmaker, w["ws"]) as s:
+        ids = []
+        for sensitive in (True, False):
+            ids.append(await s.scalar(text(
+                "INSERT INTO hd_email_out (workspace_id, from_address, from_name, to_addresses, "
+                "subject, body_text, body_html, status, sensitive) VALUES (:ws, 'a@x.test', 'A', "
+                "ARRAY['b@x.test'], 'S', 'secret', '<p>secret</p>', 'pending', :s) RETURNING id"),
+                {"ws": w["ws"], "s": sensitive}))  # fmt: skip
+        for email_id in ids:
+            await email_repo.mark_failed(s, email_id, "refused")
+        rows = (await s.execute(text(
+            "SELECT sensitive, body_text, body_html FROM hd_email_out WHERE id = ANY(:ids) "
+            "ORDER BY sensitive DESC"), {"ids": ids})).all()  # fmt: skip
+    assert [tuple(r) for r in rows] == [
+        (True, "(removed after sending)", None),
+        (False, "secret", "<p>secret</p>"),
+    ]

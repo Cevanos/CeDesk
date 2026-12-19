@@ -17,17 +17,25 @@ Row = RowMapping
 
 
 async def reply_times(session: AsyncSession, ticket_id: UUID) -> tuple[Any, Any]:
-    """When the customer, and an agent (or an automation), last wrote a public message."""
+    """When the customer, and an agent, the AI (a Cevanos chat's AI writes `ai`) or an
+    automation, last wrote a public message."""
     result = await session.execute(
         text(
             "SELECT max(created_at) FILTER (WHERE kind = 'customer'), "
-            "max(created_at) FILTER (WHERE kind = 'agent') "
+            "max(created_at) FILTER (WHERE kind IN ('agent', 'ai')) "
             "FROM hd_message WHERE ticket_id = :id"
         ),
         {"id": ticket_id},
     )
     row = result.one()
     return row[0], row[1]
+
+
+async def rule_timers(session: AsyncSession, rule_ids: Sequence[UUID]) -> Sequence[Row]:
+    result = await session.execute(
+        text("SELECT id, event, timer FROM hd_rule WHERE id = ANY(:ids)"), {"ids": list(rule_ids)}
+    )
+    return result.mappings().all()
 
 
 async def contact_state(session: AsyncSession, contact_id: UUID) -> tuple[dict[str, Any], bool]:
@@ -91,12 +99,24 @@ async def webhooks(session: AsyncSession, ids: Sequence[UUID]) -> Sequence[Row]:
 
 # The run log
 
+# The emails a rule run queued (its `email` steps), each with its delivery state: never
+# the body or the address.
+_EMAILS = (
+    "SELECT coalesce(jsonb_agg(jsonb_build_object('message_id', e.message_id, "
+    "'status', e.status, 'attempts', e.attempts, 'error', e.last_error, "
+    "'sent_at', e.sent_at, 'bounced_at', e.bounced_at, 'bounce_status', e.bounce_status, "
+    "'bounce_reason', e.bounce_reason) ORDER BY e.created_at, e.id), '[]'::jsonb) "
+    "FROM hd_email_out e WHERE e.message_id IN (SELECT CAST(x->>'message_id' AS uuid) "
+    "FROM jsonb_array_elements(r.steps) x WHERE x->>'type' = 'email')"
+)
+
 
 _RUN = (
     "SELECT r.id, r.rule_id, r.flow_id, r.flow_version, r.name, r.ticket_id, t.number AS "
     "ticket_number, r.trigger, r.state, r.result, r.steps, r.error, r.depth, r.outward, "
     "r.node_id, r.waits, r.until_reply, r.replied, r.resume_at, r.created_at, r.updated_at, "
-    "r.finished_at FROM hd_automation_run r JOIN hd_ticket t ON t.id = r.ticket_id "
+    "r.finished_at, r.anchor_at, " + "(" + _EMAILS + ") AS emails "
+    "FROM hd_automation_run r JOIN hd_ticket t ON t.id = r.ticket_id "
 )
 
 
@@ -120,14 +140,16 @@ async def insert_run(
     waits: int = 0,
     until_reply: bool = False,
     resume_at: datetime | None = None,
+    anchor_at: datetime | None = None,
 ) -> UUID:
+    """`anchor_at`: a time-passed rule's blocked run (never a claim: claim_occurrence)."""
     row = await session.execute(
         text(
             "INSERT INTO hd_automation_run (workspace_id, rule_id, flow_id, flow_version, name, "
             "ticket_id, trigger, state, result, steps, error, depth, outward, node_id, waits, "
-            "until_reply, resume_at, finished_at) VALUES (:ws, :rule, :flow, :version, :name, "
-            ":ticket, :trigger, :state, :result, CAST(:steps AS jsonb), :error, :depth, "
-            ":outward, :node, :waits, :until_reply, :resume_at, "
+            "until_reply, resume_at, anchor_at, finished_at) VALUES (:ws, :rule, :flow, "
+            ":version, :name, :ticket, :trigger, :state, :result, CAST(:steps AS jsonb), "
+            ":error, :depth, :outward, :node, :waits, :until_reply, :resume_at, :anchor_at, "
             "CASE WHEN :state = 'waiting' THEN NULL ELSE now() END) RETURNING id"
         ),
         {
@@ -148,6 +170,7 @@ async def insert_run(
             "waits": waits,
             "until_reply": until_reply,
             "resume_at": resume_at,
+            "anchor_at": anchor_at,
         },
     )
     return UUID(str(row.scalar_one()))
@@ -189,6 +212,175 @@ async def update_run(
             "resume_at": resume_at,
         },
     )
+
+
+async def add_run_email(session: AsyncSession, run_id: UUID, message_id: UUID) -> None:
+    """A rule run queued this reply: an `email` step, so the run log shows its delivery."""
+    await session.execute(
+        text(
+            "UPDATE hd_automation_run SET steps = steps || jsonb_build_array("
+            "jsonb_build_object('type', 'email', 'outcome', 'queued', "
+            "'message_id', CAST(:m AS text))), updated_at = now() WHERE id = :id"
+        ),
+        {"id": run_id, "m": str(message_id)},
+    )
+
+
+# Time-passed rules (service/timers.py)
+
+# What each kind of moment is on the ticket (the column is the anchor).
+ANCHOR_COLUMNS = {
+    "our_reply": "awaiting_customer_since",
+    "customer_message": "unanswered_since",
+    "created": "created_at",
+}
+
+
+async def timer_candidates(
+    session: AsyncSession,
+    *,
+    rule_id: UUID,
+    anchor: str,
+    due_before: datetime,
+    active_since: datetime,
+    skip_sources: Sequence[str],
+    after: tuple[datetime, UUID] | None,
+    limit: int,
+    statuses: Sequence[str] | None = None,
+    channels: Sequence[str] | None = None,
+    snoozed: bool | None = None,
+) -> list[tuple[UUID, datetime]]:
+    """Open, unmerged tickets whose moment is due (on or before `due_before`) and not
+    before `active_since`, that this rule has not run (or given up) on for that moment:
+    (ticket id, moment), oldest first, after `after`. Simple conditions the rule has are
+    asked here too; the rest are checked under the ticket's lock."""
+    column = ANCHOR_COLUMNS[anchor]
+    at, after_id = after if after else (None, None)
+    result = await session.execute(
+        text(
+            f"SELECT t.id, t.{column} FROM hd_ticket t "  # noqa: S608 (a fixed column name)
+            f"WHERE t.status <> 'resolved' AND t.merged_into_id IS NULL "
+            f"AND t.{column} IS NOT NULL AND t.{column} <= :due AND t.{column} >= :active "
+            "AND (t.source IS NULL OR NOT t.source = ANY(CAST(:skip AS text[]))) "
+            "AND (CAST(:statuses AS text[]) IS NULL OR t.status = ANY(CAST(:statuses AS text[]))) "
+            "AND (CAST(:channels AS text[]) IS NULL OR t.channel = ANY(CAST(:channels AS text[]))) "
+            "AND (CAST(:snoozed AS boolean) IS NULL "
+            "OR (t.snoozed_until IS NOT NULL) = CAST(:snoozed AS boolean)) "
+            f"AND (CAST(:at AS timestamptz) IS NULL OR (t.{column}, t.id) > "
+            "(CAST(:at AS timestamptz), CAST(:aid AS uuid))) "
+            "AND NOT EXISTS (SELECT 1 FROM hd_automation_run r WHERE r.rule_id = :rule "
+            f"AND r.ticket_id = t.id AND r.anchor_at = t.{column} AND r.state <> 'blocked') "
+            f"ORDER BY t.{column}, t.id LIMIT :limit"
+        ),
+        {
+            "due": due_before,
+            "active": active_since,
+            "skip": list(skip_sources),
+            "statuses": None if statuses is None else list(statuses),
+            "channels": None if channels is None else list(channels),
+            "snoozed": snoozed,
+            "at": at,
+            "aid": after_id,
+            "rule": rule_id,
+            "limit": limit,
+        },
+    )
+    return [(UUID(str(r[0])), r[1]) for r in result.all()]
+
+
+async def claim_occurrence(
+    session: AsyncSession,
+    workspace_id: UUID,
+    *,
+    rule_id: UUID,
+    name: str,
+    ticket_id: UUID,
+    anchor_at: datetime,
+    state: str,
+    result: str,
+    steps: Sequence[Mapping[str, Any]],
+    outward: bool,
+) -> UUID | None:
+    """A time-passed rule's run for one moment. None: there is one already (another
+    worker, or an earlier pass, ran it or gave it up), so nothing more may happen. A
+    `blocked` run is never a claim (it may be tried again)."""
+    row = await session.execute(
+        text(
+            "INSERT INTO hd_automation_run (workspace_id, rule_id, name, ticket_id, trigger, "
+            "state, result, steps, depth, outward, anchor_at, finished_at) VALUES (:ws, :rule, "
+            ":name, :ticket, 'time_passed', :state, :result, CAST(:steps AS jsonb), 1, "
+            ":outward, :anchor, now()) ON CONFLICT (rule_id, ticket_id, anchor_at) "
+            "WHERE anchor_at IS NOT NULL AND state <> 'blocked' DO NOTHING RETURNING id"
+        ),
+        {
+            "ws": workspace_id,
+            "rule": rule_id,
+            "name": name[:80],
+            "ticket": ticket_id,
+            "state": state,
+            "result": result[:300],
+            "steps": json.dumps(list(steps)),
+            "outward": outward,
+            "anchor": anchor_at,
+        },
+    )
+    value = row.scalar_one_or_none()
+    return None if value is None else UUID(str(value))
+
+
+async def occurrence(
+    session: AsyncSession, rule_id: UUID, ticket_id: UUID, anchor_at: datetime
+) -> Sequence[Row]:
+    """This rule's runs for one moment on one ticket (blocked ones too), newest first."""
+    result = await session.execute(
+        text(
+            "SELECT id, state, result, created_at FROM hd_automation_run "
+            "WHERE rule_id = :rule AND ticket_id = :t AND anchor_at = :at "
+            "ORDER BY created_at DESC, id DESC"
+        ),
+        {"rule": rule_id, "t": ticket_id, "at": anchor_at},
+    )
+    return result.mappings().all()
+
+
+async def ran_for_moment(
+    session: AsyncSession, ticket_id: UUID, anchor_at: datetime, rule_ids: Sequence[UUID]
+) -> frozenset[UUID]:
+    """Which of these rules ran (state done) on this ticket for this same moment."""
+    result = await session.execute(
+        text(
+            "SELECT DISTINCT rule_id FROM hd_automation_run WHERE ticket_id = :t "
+            "AND anchor_at = :at AND state = 'done' AND rule_id = ANY(:ids)"
+        ),
+        {"t": ticket_id, "at": anchor_at, "ids": list(rule_ids)},
+    )
+    return frozenset(UUID(str(r[0])) for r in result.all())
+
+
+async def last_reply(session: AsyncSession, ticket_id: UUID) -> tuple[str, bool] | None:
+    """Our last public reply that is not automatic (`hd_ticket.last_reply_id`): its kind
+    and whether the AI sent it. None: no reply from us yet."""
+    result = await session.execute(
+        text(
+            "SELECT m.kind, m.sent_by_ai FROM hd_ticket t JOIN hd_message m "
+            "ON m.id = t.last_reply_id WHERE t.id = :id"
+        ),
+        {"id": ticket_id},
+    )
+    row = result.first()
+    return None if row is None else (str(row[0]), bool(row[1]))
+
+
+async def timer_anchors(session: AsyncSession, ticket_id: UUID) -> Row | None:
+    """What a time-passed rule can count from on a ticket (read only, for test mode)."""
+    result = await session.execute(
+        text(
+            "SELECT awaiting_customer_since, unanswered_since, created_at, source, "
+            "merged_into_id, status FROM hd_ticket WHERE id = :id"
+        ),
+        {"id": ticket_id},
+    )
+    return result.mappings().first()
 
 
 async def recent_runs(

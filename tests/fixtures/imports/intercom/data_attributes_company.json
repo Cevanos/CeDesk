@@ -1,0 +1,3 @@
+{"type":"list","data":[
+ {"type":"data_attribute","id":41,"name":"tier","full_name":"custom_attributes.tier","label":"Tier","data_type":"string","model":"company","custom":true,"archived":false}
+]}

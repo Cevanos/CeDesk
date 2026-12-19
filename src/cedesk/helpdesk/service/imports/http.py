@@ -20,20 +20,37 @@ names); nothing else differs from production.
 """
 
 import base64
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import SplitResult, quote, urljoin, urlsplit
 
 import httpx
 
 from cedesk.egress import BadAddress, Guard, check_public, pinned
-from cedesk.helpdesk.domain.imports import RateLimited, RecordGone, SourceError
+from cedesk.helpdesk.domain.imports import FileUnusable, RateLimited, RecordGone, SourceError
 
 TIMEOUT_SECONDS = 30
 USER_AGENT = "CeDesk/1 (+import)"
 MAX_RETRY_AFTER = 3600
 MAX_HOPS = 3  # redirects followed when fetching a file
+HUBSPOT_TOKEN_PATH = "/oauth/2026-03/token"  # noqa: S105 (URL paths, not secrets)
+HUBSPOT_REVOKE_PATH = "/oauth/2026-03/token/revoke"
+ZOHO_REVOKE_PATH = "/oauth/v2/token/revoke"
+
+
+def safe_urlsplit(url: str) -> SplitResult | None:
+    """`urlsplit`, or None when the text isn't an address at all (it raises `ValueError`).
+    A link a source sent is never trusted to parse; every importer reads one through this."""
+    try:
+        return urlsplit(url)
+    except ValueError:
+        return None
+
+
+def bad_link(url: str) -> bool:
+    """A link that is there but isn't an address (`https://[x`), not an empty one."""
+    return bool(url) and safe_urlsplit(url) is None
 
 
 def basic(user: str, password: str) -> dict[str, str]:
@@ -134,9 +151,13 @@ class SourceHttp:
         that hands out a short-lived access token for an app id and secret (or a refresh
         token). It reads nothing of the customer's, and it is refused for any path that
         doesn't end in `/oauth2/token` or `/oauth/v2/token` (Zoho's) and isn't exactly
-        `/oauth/tokens` (Zendesk's; its `/api/v2/oauth/tokens` creates tokens and is refused)."""
+        `/oauth/tokens` (Zendesk's; its `/api/v2/oauth/tokens` creates tokens and is refused)
+        or `/oauth/2026-03/token` (HubSpot's, which replaces its v1 token API)."""
         clean = path.rstrip("/")
-        if not (clean.endswith(("/oauth2/token", "/oauth/v2/token")) or clean == "/oauth/tokens"):
+        if not (
+            clean.endswith(("/oauth2/token", "/oauth/v2/token"))
+            or clean in ("/oauth/tokens", HUBSPOT_TOKEN_PATH)
+        ):
             raise ValueError("exchange_token is for an OAuth token path only")
         return await self._send("POST", path, params=None, form=form, missing_ok=False)
 
@@ -148,7 +169,14 @@ class SourceHttp:
             raise ValueError("read is for a search or batch-read path only")
         return await self._send("POST", path, params=None, form=None, missing_ok=False, json=body)
 
-    async def download(self, url: str, limit: int) -> bytes | None:
+    async def download(
+        self,
+        url: str,
+        limit: int,
+        *,
+        hosts: Callable[[str], bool] | None = None,
+        refused: str | None = None,
+    ) -> bytes | None:
         """The bytes of a file a source message points to, or None when it is gone, not
         ours to read (401/403/404/410, an expired link) or bigger than `limit`.
 
@@ -161,9 +189,16 @@ class SourceHttp:
         headers = {"User-Agent": USER_AGENT, "Accept": "*/*"}
         current = url
         for hop in range(MAX_HOPS + 1):
-            parts = urlsplit(current)
-            host = (parts.hostname or "").lower()
-            if parts.scheme != "https" or not host or parts.port not in (None, 443):
+            try:
+                parts = urlsplit(current)
+                host, port = (parts.hostname or "").lower(), parts.port
+            except ValueError:  # not an address at all: kept as a link
+                return None
+            if parts.scheme != "https" or not host or port not in (None, 443):
+                return None
+            if hosts is not None and not hosts(current):  # a redirect off the allowed hosts
+                if refused:
+                    raise FileUnusable(refused)
                 return None
             try:
                 await self._guard(host)
@@ -190,6 +225,8 @@ class SourceHttp:
                         continue
                     if status == 429:
                         raise RateLimited(retry_after(response.headers))
+                    if status in (401, 403) and refused:
+                        raise FileUnusable(refused)
                     if status in (401, 403, 404, 410):
                         return None
                     if status in (408, 425) or status >= 500:
@@ -209,6 +246,8 @@ class SourceHttp:
                         if len(data) > limit:
                             return None
                     return bytes(data)
+            except (httpx.InvalidURL, ValueError):
+                return None
             except httpx.HTTPError as exc:
                 raise SourceError(
                     f"{self._label} can't be reached: {type(exc).__name__}", permanent=False

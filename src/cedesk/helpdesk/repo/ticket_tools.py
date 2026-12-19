@@ -16,7 +16,8 @@ _BRIEF = (
     "SELECT t.id, t.number, t.subject, t.status, t.channel, t.assignee_id, "
     "a.name AS assignee_name, t.team_id, t.type_id, t.fields, t.contact_id, "
     "c.name AS contact_name, c.email AS contact_email, t.parent_id, t.merged_into_id, t.source, "
-    "t.accepted, t.created_at, t.resolved_at, c.erased_at AS contact_erased_at "
+    "t.accepted, t.created_at, t.resolved_at, t.sla_started_at, t.first_reply_at, "
+    "c.erased_at AS contact_erased_at "
     "FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id "
     "LEFT JOIN member a ON a.id = t.assignee_id "
 )
@@ -82,9 +83,9 @@ async def copy_messages(session: AsyncSession, source_id: UUID, target_id: UUID)
             await session.execute(
                 text(
                     "INSERT INTO hd_message (workspace_id, ticket_id, kind, body, "
-                    "author_member_id, author_name, email, created_at) "
+                    "author_member_id, author_name, email, created_at, automatic) "
                     "SELECT workspace_id, :dst, kind, body, author_member_id, author_name, "
-                    "email, created_at FROM hd_message WHERE id = :old RETURNING id"
+                    "email, created_at, automatic FROM hd_message WHERE id = :old RETURNING id"
                 ),
                 {"dst": target_id, "old": old_id},
             )

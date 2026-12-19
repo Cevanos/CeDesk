@@ -21,7 +21,8 @@ _FIELDS = (
 # What a clock reads from a ticket, with its owner's names.
 _TICKET = (
     "SELECT t.id, t.priority, t.channel, t.created_at, c.vip AS contact_vip, "
-    "t.first_reply_at, t.resolved_at, t.assignee_id, a.name AS assignee_name, "
+    "t.first_reply_at, t.resolved_at, t.source, t.sla_started_at, "
+    "t.assignee_id, a.name AS assignee_name, "
     "t.team_id, tm.name AS team_name "
     "FROM hd_ticket t JOIN hd_contact c ON c.id = t.contact_id "
     "LEFT JOIN member a ON a.id = t.assignee_id LEFT JOIN hd_team tm ON tm.id = t.team_id "

@@ -11,12 +11,14 @@ shapes they share and the rules that decide how a source record becomes a CeDesk
   run resumes from after a crash or a pause.
 """
 
+import hashlib
 import random
 import re
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol, runtime_checkable
 from uuid import UUID
@@ -44,6 +46,17 @@ FIELD_TEXT_MAX = 10_000
 FILE_MAX = 25 * 1024 * 1024  # a file bigger than this is kept as a link, not copied (md 8.2 step 5)
 FILES_PER_MESSAGE = 20
 SYNC_SOURCES: tuple[str, ...] = AVAILABLE_SOURCES  # a CSV file has nothing to ask again
+
+
+def sync_allowed(source: str, settings: Mapping[str, Any] | None = None) -> bool:
+    """Whether a connection can keep syncing until go-live (M9): an API source can; a CSV
+    file and uploaded export files (`settings.mode == "export"`, import plan Phase 1) can't,
+    whatever source they are for: there is nothing to ask again."""
+    if settings is not None and settings.get("mode") == "export":
+        return False
+    return source in SYNC_SOURCES
+
+
 SYNC_EVERY_SECONDS = 300  # "keep syncing until go-live": the worker looks every 5 minutes
 SYNC_OVERLAP_SECONDS = 300  # each look starts this far before the last one, so none is missed
 
@@ -79,6 +92,55 @@ def label(source: str) -> str:
 @dataclass(frozen=True)
 class AccountInfo:
     name: str  # shown after connecting: "acme.zendesk.com"
+    # Import plan Phase 4 (sources that can tell): whose key this is and what it may read.
+    credential_kind: str | None = None  # one of CREDENTIAL_KINDS, None: the source can't say
+    admin: bool | None = None  # the key has administrator rights (None: can't tell)
+    permissions: tuple[tuple[str, bool], ...] = ()  # (area, readable), each one probed
+    notes: tuple[str, ...] = ()  # warnings for the Admin (a personal or an admin key, ...)
+    # The source account's stable id, never its display name (Intercom: `app.id_code`).
+    # None: the source can't say. Compared to tell one account from another (renames and
+    # new tokens for the same account keep it).
+    account_id: str | None = None
+
+
+CREDENTIAL_KINDS = ("service_account", "agent", "unknown")
+
+
+@dataclass(frozen=True)
+class SourceField:
+    """A custom field's definition in the source (import plan Phase 4, read for Phase 5,
+    which creates CeDesk fields from it). `entity`: ticket, contact or company; `key`: the
+    name values are keyed by in the source's records; `kind`: the source's own type name;
+    `choices`: (stored value, label) of a dropdown or a status."""
+
+    entity: str
+    external_id: str
+    key: str
+    label: str
+    kind: str
+    choices: tuple[tuple[str, str], ...] = ()
+    default: bool = False  # one of the source's built-in fields
+
+
+@dataclass(frozen=True)
+class SourceCompany:
+    """A company (organization) record in the source, read in full (Phase 4) for Phase 5
+    to store. Until then contacts are linked to a company by name only, as before."""
+
+    external_id: str
+    name: str
+    domains: tuple[str, ...] = ()
+    description: str | None = None
+    fields: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SourceStatus:
+    """A ticket status the source defines beyond the ones its `status_map` knows: the
+    Admin maps it before a run may start (never "open" by default, Phase 4)."""
+
+    code: str
+    label: str
 
 
 @dataclass(frozen=True)
@@ -105,6 +167,9 @@ class Contact:
     other_emails: Sequence[str] = ()
     organization: str | None = None  # the company / organization's name in the source
     attributes: Mapping[str, Any] = field(default_factory=dict)  # custom attributes
+    # The source's notes about the customer (a Gorgias custom export): kept as one contact
+    # note, added once (never twice when the same text comes again).
+    notes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,6 +218,7 @@ class Ticket:
     assignee_email: str | None = None
     tags: Sequence[str] = ()
     fields: Mapping[str, Any] = field(default_factory=dict)
+    assignee_name: str | None = None  # Phase 5: kept when no member matches (historical)
     updated_at: datetime | None = None
     resolved_at: datetime | None = None
     csat: Csat | None = None
@@ -163,6 +229,9 @@ class Ticket:
     links: Sequence["Link"] = ()  # parent / child / related / merged tickets in the source
     sla_due_at: datetime | None = None  # the source's own due time, when it gives one
     sla_breached: bool | None = None
+    # What the import brings of its history, when it isn't all of it (a ticket export with no
+    # messages): the first system line says this instead of "with full history".
+    history: str | None = None
 
 
 LINK_RELATIONS: tuple[str, ...] = ("parent", "child", "related", "merged_into", "duplicate")
@@ -191,6 +260,8 @@ class Article:
     translation_of: str | None = None  # the external id of the article this translates
     published_at: datetime | None = None  # when the source first published it
     updated_at: datetime | None = None
+    meta_title: str | None = None  # the source's SEO title and description, when it gives them
+    meta_description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -204,6 +275,9 @@ class Reply:
 class Page[T]:
     items: Sequence[T]
     cursor: Mapping[str, Any] | None  # None: the last page
+    # A sync page's tickets the source has since marked spam, trashed or deleted, by source
+    # id, with that word: the sync closes the CeDesk copy with a note instead of leaving it.
+    gone: Mapping[str, str] = field(default_factory=dict)
 
 
 class RateLimited(Exception):
@@ -410,6 +484,10 @@ class SourceRules:
     sla_policies: Sequence[Mapping[str, Any]]
     groups: Mapping[str, str]  # the source's group id -> name
     sla_note: str | None = None  # why the SLA policies could not be read, when they could not
+    # Phase 7: rules of a source that types them (Freshdesk automations), as
+    # (type, the rule's own JSON): ticket_creation, hourly or ticket_update.
+    typed: Sequence[tuple[str, Mapping[str, Any]]] = ()
+    platform: str = "Zendesk"  # the source's name in the report
 
 
 @runtime_checkable
@@ -417,6 +495,29 @@ class RuleSource(Protocol):
     """A connector that can read the source's automation rules."""
 
     async def rules(self) -> SourceRules: ...
+
+
+@runtime_checkable
+class FieldSource(Protocol):
+    """A connector that knows its source's custom field definitions (Phase 5)."""
+
+    async def field_definitions(self) -> Sequence[SourceField]: ...
+
+
+@runtime_checkable
+class CompanySource(Protocol):
+    """A connector that can list its source's companies in full (Phase 5)."""
+
+    async def companies(self) -> Sequence[SourceCompany]: ...
+
+
+@runtime_checkable
+class StatusSource(Protocol):
+    """A connector whose source lets an account define its own ticket statuses (Phase 4)."""
+
+    async def custom_statuses(self) -> Sequence[SourceStatus]:
+        """The statuses beyond the connector's `status_map`, read from the source."""
+        ...
 
 
 @runtime_checkable
@@ -475,17 +576,26 @@ _CHANNELS = {
     "email": "email", "mail": "email",
     "chat": "chat", "live_chat": "chat", "messenger": "chat", "whatsapp": "chat",
     "sms": "chat", "social": "chat", "twitter": "chat", "facebook": "chat", "instagram": "chat",
-    "phone": "phone", "voice": "phone", "call": "phone",
+    "facebook_messenger": "chat", "facebook_mention": "chat", "facebook_comment": "chat",
+    "facebook_post": "chat", "instagram_direct_message": "chat", "instagram_comment": "chat",
+    "instagram_ad_comment": "chat", "instagram_mention": "chat", "twitter_direct_message": "chat",
+    "tweet": "chat", "x": "chat", "line": "chat", "telegram": "chat", "viber": "chat",
+    "slack": "chat", "mobihelp": "chat", "bot": "chat",
+    "phone": "phone", "voice": "phone", "call": "phone", "aircall": "phone",
     "web": "web", "form": "web", "web_form": "web", "contact_form": "web",
-    "help_center": "web", "help-center": "web",
-    "portal": "portal", "api": "api",
+    "help_center": "web", "feedback_widget": "web", "widget": "web", "forum": "web",
+    "forums": "web", "community": "web", "yotpo_review": "web", "review": "web",
+    "ecommerce": "web", "e_commerce": "web",
+    "portal": "portal", "customer_portal": "portal", "api": "api",
 }  # fmt: skip
 
 
 def channel(raw: str | None) -> str:
     """The nearest CeDesk channel. The source stays in `hd_ticket.source`, which is what
-    shows "Zendesk (imported)"; CeDesk's channel list is short on purpose."""
-    return _CHANNELS.get((raw or "").strip().lower().replace(" ", "_"), "api")
+    shows "Zendesk (imported)"; CeDesk's channel list is short on purpose. Spaces and
+    hyphens read alike, so `facebook-messenger` and "Customer Portal" are found."""
+    key = (raw or "").strip().lower().replace(" ", "_").replace("-", "_")
+    return _CHANNELS.get(key, "api")
 
 
 # Teams
@@ -515,8 +625,24 @@ def suggest_team(group_name: str, team_names: Sequence[str]) -> str | None:
 # Text
 
 
+def without_nul(value: Any) -> Any:
+    """A source record with NUL taken out of every text in it: Postgres refuses it."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list | tuple):
+        return type(value)(without_nul(v) for v in value)
+    if isinstance(value, Mapping):
+        return {without_nul(k): without_nul(v) for k, v in value.items()}
+    if is_dataclass(value) and not isinstance(value, type):
+        return replace(
+            value,
+            **{f.name: without_nul(getattr(value, f.name)) for f in fields(value) if f.init},
+        )
+    return value
+
+
 def subject(raw: str | None) -> str:
-    text = " ".join((raw or "").split())
+    text = " ".join((raw or "").replace("\x00", "").split())
     if len(text) > SUBJECT_MAX:
         loss("subject_cut")
     return text[:SUBJECT_MAX] or "(no subject)"
@@ -525,7 +651,7 @@ def subject(raw: str | None) -> str:
 def body(raw: str | None) -> str:
     """A message's text. Not cut at `BODY_MAX`: the framework keeps a longer one whole, as a
     text file on the message (P0-6). Only text past `TEXT_SAFETY_MAX` is cut, and counted."""
-    text = (raw or "").strip()
+    text = (raw or "").replace("\x00", "").strip()
     if len(text) > TEXT_SAFETY_MAX:
         loss("text_cut")
         return text[:TEXT_SAFETY_MAX]
@@ -544,20 +670,87 @@ def placeholder_email(source: str, external_id: str) -> str:
     return f"{source}-{safe}@{source}.invalid"
 
 
-def tag_of(raw: str) -> str:
-    """A source's tag made fit CeDesk's tag rule (lower case, `a-z 0-9 _ -`, 40 long)."""
-    return re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")[:40]
+NAME_MAX = 40  # a CeDesk tag and an `hd_ticket.fields` key
+# How tags and field names are cleaned. A run keeps the rules it started with (saved in its
+# options), so the Admin's mappings, drops and field decisions, keyed by cleaned names, go
+# on matching for a run or sync that began before the rules changed. 1: cut at 40 and
+# non-Latin letters dropped; 2: accents taken off, a code for what can't be kept, long
+# names kept apart by a code.
+NAMES_OLD = 1
+NAMES_NOW = 2
+_SHORT_HASH = 8
+_KEPT = re.compile(r"[a-z0-9]")
+
+
+def _short_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:_SHORT_HASH]
+
+
+def _fit_long(name: str, joiner: str) -> str:
+    """`name` cut to 40 so that two names sharing their first 40 characters stay apart: a
+    longer one is its first 31 characters, `joiner` and 8 hex of the whole name."""
+    if len(name) <= NAME_MAX:
+        return name
+    return f"{name[: NAME_MAX - _SHORT_HASH - 1]}{joiner}{_short_hash(name)}"
+
+
+def _ascii(raw: str) -> str:
+    """Lower case with accents taken off (`Café` -> `cafe`, `ß` -> `ss`)."""
+    decomposed = unicodedata.normalize("NFKD", raw.casefold())
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _old_tag(raw: str) -> str:
+    return re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")[:NAME_MAX]
+
+
+def _tag_fit(raw: str, names: int = NAMES_NOW) -> tuple[str, str | None]:
+    """A source's tag as CeDesk's tag rule takes it (`^[a-z0-9][a-z0-9_-]{0,39}$`), and the
+    loss to count: `tag_renamed` when it changed beyond case and spaces, `tag_dropped` when
+    nothing is left (punctuation only). A tag that loses a letter, digit or symbol the rule
+    can't hold (`日本語`, `vip 日本`, `🔥`) ends in 8 hex of its text (`tag-1a2b3c4d`,
+    `vip-1a2b3c4d`), so it never merges into another tag; the same source tag always gives
+    the same CeDesk tag. With `NAMES_OLD`, the tag as the old rule made it, nothing counted."""
+    if names == NAMES_OLD:
+        return _old_tag(raw), None
+    plain = " ".join(raw.split())
+    if not plain:
+        return "", None
+    latin = _ascii(plain)
+    tag = re.sub(r"[^a-z0-9_-]+", "-", latin).strip("-_")
+    lost = [c for c in latin if unicodedata.category(c)[0] in "LNS" and not _KEPT.match(c)]
+    if lost:
+        code = _short_hash(unicodedata.normalize("NFC", plain.casefold()))
+        tag = f"{tag[: NAME_MAX - _SHORT_HASH - 1].rstrip('-_') or 'tag'}-{code}"
+    elif not tag:
+        return "", "tag_dropped"
+    tag = _fit_long(tag, "-")
+    return tag, None if tag == "-".join(plain.lower().split()) else "tag_renamed"
+
+
+def tag_of(raw: str, names: int = NAMES_NOW) -> str:
+    """A source's tag made fit CeDesk's tag rule (lower case, `a-z 0-9 _ -`, 40 long);
+    "" only for a tag with no letter, digit or symbol."""
+    return _tag_fit(raw, names)[0]
 
 
 def all_tags(
-    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+    tags: Sequence[str],
+    source: str,
+    tag_map: Mapping[str, str | None] | None = None,
+    *,
+    count: bool = False,
+    names: int = NAMES_NOW,
 ) -> list[str]:
     """Every tag of the source made fit CeDesk's tag rule, `imported-<source>` first.
     `tag_map` (the Admin's mapping, keyed by the cleaned tag) renames a tag, or drops it
-    (None); a tag not in it is kept as it is."""
+    (None); a tag not in it is kept as it is. `count`: the tags the rule changed or dropped
+    (not the Admin's mapping) are counted (`tag_renamed`, `tag_dropped`)."""
     out = [f"imported-{source}"]
     for raw in tags:
-        cleaned = tag_of(raw)
+        cleaned, lost = _tag_fit(raw, names)
+        if count and lost:
+            loss(lost)
         tag = tag_map[cleaned] if tag_map and cleaned in tag_map else cleaned
         if tag and tag not in out:
             out.append(tag)
@@ -565,18 +758,26 @@ def all_tags(
 
 
 def clean_tags(
-    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+    tags: Sequence[str],
+    source: str,
+    tag_map: Mapping[str, str | None] | None = None,
+    names: int = NAMES_NOW,
 ) -> list[str]:
     """`all_tags` cut to CeDesk's 20. The framework keeps the rest in the field
     `more_tags` (`more_tags`) and counts it, so none is lost."""
-    return all_tags(tags, source, tag_map)[:TAG_MAX]
+    return all_tags(tags, source, tag_map, names=names)[:TAG_MAX]
 
 
 def more_tags(
-    tags: Sequence[str], source: str, tag_map: Mapping[str, str | None] | None = None
+    tags: Sequence[str],
+    source: str,
+    tag_map: Mapping[str, str | None] | None = None,
+    names: int = NAMES_NOW,
 ) -> str | None:
-    """The tags past CeDesk's 20, comma separated, for the ticket field `more_tags`."""
-    extra = all_tags(tags, source, tag_map)[TAG_MAX:]
+    """The tags past CeDesk's 20, comma separated, for the ticket field `more_tags`. Counts
+    the tags the rule changed or dropped: it runs once per ticket's fields, where
+    `tags_over_limit` is counted too."""
+    extra = all_tags(tags, source, tag_map, count=True, names=names)[TAG_MAX:]
     return ", ".join(extra) or None
 
 
@@ -590,27 +791,39 @@ OWN_FIELDS = frozenset({
 
 def map_fields(fields: Mapping[str, str], field_map: Mapping[str, str | None]) -> dict[str, str]:
     """`field_map` (keyed by the cleaned field key) moves a field to another key, or drops
-    it (None). Two fields mapped to one key: the first one in the source's order wins."""
+    it (None). Two fields mapped to one key: the first one in the source's order wins, and a
+    different value of the other is counted (`field_collision`), never dropped unseen."""
     if not field_map:
         return dict(fields)
     out: dict[str, str] = {}
     for key, value in fields.items():
         target = field_map[key] if key in field_map else key
-        if target and target not in out:
+        if not target:
+            continue
+        if target not in out:
             out[target] = value
+        elif out[target] != value:
+            loss("field_collision")
     return out
 
 
-def field_key(key: object) -> str:
+def field_key(key: object, names: int = NAMES_NOW) -> str:
     """A source's field name as an `hd_ticket.fields` key: lower case `a-z 0-9 _`, starting
-    with a letter (`f_` is put before one that starts with a digit, as CSV's `field.123`)."""
-    name = re.sub(r"[^a-z0-9_]+", "_", str(key).strip().lower()).strip("_")[:40]
+    with a letter (`f_` is put before one that starts with a digit, as CSV's `field.123`).
+    A pure function of the whole name: one over 40 is its first 31 characters, `_` and 8 hex
+    of the whole, so two long names never share a key and a name has one key on every
+    ticket. A name of 40 or fewer keeps the key it always had. With `NAMES_OLD`, a longer
+    one is cut at 40, as before."""
+    name = re.sub(r"[^a-z0-9_]+", "_", str(key).strip().lower()).strip("_")
+    if names == NAMES_OLD:
+        name = name[:NAME_MAX]
+        return f"f_{name}"[:NAME_MAX] if name and not name[0].isalpha() else name
     if name and not name[0].isalpha():
-        name = f"f_{name}"[:40]
-    return name
+        name = f"f_{name}"
+    return _fit_long(name, "_")
 
 
-def clean_fields(raw: Mapping[str, Any]) -> dict[str, str]:
+def clean_fields(raw: Mapping[str, Any], names: int = NAMES_NOW) -> dict[str, str]:
     """Custom field values as plain text, under keys that fit `hd_ticket.fields`. A value
     0 or False is kept (it is a value); only None and "" are "no value". A name with no
     Latin letter or digit at all becomes `field_<n>`; anything cut or left out is counted
@@ -619,7 +832,7 @@ def clean_fields(raw: Mapping[str, Any]) -> dict[str, str]:
     for n, (key, value) in enumerate(raw.items(), start=1):
         if value is None or value == "":
             continue
-        name = field_key(key) or f"field_{n}"
+        name = field_key(key, names) or f"field_{n}"
         if name in out:
             name = f"{name[:34]}_{n}"
         if len(out) >= FIELD_MAX:
@@ -643,9 +856,12 @@ def link_line(name: str, size: int | None, url: str, why: str) -> str:
     return f"Attachment kept as a link ({why}): {name[:120]}{big} · {url[:500]}"
 
 
-def history_line(source: str, group: str | None, external_id: str, raw_status: str) -> str:
-    """The first system line of an imported ticket (md 8.2 step 5)."""
-    parts = [f"Imported from {label(source)} with full history"]
+def history_line(
+    source: str, group: str | None, external_id: str, raw_status: str, history: str | None = None
+) -> str:
+    """The first system line of an imported ticket (md 8.2 step 5). `history`: what of its
+    history was imported, when not all of it (never "full history" then)."""
+    parts = [f"Imported from {label(source)} " + (history or "with full history")]
     if group:
         parts.append(group)
     parts.append(f"source ID {external_id}")
@@ -708,7 +924,14 @@ LOSS_KEYS: Mapping[str, str] = {
     "text_cut": "Message text past 5,000,000 characters was cut.",
     "body_as_file": "Messages over 50,000 characters: the whole text is kept as a .txt file.",
     "subject_cut": "Subjects over 250 characters were cut.",
+    "field_collision": "Custom field values left out: two fields were mapped to one.",
     "tags_over_limit": "Tickets with more than 20 tags: the rest are in the field more_tags.",
+    "tag_renamed": "Tags changed to fit CeDesk's tag rule (a-z, 0-9, - and _, 40 long): accents "
+    "taken off, other characters made a dash, a long tag cut with a short code added, a tag "
+    "with no Latin letter or digit named tag-<code>.",
+    "tag_dropped": "Tags with no letter, digit or symbol at all (only punctuation): left out.",
+    "stage_unknown": "Tickets in a pipeline stage the source no longer lists (a deleted stage, or "
+    "one of an archived pipeline): resolved when they have a closed date, else open.",
     "field_cut": "Custom field values over 10,000 characters were cut.",
     "fields_over_limit": "Custom fields past 200 on one ticket were left out.",
     "date_missing": "Records without a valid date in the source: the import time is used.",
@@ -723,14 +946,62 @@ LOSS_KEYS: Mapping[str, str] = {
     "file_empty": "Empty (0-byte) files: noted, nothing to copy.",
     "file_no_access": "Files of a source the importer can't download: kept as a link.",
     "csat_unavailable": "Satisfaction ratings the account isn't allowed to read.",
+    "archived_no_rating": "Archived tickets imported without their satisfaction rating: the "
+    "source's archive doesn't give it.",
+    "archived_no_resolved_at": "Archived tickets imported without a resolved date: the source's "
+    "archive doesn't give it.",
     "message_without_text": "Messages with neither text nor a file: left out.",
     "message_deleted": "Messages deleted in the source: noted on their ticket.",
     "reply_skipped": "Saved replies whose name couldn't become a CeDesk shortcut: left out.",
     "article_cut": "Articles over 100,000 characters were cut.",
     "archive_capped": "Archived tickets past what the source's API lists (Zoho Desk: 5,000 "
     "per department): not read.",
+    "field_value_rejected": "Custom field values the approved CeDesk field couldn't hold (not a "
+    "number, not one of its options, ...): kept as text in the import note.",
+    "field_skipped": "Custom field values of fields the Admin chose to skip.",
+    "alias_conflict": "Other email addresses of a contact that already belong to another "
+    "contact in CeDesk: not added, and the two contacts are not merged.",
     "company_over_limit": "Contacts whose organisation couldn't become a company because the "
     "workspace's company limit was reached: imported without it.",
+    "comments_absent": "Tickets whose comments weren't in the export (Zendesk leaves out the "
+    "comments of a ticket over 1 MB): imported with their description only, listed in the "
+    "run's failures.",
+    "author_unknown": "Messages whose author isn't in the export's users file: shown with an "
+    "unknown author.",
+    "record_unsupported": "Records in an export file that weren't the kind the file holds "
+    "(e.g. not a ticket in the tickets file): not imported.",
+    "parts_absent": "Conversations whose export has fewer parts than the source says they have: "
+    "imported with what there is, listed in the run's failures.",
+    "attachment_missing": "Attached files neither in the export nor linked (or a reference with "
+    "no name and no link): not imported.",
+    "attachment_not_in_export": "Attached files the export lists but doesn't hold: fetched from "
+    "the source's link instead (kept as a link when that fails).",
+    "field_value_unsupported": "Custom attribute values that are objects or lists (CeDesk "
+    "fields hold one value): not imported.",
+    "messages_not_in_export": "Tickets imported from an export that holds no messages (a "
+    "Gorgias ticket export): their details only, not their conversation; listed in the run's "
+    "failures.",
+    "message_direction_unknown": "Message texts in an export that doesn't say who wrote them "
+    "or who could see them: not imported, never shown as public.",
+    "status_inferred": "Tickets whose export has no status: set from the closed date (closed "
+    "is resolved, else open).",
+    "date_timezone_assumed": "Export dates without a time zone: read as UTC.",
+    "file_link_not_fetched": "Files an export only links to: never fetched from the link "
+    "(kept as a link line).",
+    "message_visibility_unknown": "Agent messages in an export that doesn't say whether they "
+    "were public or internal notes: not imported, never shown as public.",
+    "message_without_id": "Messages without a message id in a ticket whose other messages "
+    "have one: not imported (ids of two kinds can't be matched on a later import).",
+    "message_time_missing": "Messages without a usable time: placed after the message before "
+    "them in the export's order, and noted on their ticket.",
+    "cross_mode_conflict": "Tickets whose messages here and in the import can't be matched "
+    "safely (source message ids on one side, an export without them on the other): left "
+    "exactly as they were, listed in the run's failures.",
+    "ticket_id_too_long": "Tickets whose id in the source is over 200 characters: not "
+    "imported, named in the run's warnings.",
+    "ticket_id_taken": "CSV tickets whose ticket_id is already used here by a ticket of another "
+    "customer (an earlier file): not imported, never merged into it; named in the run's "
+    "warnings.",
 }
 """Every counter a run's `losses` can hold, and what it means for the Admin."""
 
@@ -857,9 +1128,13 @@ class Options:
     team_map: Mapping[str, UUID | None]  # source group id -> CeDesk team
     tag_map: Mapping[str, str | None] = field(default_factory=dict)  # tag -> tag, None: drop
     field_map: Mapping[str, str | None] = field(default_factory=dict)  # key -> key, None: drop
+    status_map: Mapping[str, str] = field(default_factory=dict)  # source status -> state
+    field_plan: Mapping[str, str] = field(default_factory=dict)  # "entity:key" -> choice
+    names: int = NAMES_NOW  # the naming rules the run uses (`NAMES_NOW`)
 
     def as_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {
+            "names": self.names,
             "kinds": list(self.kinds),
             "team_map": {k: None if v is None else str(v) for k, v in self.team_map.items()},
         }
@@ -867,6 +1142,10 @@ class Options:
             out["tag_map"] = dict(self.tag_map)
         if self.field_map:
             out["field_map"] = dict(self.field_map)
+        if self.status_map:
+            out["status_map"] = dict(self.status_map)
+        if self.field_plan:
+            out["field_plan"] = dict(self.field_plan)
         return out
 
 
@@ -889,12 +1168,17 @@ def _a_map(raw: Any, what: str, check: Callable[[str], str | None]) -> dict[str,
     return out
 
 
-def options(raw: Mapping[str, Any] | None) -> Options:
+def options(raw: Mapping[str, Any] | None, *, saved: bool = False) -> Options:
     """What the Admin chose: `kinds` (default all four), `team_map` (a source group id
     to a team id, or null for "no team"), `tag_map` (a source tag to a CeDesk tag, or null
     to drop it) and `field_map` (a source field to a CeDesk field key, or null to drop it).
-    Raises `BadOptions`."""
+    `saved`: a run's options as stored, whose naming rules are the ones it was started with
+    (`NAMES_OLD` when none is stored: it began before they changed); a new choice always
+    gets `NAMES_NOW`. Raises `BadOptions`."""
     raw = raw or {}
+    names = raw.get("names", NAMES_OLD) if saved else NAMES_NOW
+    if names not in (NAMES_OLD, NAMES_NOW):
+        raise BadOptions("names: unknown naming rules.")
     wanted = raw.get("kinds")
     if wanted is None:
         kinds = KINDS
@@ -923,11 +1207,45 @@ def options(raw: Mapping[str, Any] | None) -> Options:
     def field_key_ok(value: str) -> str | None:
         return value if _FIELD.match(value) and value not in OWN_FIELDS else None
 
-    tags = {tag_of(k): v for k, v in _a_map(raw.get("tag_map"), "tag_map", tag).items()}
+    tags = {tag_of(k, names): v for k, v in _a_map(raw.get("tag_map"), "tag_map", tag).items()}
     fields = {
-        field_key(k): v for k, v in _a_map(raw.get("field_map"), "field_map", field_key_ok).items()
+        field_key(k, names): v
+        for k, v in _a_map(raw.get("field_map"), "field_map", field_key_ok).items()
     }
-    return Options(kinds, team_map, tags, fields)
+    states: dict[str, str] = {}
+    for code, state in _a_map(raw.get("status_map"), "status_map", _state_ok).items():
+        if state is None:
+            raise BadOptions("status_map: every source status needs open, pending or resolved.")
+        states[code.strip().lower()] = state
+    plan: dict[str, str] = {}
+    raw_plan = raw.get("field_plan")
+    if raw_plan is not None and not isinstance(raw_plan, Mapping):
+        raise BadOptions("field_plan: an object of entity:key -> choice.")
+    for ref, choice in (raw_plan or {}).items():
+        entity, _, key = str(ref).partition(":")
+        if entity not in PLAN_ENTITIES or not _FIELD.match(key) or choice not in PLAN_CHOICES:
+            raise BadOptions(
+                f"field_plan: '{str(ref)[:60]}' must be contact:, company: or ticket: and a "
+                f"field key, with one of {', '.join(PLAN_CHOICES)}."
+            )
+        plan[f"{entity}:{key}"] = str(choice)
+    return Options(kinds, team_map, tags, fields, states, plan, names)
+
+
+PLAN_ENTITIES = ("contact", "company", "ticket")
+PLAN_CHOICES = ("keep", "text", "select", "tags", "skip")
+
+
+def _state_ok(value: str) -> str | None:
+    return value if value in ("open", "pending", "resolved") else None
+
+
+def unmapped_statuses(
+    found: Sequence[SourceStatus], status_map: Mapping[str, str]
+) -> list[SourceStatus]:
+    """The source statuses neither the connector nor the Admin maps: a run can't start with
+    any (Phase 4: never silently "open")."""
+    return [st for st in found if st.code.strip().lower() not in status_map]
 
 
 def next_kind(kinds: Sequence[str], done: Sequence[str]) -> str | None:

@@ -1,1 +1,1 @@
-{"users":[{"id":1,"name":"Ann Customer","email":"Ann@Example.org","role":"end-user"},{"id":2,"name":"Bo","email":null,"role":"end-user"}],"meta":{"has_more":true,"after_cursor":"u2"}}
+{"users": [{"id": 1, "name": "Ann Customer", "email": "Ann@Example.org", "role": "end-user", "user_fields": {"tier": "tier_gold", "vip_since": "2023-04-01", "account_code": "AC-1"}}, {"id": 2, "name": "Bo", "email": null, "role": "end-user"}], "meta": {"has_more": true, "after_cursor": "u2"}}
