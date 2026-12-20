@@ -57,6 +57,15 @@ class ImproveIn(Body):
     )
 
 
+class DraftIn(Body):
+    agent_id: UUID | None = Field(
+        default=None,
+        description="The Cevanos AI agent that writes the draft when the ticket did not come "
+        "from a Cevanos chat (a chat's own agent always writes its draft). Needed when the "
+        "workspace has more than one published agent; the console sends the agent it is in.",
+    )
+
+
 class TranslateIn(Body):
     text: str = Field(min_length=1, max_length=rules.TEXT_MAX)
     to: str = Field(
@@ -111,13 +120,20 @@ async def summarise(
     summary="Suggest a reply (Cevanos AI)",
     description="A suggested reply for the reply box, written from the conversation (no "
     "internal notes) by the chat's Cevanos AI agent when the ticket came from a Cevanos "
-    "chat. It is **never sent by itself**: the agent edits and sends it. Needs `reply`. " + _ONLY,
+    "chat, else by `agent_id`, else by the workspace's only published agent (a workspace "
+    "with several and no `agent_id` is a 409 `cevanos_refused`). It is **never sent by "
+    "itself**: the agent edits and sends it. Needs `reply`. " + _ONLY,
     responses=_TICKET_ERRORS,
 )
 async def suggest(
-    ticket_id: UUID, request: Request, caller: CallerDep, sm: SessionmakerDep
+    ticket_id: UUID,
+    request: Request,
+    caller: CallerDep,
+    sm: SessionmakerDep,
+    body: DraftIn | None = None,
 ) -> TextOut:
-    return TextOut(text=await ai.draft(sm, _cevanos(request), caller, ticket_id))
+    agent_id = body.agent_id if body is not None else None
+    return TextOut(text=await ai.draft(sm, _cevanos(request), caller, ticket_id, agent_id))
 
 
 @router.post(

@@ -497,6 +497,32 @@ async def test_a_chat_tickets_draft_is_written_by_its_cevanos_agent(
     ok(await cv.post(f"{T}/{w['ticket']}/draft", headers=w["admin"]))
     assert dict(world.sent)["draft"]["agent_id"] == "agent-77"
 
+    # The chat's own agent wins over the one the console names.
+    world.sent.clear()
+    ok(await cv.post(f"{T}/{w['ticket']}/draft", headers=w["admin"],
+                     json={"agent_id": str(uuid4())}))  # fmt: skip
+    assert dict(world.sent)["draft"]["agent_id"] == "agent-77"
+
+
+async def test_a_ticket_without_a_chat_is_drafted_by_the_agent_the_console_names(
+    cv: AsyncClient, app_sessionmaker: Sm, world: FakeAi
+) -> None:
+    """A phone or email ticket has no chat agent; in a workspace with several agents
+    Cevanos needs to be told which one drafts, so the console sends the one it is in."""
+    w = await desk(cv, app_sessionmaker, world)
+    agent = uuid4()
+    ok(await cv.post(f"{T}/{w['ticket']}/draft", headers=w["admin"],
+                     json={"agent_id": str(agent)}))  # fmt: skip
+    assert dict(world.sent)["draft"]["agent_id"] == str(agent)
+
+    world.sent.clear()
+    ok(await cv.post(f"{T}/{w['ticket']}/draft", headers=w["admin"], json={}))
+    assert dict(world.sent)["draft"]["agent_id"] is None
+
+    bad = await cv.post(f"{T}/{w['ticket']}/draft", headers=w["admin"],
+                        json={"agent_id": "not-an-id"})  # fmt: skip
+    assert bad.status_code == 422
+
 
 # AI5: orders and payments from Cevanos's stores
 
