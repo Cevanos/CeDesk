@@ -211,20 +211,26 @@ async def translate(
     return Translation(found, source, note)
 
 
-async def draft(sm: Sessionmaker, cevanos: Cevanos, caller: Caller, ticket_id: UUID) -> str:
+async def draft(
+    sm: Sessionmaker, cevanos: Cevanos, caller: Caller, ticket_id: UUID,
+    agent_id: UUID | None = None,
+) -> str:  # fmt: skip
     """AI4: a suggested reply, for the reply box. Never sent by itself (D10). Written
     without internal notes (the reply is for the customer), by the chat's AI agent when
-    the ticket came from a Cevanos chat (its knowledge), else Cevanos's default agent."""
+    the ticket came from a Cevanos chat (its knowledge), else by `agent_id` (the console's
+    agent), else by the workspace's only published agent, which Cevanos picks."""
     require(caller, Action.reply)
     _person(caller)
     async with workspace_session(sm, caller.workspace_id) as s:
         text, _ = await _ticket_text(s, caller, ticket_id, notes=False)
         chat = await cevanos_repo.chat_by_ticket(s, ticket_id)
         link = await ai_gate.require(s, cevanos, caller, Feature.draft)
-    agent_id = str(chat["agent_id"]) if chat and chat["agent_id"] else None
+    # The chat's own agent wins: it answered this customer, with its knowledge.
+    chosen = chat["agent_id"] if chat and chat["agent_id"] else agent_id
+    drafter = str(chosen) if chosen else None
 
     async def send(key: str) -> Any:
-        return await link.api.draft(text=text, agent_id=agent_id, key=key)
+        return await link.api.draft(text=text, agent_id=drafter, key=key)
 
     return await run(
         sm, caller, Feature.draft, send, rules.text, rules.AI_ASSIST, ticket_id=ticket_id
