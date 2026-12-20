@@ -59,6 +59,10 @@ async def test_every_call_is_recorded_with_its_key_and_counted(
                         "SELECT * FROM hd_ai_action ORDER BY created_at")  # fmt: skip
     assert [a["feature"] for a in actions] == ["summary", "improve", "ai_report"]
     assert all(a["state"] == "done" for a in actions)
+    # The log names what the AI did: a plain call's kind is its feature, never "ask".
+    assert [a["kind"] for a in actions] == ["summary", "improve", "ai_report"]
+    logged = ok(await cv.get("/api/v1/ai/actions", headers=w["admin"]))["actions"]
+    assert sorted(a["kind"] for a in logged) == ["ai_report", "improve", "summary"]
     first = actions[0]
     assert str(first["ticket_id"]) == str(w["ticket"]) and first["member_id"] is not None
     assert float(first["credits"]) == 1.5 and first["request_id"] == "req_1"
