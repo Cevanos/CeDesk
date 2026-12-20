@@ -37,6 +37,7 @@ from cedesk.helpdesk.domain.ai_log import Kind
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import AI_MEMBER, Caller
 from cedesk.helpdesk.domain.permissions import Access, Action, Role
+from cedesk.helpdesk.domain.reports import in_utc
 from cedesk.helpdesk.repo import ai as repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import help_domain as help_domain_repo
@@ -508,8 +509,8 @@ async def outcomes(
     ai_admin.can_read(caller)
     if group_by not in ("kind", "team"):
         raise Invalid("`group_by`: kind or team.")
-    end = end or datetime.now(UTC)
-    start = start or end - timedelta(days=30)
+    end = in_utc(end) or datetime.now(UTC)
+    start = in_utc(start) or end - timedelta(days=30)
     if start >= end:
         raise Invalid("`from` must be before `to`.")
     async with workspace_session(sm, caller.workspace_id) as s:
