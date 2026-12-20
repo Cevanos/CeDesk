@@ -25139,7 +25139,7 @@
           "ai"
         ],
         "summary": "Suggest a reply (Cevanos AI)",
-        "description": "A suggested reply for the reply box, written from the conversation (no internal notes) by the chat's Cevanos AI agent when the ticket came from a Cevanos chat. It is **never sent by itself**: the agent edits and sends it. Needs `reply`. Only when Cevanos is connected (`GET /me` `ai`); nothing is stored.",
+        "description": "A suggested reply for the reply box, written from the conversation (no internal notes) by the chat's Cevanos AI agent when the ticket came from a Cevanos chat, else by `agent_id`, else by the workspace's only published agent (a workspace with several and no `agent_id` is a 409 `cevanos_refused`). It is **never sent by itself**: the agent edits and sends it. Needs `reply`. Only when Cevanos is connected (`GET /me` `ai`); nothing is stored.",
         "operationId": "suggest_api_v1_tickets__ticket_id__draft_post",
         "security": [
           {
@@ -25158,6 +25158,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DraftIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -37265,6 +37282,26 @@
           "attachment"
         ],
         "title": "DownloadOut"
+      },
+      "DraftIn": {
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id",
+            "description": "The Cevanos AI agent that writes the draft when the ticket did not come from a Cevanos chat (a chat's own agent always writes its draft). Needed when the workspace has more than one published agent; the console sends the agent it is in."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DraftIn"
       },
       "DryRunOut": {
         "properties": {

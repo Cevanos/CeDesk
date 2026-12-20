@@ -3,6 +3,14 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-20: Suggest a reply names its agent
+
+- `POST /tickets/{id}/draft` takes an optional body `{"agent_id": "<uuid>"}`: the Cevanos
+  AI agent that writes the draft when the ticket did not come from a Cevanos chat (a chat's
+  own agent still writes its draft). Without it, Cevanos uses the workspace's only published
+  agent, and a workspace with several refuses (409 `cevanos_refused`, `agent_id_required`).
+  The console sends the agent it is in. No body works as before.
+
 ## 2026-12-20: AI fixes
 
 - `GET /ai/outcomes` and `GET /help-center/search-misses` take a bare date in `from`/`to`
