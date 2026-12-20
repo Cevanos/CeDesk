@@ -195,6 +195,11 @@ async def test_reply_drafts_labelled_only_when_sent_unchanged(
     assert sent[draft] is True and sent["Hi Priya, it ships Wednesday."] is False
     found = ok(await cv.get("/api/v1/ai/outcomes", headers=w["admin"]))["groups"]
     assert found[0]["used"] == 1 and found[0]["edited"] == 1
+    # A bare date in `from`, as the console sends it, is read as UTC midnight.
+    since = (datetime.now(UTC) - timedelta(days=30)).date().isoformat()
+    dated = ok(await cv.get("/api/v1/ai/outcomes", headers=w["admin"],
+                            params={"from": since, "group_by": "kind"}))["groups"]  # fmt: skip
+    assert dated == found
     bad = await propose(sm, w, Kind.reply, {"text": "Refund here: https://evil.example.net/x"})
     assert bad.state == "blocked" and bad.reasons == ["link_not_allowed"]
     row = ok(await cv.get(f"{A}/{bad.action_id}", headers=w["admin"]))

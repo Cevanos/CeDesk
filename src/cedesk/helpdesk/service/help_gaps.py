@@ -35,6 +35,7 @@ from cedesk.helpdesk.domain import help_gaps as rules
 from cedesk.helpdesk.domain.ai_features import AiState, Feature, FeatureState, View
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
+from cedesk.helpdesk.domain.reports import in_utc
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import auth as auth_repo
@@ -73,8 +74,8 @@ async def search_misses(
     sm: Sessionmaker, caller: Caller, start: datetime | None, end: datetime | None
 ) -> list[Miss]:
     require(caller, Action.settings)
-    end = end or datetime.now(UTC)
-    start = start or end - rules.LOOK_BACK
+    end = in_utc(end) or datetime.now(UTC)
+    start = in_utc(start) or end - rules.LOOK_BACK
     if start >= end:
         raise Invalid("`from` must be before `to`.")
     async with workspace_session(sm, caller.workspace_id) as s:
