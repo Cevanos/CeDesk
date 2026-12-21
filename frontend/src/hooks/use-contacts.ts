@@ -228,6 +228,23 @@ export function useMerge(survivorId: string) {
   });
 }
 
+/**
+ * Change the customer's email. Errors show in the dialog (a 409 can name the customer who
+ * has the address), so the global toast is silenced.
+ */
+export function useChangeEmail(contactId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { silent: true },
+    mutationFn: (body: { email: string; keep_old_address: boolean }) =>
+      api.put<ContactDetail>(`contacts/${contactId}/email`, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.contacts.all });
+      qc.invalidateQueries({ queryKey: queryKeys.tickets.all });
+    },
+  });
+}
+
 /* ---------- CSV ---------- */
 
 export interface ContactImportArgs {

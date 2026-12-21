@@ -3,7 +3,13 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { filtersFromParams, viewToPatch, type TicketFilters } from "@/lib/api/ticket-filters";
+import {
+  ATTENTION_FILTER_KEYS,
+  TRIAGE_FILTER_KEYS,
+  filtersFromParams,
+  viewToPatch,
+  type TicketFilters,
+} from "@/lib/api/ticket-filters";
 import { loadTicketListQuery, saveTicketListQuery } from "@/lib/ticket-list-memory";
 
 const SEARCH_DEBOUNCE_MS = 350;
@@ -80,7 +86,17 @@ export function useTicketFilters() {
   const clearAll = useCallback(() => {
     clearTimeout(timer.current);
     setText("");
-    set({ scope: null, priority: null, team: null, company_id: null, q: null, imported: null });
+    set({
+      scope: null,
+      priority: null,
+      team: null,
+      company_id: null,
+      q: null,
+      imported: null,
+      ...Object.fromEntries(
+        [...ATTENTION_FILTER_KEYS, ...TRIAGE_FILTER_KEYS].map((k) => [k, null]),
+      ),
+    });
   }, [set]);
 
   /** Replace the list filters with a saved view's. Also resets the search box. */

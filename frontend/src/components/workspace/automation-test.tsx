@@ -8,6 +8,7 @@ import { Badge, Button, Input, Spinner } from "@/components/ui/primitives";
 import {
   AUTOMATION_ACTION_KINDS,
   AUTOMATION_CONDITION_KINDS,
+  TRIAGE_CONDITION_KINDS,
   summarize,
   type Item,
 } from "@/components/workspace/item-builder";
@@ -26,7 +27,9 @@ import type {
   FlowGraph,
   FlowTestResult,
   RuleTestResult,
+  RuleTestTimer,
   TicketAfter,
+  TimerState,
 } from "@/lib/api/automation-types";
 import { ApiError } from "@/lib/api/client";
 import type { TicketSummary } from "@/lib/api/types";
@@ -272,6 +275,37 @@ export function RuleTestDrawer({
   );
 }
 
+const TIMER_STATE: Record<TimerState, { label: string; tone: "success" | "primary" | "neutral" }> =
+  {
+    due: { label: "Due now", tone: "success" },
+    not_due: { label: "Waiting", tone: "primary" },
+    ran: { label: "Already ran", tone: "neutral" },
+    no_moment: { label: "Nothing to count from", tone: "neutral" },
+    before_active: { label: "Before the rule was on", tone: "neutral" },
+    ineligible: { label: "Ticket not eligible", tone: "neutral" },
+  };
+
+function TimerStatus({ timer, matched }: { timer: RuleTestTimer; matched: boolean }) {
+  const state = TIMER_STATE[timer.state] ?? { label: timer.state, tone: "neutral" as const };
+  return (
+    <section aria-label="Timer" className="space-y-1.5 rounded-lg border border-border p-3">
+      <h4 className="text-[13px] font-semibold">Timer</h4>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <Badge tone={state.tone}>{state.label}</Badge>
+        <span className="text-muted-foreground">{timer.timer}</span>
+      </div>
+      <p className="text-sm">{timer.reason}</p>
+      {timer.state === "due" && (
+        <p className="text-xs text-muted-foreground">
+          {matched
+            ? "It runs on the next pass."
+            : "It is due, but the conditions did not match, so it would not run."}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function RuleTestResultView({
   result,
   ticket,
@@ -286,6 +320,7 @@ function RuleTestResultView({
         {result.matched ? "Matched" : "Did not match"}
       </Badge>
       {result.blocked && <BlockedNote text={result.blocked} />}
+      {result.timer && <TimerStatus timer={result.timer} matched={result.matched} />}
 
       <section aria-label="Conditions">
         <h4 className="mb-1 text-[13px] font-semibold">Conditions</h4>
@@ -294,7 +329,11 @@ function RuleTestResultView({
             <li key={i} className="flex items-start gap-2 text-sm">
               <Tick ok={c.matched} />
               <span>
-                {summarize(c.condition as Item, AUTOMATION_CONDITION_KINDS, contactFields)}
+                {summarize(
+                  c.condition as Item,
+                  [...AUTOMATION_CONDITION_KINDS, ...TRIAGE_CONDITION_KINDS],
+                  contactFields,
+                )}
               </span>
             </li>
           ))}

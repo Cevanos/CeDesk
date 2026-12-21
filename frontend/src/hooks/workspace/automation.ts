@@ -25,6 +25,7 @@ import type {
 } from "@/lib/api/automation-types";
 import { api, listOf } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
+import type { RuleTimer } from "@/lib/api/types";
 import { hasAction } from "@/lib/permissions";
 
 /**
@@ -68,6 +69,7 @@ export type RuleDraft = {
   event: string;
   conditions: AutoItem[];
   actions: AutoItem[];
+  timer?: RuleTimer | null;
 };
 
 /** A saved rule by id, or the draft in the editor. */

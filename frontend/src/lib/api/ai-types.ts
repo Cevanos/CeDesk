@@ -22,7 +22,8 @@ export type AiFeatureKey =
   | "learning"
   | "weekly_summary"
   | "help_gaps"
-  | "cross_language";
+  | "cross_language"
+  | "triage";
 
 export type AiFeatureStatus = "available" | "locked" | "off" | "paused" | "no_access" | "not_built";
 
@@ -71,6 +72,8 @@ export interface AiGuardrails {
   never_vip: boolean;
   never_negative: boolean;
   never_first_contact: boolean;
+  /** Never send an automatic AI reply on an escalated ticket. */
+  never_escalated?: boolean;
   max_reopens: number;
   max_amount: number | null;
   currency: string | null;
@@ -118,6 +121,8 @@ export interface AutonomyLimits {
   teams?: string[];
   /** UTC hours the AI may act, e.g. { from: 8, to: 18 }. */
   hours?: { from?: number; to?: number } | null;
+  /** Phase 3: only act on their own when AI Triage says the AI can resolve the ticket. */
+  only_ai_resolvable?: boolean;
 }
 
 export interface TrackRecord {

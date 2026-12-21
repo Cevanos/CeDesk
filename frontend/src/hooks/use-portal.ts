@@ -10,6 +10,7 @@ import type {
   Article,
   ArticleAlternate,
   ArticleCategory,
+  PortalFileLimits,
   PortalSession,
   PortalTicket,
   PortalTicketSummary,
@@ -126,16 +127,62 @@ export function usePortalTicketTypes(ws: string) {
   });
 }
 
+/** What the customer may attach (`GET portal/me`). Null while unknown, or when files are off. */
+export function usePortalFileLimits(): PortalFileLimits | null {
+  const me = useQuery({
+    queryKey: queryKeys.portal.me,
+    queryFn: () => api.get<PortalSession>("portal/me"),
+    retry: false,
+    staleTime: 60_000,
+  });
+  const files = me.data?.files;
+  return files && files.enabled ? files : null;
+}
+
+/** Refresh the limits, e.g. after a 403 because an admin turned files off. */
+export function useRefreshPortalMe() {
+  const qc = useQueryClient();
+  return () => qc.invalidateQueries({ queryKey: queryKeys.portal.me });
+}
+
+/** Multipart body for the `.../with-files` routes: one `files` part per file. */
+export function portalFormData(fields: Record<string, string | undefined>, files: File[]) {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) if (v !== undefined) fd.append(k, v);
+  for (const f of files) fd.append("files", f, f.name);
+  return fd;
+}
+
 export function useCreatePortalTicket(ws: string) {
   const qc = useQueryClient();
   const [idem] = useState(createIdempotency);
   return useMutation({
     // The server writes the subject from the first 60 characters of `message`.
-    mutationFn: (v: {
+    mutationFn: ({
+      files = [],
+      ...v
+    }: {
       message: string;
       type_id?: string;
       fields?: Record<string, string | number>;
-    }) => api.post<{ id: string }>("portal/tickets", v, idem.header(JSON.stringify(v))),
+      files?: File[];
+    }) => {
+      // The with-files route ignores Idempotency-Key; the send button is disabled while sending.
+      if (files.length > 0) {
+        return api.post<{ id: string }>(
+          "portal/tickets/with-files",
+          portalFormData(
+            {
+              message: v.message,
+              type_id: v.type_id,
+              fields: v.fields ? JSON.stringify(v.fields) : undefined,
+            },
+            files,
+          ),
+        );
+      }
+      return api.post<{ id: string }>("portal/tickets", v, idem.header(JSON.stringify(v)));
+    },
     meta: { silent: true },
     onSuccess: () => {
       idem.done();
@@ -165,8 +212,19 @@ export function useSendPortalMessage(id: string) {
   const qc = useQueryClient();
   const [idem] = useState(createIdempotency);
   return useMutation({
-    mutationFn: (v: { body: string }) =>
-      api.post<unknown>(`portal/tickets/${seg(id)}/messages`, v, idem.header(JSON.stringify(v))),
+    mutationFn: ({ files = [], ...v }: { body: string; files?: File[] }) => {
+      if (files.length > 0) {
+        return api.post<unknown>(
+          `portal/tickets/${seg(id)}/messages/with-files`,
+          portalFormData({ body: v.body }, files),
+        );
+      }
+      return api.post<unknown>(
+        `portal/tickets/${seg(id)}/messages`,
+        v,
+        idem.header(JSON.stringify(v)),
+      );
+    },
     meta: { silent: true },
     onSuccess: () => {
       idem.done();

@@ -13,11 +13,13 @@ import { VirtualTicketList } from "@/components/tickets/list/virtual-ticket-list
 import { InfiniteScroll } from "@/components/ui/infinite-scroll";
 import { PageHeader } from "@/components/ui/page-header";
 import { Button, Card, EmptyState, Skeleton } from "@/components/ui/primitives";
+import { useAiFeature } from "@/hooks/ai/feature";
+import { useTriageIntents } from "@/hooks/ai/triage";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useCompany } from "@/hooks/use-companies";
 import { useTicketFilters } from "@/hooks/use-ticket-filters";
 import { useTickets } from "@/hooks/use-tickets";
-import { useTeams } from "@/hooks/use-workspace";
+import { useTeams, useTicketTypes } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
 import { inboxActions } from "@/lib/permissions";
 
@@ -51,7 +53,15 @@ export function TicketListView() {
 
   const teamName = teams.data?.find((t) => t.id === filters.team)?.name;
   const companyName = useCompany(filters.company_id || undefined).data?.name;
-  const chips = activeChips(filters, teamName, companyName);
+  // AI Triage chips and filters show only when GET /me says the feature is available.
+  const triageOn = useAiFeature("triage").usable;
+  const intents = useTriageIntents(triageOn);
+  const types = useTicketTypes();
+  const triage = useMemo(
+    () => (triageOn ? { intents: intents.data ?? [], types: types.data ?? [] } : undefined),
+    [triageOn, intents.data, types.data],
+  );
+  const chips = activeChips(filters, teamName, companyName, triage);
   // The selection belongs to one list view: it is dropped when the filters change.
   const listKey = JSON.stringify(filters);
   const [picked, setPicked] = useState<{ key: string; ids: ReadonlySet<string> }>({
@@ -133,6 +143,7 @@ export function TicketListView() {
         onClearSearch={clearSearch}
         onClearAll={clearAll}
         set={set}
+        triage={triage}
       />
 
       {canBulk && selected.size > 0 && (
@@ -217,6 +228,7 @@ export function TicketListView() {
             selectable={canBulk}
             selected={selected}
             onToggle={toggle}
+            triage={triage}
           />
         )}
         <InfiniteScroll

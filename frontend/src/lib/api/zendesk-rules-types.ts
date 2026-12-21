@@ -8,7 +8,16 @@ export type RuleOutcome =
   | "no_room"
   | "report_only";
 
-export type RuleKind = "trigger" | "automation" | "sla_policy";
+export type RuleKind =
+  | "trigger"
+  | "automation"
+  | "sla_policy"
+  | "ticket_creation"
+  | "hourly"
+  | "ticket_update"
+  | "workflow";
+
+export type RuleCompatibility = "full" | "review" | "unsupported";
 
 export interface RuleImportItem {
   kind: RuleKind;
@@ -29,11 +38,16 @@ export interface RuleImportItem {
   hint: string | null;
   /** A created draft that Replay can test. */
   can_replay: boolean;
+  compatibility: RuleCompatibility | null;
+  /** The source rule's own conditions and actions (credentials already removed). */
+  original: unknown;
 }
 
 export interface RuleImportReport {
   preview: boolean;
   totals: Record<RuleOutcome, number>;
   sla_note: string | null;
+  /** Every rule read from the source. */
+  source_total: number | null;
   items: RuleImportItem[];
 }

@@ -36,11 +36,13 @@ import { FileChip } from "@/components/tickets/message-files";
 import { RelatedCard } from "@/components/tickets/related-card";
 import { SharesCard } from "@/components/tickets/shares-card";
 import { SideConversations } from "@/components/tickets/side-conversations";
+import { SimilarTicketsCard } from "@/components/tickets/similar-tickets";
 import { SlaPanel } from "@/components/tickets/sla";
 import { TasksCard } from "@/components/tickets/tasks-card";
 import { TimeCard } from "@/components/tickets/time-card";
 import { useConfirm } from "@/components/ui/confirm";
 import { Badge, Card, Input, Select, Skeleton } from "@/components/ui/primitives";
+import { useAgentSuggestions } from "@/hooks/ai/triage";
 import { useContactArchive } from "@/hooks/use-archive";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useRelated } from "@/hooks/use-ticket-extras";
@@ -212,6 +214,15 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
     (a) => perms.assignOthers || a.member_id === user?.id,
   );
 
+  // CeDesk's own pick (never labelled "AI"): the best few people, with the reasons on hover.
+  const suggestions = useAgentSuggestions(ticket.id, perms.assignOthers && canEdit);
+  const suggested =
+    suggestions.data?.enabled === true
+      ? suggestions.data.recommended
+          .filter((r) => assignable.some((a) => a.member_id === r.member_id))
+          .slice(0, 3)
+      : [];
+
   const TABS = [
     { id: "details", label: "Details", icon: SlidersHorizontal },
     { id: "customer", label: "Customer", icon: UserRound },
@@ -348,6 +359,20 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
               onChange={(e) => patch({ assignee_id: e.target.value || null })}
             >
               <option value="">Unassigned</option>
+              {suggested.length > 0 && (
+                <optgroup label="Suggested">
+                  {suggested.map((r) => (
+                    <option
+                      key={r.member_id}
+                      value={r.member_id}
+                      title={r.reasons.join("\n") || undefined}
+                    >
+                      {r.name}
+                      {r.reasons[0] ? ` · ${r.reasons[0]}` : ""}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {/* keep the current assignee visible even if the viewer cannot pick them */}
               {ticket.assignee_id &&
                 !assignable.some((a) => a.member_id === ticket.assignee_id) && (
@@ -569,6 +594,7 @@ export function TicketSidebar({ ticket, etag }: { ticket: Ticket; etag: string |
         {/* Mounted only when opened, so these optional calls don't fire until needed. */}
         {tab === "more" && (
           <>
+            <SimilarTicketsCard ticketId={ticket.id} />
             <RelatedCard ticketId={ticket.id} canEdit={canEdit} />
             <SharesCard ticketId={ticket.id} canEdit={canEdit} />
             <ApprovalsCard ticketId={ticket.id} canEdit={canEdit} />
