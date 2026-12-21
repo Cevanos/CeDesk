@@ -78,7 +78,9 @@ export const queryKeys = {
   },
   imports: {
     history: ["imports", "history"] as const,
+    oauth: ["imports", "oauth"] as const,
     run: (id: string) => ["imports", "run", id] as const,
+    connection: (id: string) => ["imports", "connection", id] as const,
     discover: (id: string) => ["imports", "discover", id] as const,
     failures: (id: string) => ["imports", "failures", id] as const,
     checks: (id: string, state?: string) =>
@@ -121,6 +123,7 @@ export const queryKeys = {
     ticket: (id: string) => ["portal", "ticket", id] as const,
     shares: (id: string) => ["portal", "shares", id] as const,
     types: (ws: string) => ["portal", ws, "types"] as const,
+    me: ["portal", "me"] as const,
   },
   public: {
     csat: (token: string) => ["public", "csat", token] as const,
@@ -142,6 +145,10 @@ export const queryKeys = {
     time: (id: string) => ["tickets", "time", id] as const,
     scheduled: (id: string) => ["tickets", "scheduled", id] as const,
     shares: (id: string) => ["tickets", "shares", id] as const,
+    /** Under ["tickets"], so the live handler's ticket refresh also reaches it. */
+    triage: (id: string) => ["tickets", "triage", id] as const,
+    similar: (id: string) => ["tickets", "similar", id] as const,
+    agentSuggestions: (id: string) => ["tickets", "agent-suggestions", id] as const,
   },
 
   ai: {
@@ -168,6 +175,12 @@ export const queryKeys = {
     searchMisses: (p: object) => ["ai", "search-misses", p] as const,
     voteReasons: (id: string) => ["ai", "vote-reasons", id] as const,
     editSuggestion: (id: string) => ["ai", "edit-suggestion", id] as const,
+    triageSettings: ["ai", "triage", "settings"] as const,
+    triageStats: (days: number) => ["ai", "triage", "stats", days] as const,
+    triageIntents: ["ai", "triage", "intents"] as const,
+    triageAccuracy: (days: number) => ["ai", "triage", "accuracy", days] as const,
+    triageBackfill: ["ai", "triage", "backfill"] as const,
+    ruleSuggestions: ["ai", "triage", "rule-suggestions"] as const,
   },
 
   leave: {

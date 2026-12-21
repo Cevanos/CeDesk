@@ -328,7 +328,10 @@ function ListEditor<T extends { id?: string; problems?: string[] }>({
 
 /* ---------- rules ---------- */
 
-const EVENT_OPTIONS = (Object.keys(EVENT_LABEL) as RuleEvent[]).map((v) => ({
+/** The sandbox has no time-passed rules. */
+type SandboxEvent = Exclude<RuleEvent, "time_passed" | "ai_triaged">;
+
+const EVENT_OPTIONS = (Object.keys(EVENT_LABEL) as SandboxEvent[]).map((v) => ({
   value: v,
   label: EVENT_LABEL[v],
 }));
@@ -347,7 +350,7 @@ function RulesTab({ items }: { items: SandboxRule[] }) {
             <Badge tone={r.enabled ? "success" : "neutral"}>{r.enabled ? "On" : "Off"}</Badge>
           </div>
           <div className="text-xs text-muted-foreground">
-            {EVENT_LABEL[r.event as RuleEvent] ?? r.event} ·{" "}
+            {EVENT_LABEL[r.event as SandboxEvent] ?? r.event} ·{" "}
             {r.conditions.map((c) => summarize(c as Item, CONDITION_KINDS)).join(" and ")} →{" "}
             {r.actions.map((a) => summarize(a as Item, RULE_ACTION_KINDS)).join(", ")}
           </div>

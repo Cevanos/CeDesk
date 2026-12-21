@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, listOf } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
-import type { Rule } from "@/lib/api/types";
+import type { Rule, RuleTimer } from "@/lib/api/types";
 
 export function useRules() {
   return useQuery({
@@ -20,6 +20,8 @@ export type RuleInput = Pick<
   "name" | "event" | "conditions" | "actions" | "max_runs_per_hour" | "max_runs_per_day"
 > & {
   enabled?: boolean;
+  /** Left out: kept as is. `null`: removed (only when the event is no longer time_passed). */
+  timer?: RuleTimer | null;
 };
 
 export function useSaveRule() {

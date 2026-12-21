@@ -247,6 +247,7 @@ export function bucketLabel(key: string | null, groupBy: string): string {
 const RAW_LABEL_GROUPS = new Set(["priority", "channel", "sentiment"]);
 export function groupLabel(g: ReportGroup, groupBy: string): string {
   if (isTimeGroup(groupBy)) return bucketLabel(g.key, groupBy);
+  if (groupBy === "ai_intent" && g.key === null) return "No AI intent";
   return RAW_LABEL_GROUPS.has(groupBy) && g.key !== null ? capitalize(g.label) : g.label;
 }
 

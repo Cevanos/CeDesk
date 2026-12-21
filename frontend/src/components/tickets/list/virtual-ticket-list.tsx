@@ -4,6 +4,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { useState } from "react";
 
 import { TicketRow } from "@/components/tickets/list/ticket-row";
+import type { TriageIntent } from "@/lib/api/triage-types";
 import type { TicketStatus, TicketSummary } from "@/lib/api/types";
 
 /**
@@ -17,6 +18,7 @@ export function VirtualTicketList({
   selectable = false,
   selected,
   onToggle,
+  triage,
 }: {
   rows: TicketSummary[];
   /** The tab's status; null when the tab spans statuses (every row shows its own). */
@@ -24,6 +26,8 @@ export function VirtualTicketList({
   selectable?: boolean;
   selected?: ReadonlySet<string>;
   onToggle?: (id: string) => void;
+  /** Present only when AI Triage is available: rows show its chips. */
+  triage?: { intents: TriageIntent[] };
 }) {
   const [list, setList] = useState<HTMLUListElement | null>(null);
   // Distance from the top of the document to the list, so window scroll offsets line up.
@@ -57,6 +61,7 @@ export function VirtualTicketList({
               selectable={selectable}
               selected={selected?.has(t.id) ?? false}
               onToggle={() => onToggle?.(t.id)}
+              triage={triage}
             />
           </li>
         );
