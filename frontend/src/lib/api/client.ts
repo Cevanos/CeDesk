@@ -88,7 +88,7 @@ export function qs(query?: Query): string {
 interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   query?: Query;
-  /** JSON body (objects) or a raw Blob/File for uploads. */
+  /** JSON body (objects), a raw Blob/File, or FormData (multipart) for uploads. */
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -145,7 +145,10 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
     signal,
   };
 
-  if (body instanceof Blob) {
+  if (body instanceof FormData) {
+    // No Content-Type: the browser adds it with the multipart boundary.
+    init.body = body;
+  } else if (body instanceof Blob) {
     init.body = body;
   } else if (body !== undefined) {
     (init.headers as Record<string, string>)["Content-Type"] = "application/json";

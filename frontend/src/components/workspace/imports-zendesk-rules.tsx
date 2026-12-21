@@ -47,6 +47,10 @@ const KIND_LABEL: Record<RuleKind, string> = {
   trigger: "Trigger",
   automation: "Automation",
   sla_policy: "SLA policy",
+  ticket_creation: "Ticket creation",
+  hourly: "Hourly",
+  ticket_update: "Ticket update",
+  workflow: "Workflow",
 };
 
 /** The "Bring rules over" button on a connected Zendesk source, and the report it opens. */

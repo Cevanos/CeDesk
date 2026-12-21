@@ -75,6 +75,7 @@ const GROUP_LABEL: Record<string, string> = {
   tag: "Tag",
   topic: "Topic",
   sentiment: "Sentiment",
+  ai_intent: "AI intent",
 };
 
 const PRIORITIES = ["urgent", "high", "medium", "low"];

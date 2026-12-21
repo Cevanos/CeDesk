@@ -31,6 +31,7 @@ import {
   useRemoveCompanyMember,
 } from "@/hooks/use-companies";
 import { ApiError } from "@/lib/api/client";
+import type { Company } from "@/lib/api/companies-types";
 import { cn, initials, timeAgo } from "@/lib/utils";
 
 type Tab = "members" | "tickets";
@@ -59,6 +60,42 @@ function Stat({
           <p className="text-lg leading-tight font-semibold tabular-nums">{value}</p>
         </div>
       </div>
+    </Card>
+  );
+}
+
+const showValue = (v: unknown): string =>
+  Array.isArray(v) ? v.join(", ") : typeof v === "boolean" ? (v ? "Yes" : "No") : String(v ?? "");
+
+/** Domains, description and custom values that an import filled in. Nothing here if empty. */
+export function CompanyDetails({ company: c }: { company: Company }) {
+  const attrs = Object.entries(c.attributes ?? {}).filter(([, v]) => showValue(v) !== "");
+  const domains = c.domains ?? [];
+  if (domains.length === 0 && !c.description && attrs.length === 0) return null;
+  return (
+    <Card className="mt-4 space-y-3 p-4">
+      {domains.length > 0 && (
+        <ul aria-label="Domains" className="flex flex-wrap gap-1.5">
+          {domains.map((d) => (
+            <li key={d} className="rounded-full bg-surface-2 px-2.5 py-0.5 text-xs font-medium">
+              {d}
+            </li>
+          ))}
+        </ul>
+      )}
+      {c.description && (
+        <p className="text-sm whitespace-pre-line text-muted-foreground">{c.description}</p>
+      )}
+      {attrs.length > 0 && (
+        <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+          {attrs.map(([k, v]) => (
+            <div key={k} className="contents">
+              <dt className="text-muted-foreground">{k}</dt>
+              <dd className="break-words">{showValue(v)}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
     </Card>
   );
 }
@@ -134,6 +171,7 @@ export function CompanyView({ id }: { id: string }) {
         </div>
       </Card>
       {dialog}
+      <CompanyDetails company={c} />
 
       <div className="mt-4 grid gap-3 sm:grid-cols-3">
         <Stat

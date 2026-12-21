@@ -21,8 +21,16 @@ import {
 } from "@/components/tickets/badges";
 import { SlaPill } from "@/components/tickets/sla";
 import { Badge } from "@/components/ui/primitives";
+import type { TriageIntent } from "@/lib/api/triage-types";
 import type { Priority, TicketSummary } from "@/lib/api/types";
 import { formatSnoozeTime } from "@/lib/snooze";
+import {
+  EMOTION_CHIP_MIN,
+  emotionLabel,
+  escalationLabel,
+  intentLabel,
+  spamKindLabel,
+} from "@/lib/triage";
 import { cn, formatDateTime, initials, timeAgo } from "@/lib/utils";
 
 /** The "customer waiting" chip's text: "Waiting 3h", "Just replied", or a date when long ago. */
@@ -31,6 +39,91 @@ export function waitingText(since: string): string {
   if (ago === "just now") return "Just replied";
   if (ago.endsWith(" ago")) return `Waiting ${ago.slice(0, -" ago".length)}`;
   return `Waiting since ${ago}`;
+}
+
+/** The AI Triage chips of a row: the intent, a strong emotion, and an urgency the AI sees higher. */
+export function triageChips(
+  t: TicketSummary,
+  intents?: TriageIntent[],
+): { key: string; label: string; tone: "primary" | "warning" | "danger"; title: string }[] {
+  const out: {
+    key: string;
+    label: string;
+    tone: "primary" | "warning" | "danger";
+    title: string;
+  }[] = [];
+  if (t.ai_intent) {
+    out.push({
+      key: "intent",
+      label: intentLabel(t.ai_intent, intents),
+      tone: "primary",
+      title: "What the customer wants, by AI Triage",
+    });
+  }
+  if (t.emotion && (t.emotion_intensity ?? 0) >= EMOTION_CHIP_MIN) {
+    out.push({
+      key: "emotion",
+      label: emotionLabel(t.emotion),
+      tone: "warning",
+      title: `Emotion by AI Triage, ${Math.round((t.emotion_intensity ?? 0) * 100)}% strong`,
+    });
+  }
+  if (t.ai_urgency === "urgent" && t.priority !== "urgent") {
+    out.push({
+      key: "urgent",
+      label: "AI urgent",
+      tone: "danger",
+      title: `AI Triage sees this as urgent; its priority is ${t.priority}`,
+    });
+  }
+  return out;
+}
+
+export interface AttentionChip {
+  key: string;
+  label: string;
+  tone: "danger" | "warning" | "neutral";
+  title: string;
+}
+
+/**
+ * Phase 2 badges. Escalated, spam and SLA risk come from CeDesk itself, so they show without
+ * Cevanos; "Complex" is the AI's and shows only when `withAi` is set.
+ */
+export function attentionChips(t: TicketSummary, withAi = false): AttentionChip[] {
+  const out: AttentionChip[] = [];
+  if (t.escalated_at) {
+    const why = (t.escalation_reasons ?? []).map(escalationLabel).join(", ");
+    out.push({
+      key: "escalated",
+      label: "Escalated",
+      tone: "danger",
+      title: why ? `Escalated: ${why}` : "Escalated",
+    });
+  }
+  if (t.spam_state === "suspected") {
+    out.push({
+      key: "spam_suspected",
+      label: "Spam?",
+      tone: "warning",
+      title: `AI thinks this may be spam (${spamKindLabel(t.spam_kind)}). A person decides.`,
+    });
+  } else if (t.spam_state === "confirmed") {
+    out.push({ key: "spam", label: "Spam", tone: "neutral", title: "Marked as spam" });
+  }
+  if (t.sla_risk === "medium" || t.sla_risk === "high") {
+    const f = t.sla_risk_factors?.factors ?? [];
+    out.push({
+      key: "sla_risk",
+      label: t.sla_risk === "high" ? "SLA at risk" : "SLA may slip",
+      tone: t.sla_risk === "high" ? "danger" : "warning",
+      title: f.length ? `SLA risk ${t.sla_risk}: ${f.join(", ")}` : `SLA risk ${t.sla_risk}`,
+    });
+  }
+  if (withAi && t.complexity === "complex") {
+    out.push({ key: "complex", label: "Complex", tone: "neutral", title: "Complex, by AI Triage" });
+  }
+  return out;
 }
 
 /** Left edge colour that makes priority scannable down a long list. */
@@ -84,6 +177,7 @@ export function TicketRow({
   selectable = false,
   selected = false,
   onToggle,
+  triage,
 }: {
   t: TicketSummary;
   showStatus: boolean;
@@ -91,6 +185,8 @@ export function TicketRow({
   selectable?: boolean;
   selected?: boolean;
   onToggle?: () => void;
+  /** Present only when AI Triage is available: shows its chips. */
+  triage?: { intents: TriageIntent[] };
 }) {
   const tags = t.tags ?? [];
   return (
@@ -166,6 +262,17 @@ export function TicketRow({
                   Until {formatSnoozeTime(t.snoozed_until)}
                 </Badge>
               )}
+              {attentionChips(t, Boolean(triage)).map((c) => (
+                <Badge key={c.key} tone={c.tone} title={c.title}>
+                  {c.label}
+                </Badge>
+              ))}
+              {triage &&
+                triageChips(t, triage.intents).map((c) => (
+                  <Badge key={c.key} tone={c.tone} title={c.title}>
+                    {c.label}
+                  </Badge>
+                ))}
               {t.status !== "resolved" && <SlaPill sla={t.sla} compact />}
             </div>
 
