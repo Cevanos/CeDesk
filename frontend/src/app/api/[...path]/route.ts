@@ -222,13 +222,21 @@ async function handle(req: NextRequest, { params }: Ctx) {
     // header is absent on chunked uploads and can be understated.
     const declared = Number(req.headers.get("content-length") ?? 0);
     if (declared > MAX_UPLOAD_BYTES) {
-      return errorBody("TooLarge", "That file is larger than 25 MB.", 413);
+      return errorBody(
+        "TooLarge",
+        "That is more than 25 MB in total. Remove a file or two and try again.",
+        413,
+      );
     }
     try {
       body = await readBodyCapped(req.body, MAX_UPLOAD_BYTES);
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
-        return errorBody("TooLarge", "That file is larger than 25 MB.", 413);
+        return errorBody(
+          "TooLarge",
+          "That is more than 25 MB in total. Remove a file or two and try again.",
+          413,
+        );
       }
       throw err;
     }

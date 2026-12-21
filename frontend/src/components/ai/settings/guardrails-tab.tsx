@@ -44,6 +44,7 @@ function GuardrailsForm({ data }: { data: AiGuardrails }) {
     never_vip: !!data.never_vip,
     never_negative: !!data.never_negative,
     never_first_contact: !!data.never_first_contact,
+    never_escalated: data.never_escalated ?? true,
     max_reopens: String(data.max_reopens ?? 2),
     max_amount: data.max_amount == null ? "" : String(data.max_amount),
     currency: data.currency ?? "",
@@ -71,6 +72,7 @@ function GuardrailsForm({ data }: { data: AiGuardrails }) {
         never_vip: v.never_vip,
         never_negative: v.never_negative,
         never_first_contact: v.never_first_contact,
+        never_escalated: v.never_escalated,
         max_reopens: reopens,
         max_amount: amount,
         currency: currency || null,
@@ -90,6 +92,11 @@ function GuardrailsForm({ data }: { data: AiGuardrails }) {
       "Negative sentiment stops automatic action.",
     ],
     ["never_first_contact", "Never act on a first contact", "New customers always get a person."],
+    [
+      "never_escalated",
+      "Never send an automatic AI reply on an escalated ticket",
+      "Escalated tickets always get a person.",
+    ],
   ] as const;
 
   return (

@@ -219,6 +219,18 @@ export function Composer({
     window.addEventListener("cedesk:compose", onCompose);
     return () => window.removeEventListener("cedesk:compose", onCompose);
   }, [canReplyNow]);
+  // "Insert link" on a suggested help article adds its text to the reply box.
+  useEffect(() => {
+    const onInsert = (e: Event) => {
+      const text = (e as CustomEvent<{ text: string }>).detail?.text;
+      if (!text || !canReplyNow) return;
+      setKind("reply");
+      setBody((b) => (b.trim() ? `${b.replace(/\s+$/, "")}\n${text}` : text));
+      requestAnimationFrame(() => composerRef.current?.focus());
+    };
+    window.addEventListener("cedesk:insert", onInsert);
+    return () => window.removeEventListener("cedesk:insert", onInsert);
+  }, [canReplyNow]);
   const grow = (el: HTMLTextAreaElement, isFull: boolean) => {
     if (isFull) return;
     el.style.height = "auto";

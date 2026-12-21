@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { publicErrorMessage } from "@/components/public/errors";
+import { PortalFilePicker } from "@/components/public/portal-file-picker";
 import { PortalSignIn } from "@/components/public/portal-signin";
 import { RatingPicker, scoreLabel } from "@/components/public/rating";
 import { ShareTicket, SharedWithYou } from "@/components/public/share-ticket";
@@ -26,7 +27,9 @@ import {
   isUnauthorized,
   usePortalTicket,
   usePortalTicketTypes,
+  usePortalFileLimits,
   useRatePortalTicket,
+  useRefreshPortalMe,
   useSendPortalMessage,
   useWorkspaceSlug,
 } from "@/hooks/use-portal";
@@ -245,6 +248,9 @@ function Bubble({ m }: { m: PortalMessage }) {
 
 function ReplyBox({ id, resolved }: { id: string; resolved: boolean }) {
   const send = useSendPortalMessage(id);
+  const limits = usePortalFileLimits();
+  const refreshMe = useRefreshPortalMe();
+  const [files, setFiles] = useState<File[]>([]);
   const [error, setError] = useState<string | null>(null);
   const formik = useFormik({
     initialValues: { body: "" },
@@ -258,8 +264,18 @@ function ReplyBox({ id, resolved }: { id: string; resolved: boolean }) {
     onSubmit: (v, h) => {
       setError(null);
       send.mutate(
-        { body: v.body.trim() },
-        { onSuccess: () => h.resetForm(), onError: (err) => setError(publicErrorMessage(err)) },
+        { body: v.body.trim(), files: limits ? files : [] },
+        {
+          onSuccess: () => {
+            h.resetForm();
+            setFiles([]);
+          },
+          // Text and files stay, so nothing is lost.
+          onError: (err) => {
+            setError(publicErrorMessage(err));
+            if (err instanceof ApiError && err.status === 403) refreshMe();
+          },
+        },
       );
     },
   });
@@ -273,13 +289,20 @@ function ReplyBox({ id, resolved }: { id: string; resolved: boolean }) {
           error={fieldError(formik, "body")}
           hint={resolved ? "Replying reopens this ticket so our team sees it." : undefined}
         >
-          <Textarea
-            id="pr-body"
-            rows={4}
-            maxLength={10000}
-            placeholder="Write your reply…"
-            {...bind(formik, "body")}
-          />
+          <PortalFilePicker
+            limits={limits}
+            files={files}
+            onChange={setFiles}
+            disabled={send.isPending}
+          >
+            <Textarea
+              id="pr-body"
+              rows={4}
+              maxLength={10000}
+              placeholder="Write your reply…"
+              {...bind(formik, "body")}
+            />
+          </PortalFilePicker>
         </Field>
         {error && (
           <p role="alert" className="text-sm text-danger">

@@ -1,14 +1,26 @@
 "use client";
 
-import { Building2, Search, SlidersHorizontal, X } from "lucide-react";
+import { Building2, Search, Siren, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 
 import { CompanyPicker } from "@/components/companies/company-picker";
 import { PRIORITIES, PRIORITY_LABEL } from "@/components/tickets/badges";
 import { MenuItem, Popover } from "@/components/ui/overlay";
 import { Button, Card, Input, Select } from "@/components/ui/primitives";
-import { IMPORT_SOURCES, type TicketFilters } from "@/lib/api/ticket-filters";
+import {
+  ATTENTION_FILTER_KEYS,
+  IMPORT_SOURCES,
+  TRIAGE_FILTER_KEYS,
+  type TicketFilters,
+} from "@/lib/api/ticket-filters";
+import {
+  TRIAGE_EMOTIONS,
+  TRIAGE_SENTIMENTS,
+  TRIAGE_URGENCIES,
+  type TriageIntent,
+} from "@/lib/api/triage-types";
 import type { Priority } from "@/lib/api/types";
+import { COMPLEXITY_LABEL, SLA_RISK_LABEL, emotionLabel, intentLabel } from "@/lib/triage";
 
 export const SORTS = [
   ["priority", "Priority"],
@@ -26,6 +38,47 @@ export const SCOPES = [
 
 type SetFilters = (patch: Record<string, string | null>) => void;
 
+/** What the AI Triage filters need to name things. Passed only when AI Triage is available. */
+export interface TriageFilterData {
+  intents: TriageIntent[];
+  types: { id: string; name: string }[];
+}
+
+const TRIAGE_STATE_LABEL = {
+  none: "Not triaged",
+  pending: "Triaging",
+  done: "Triaged",
+  failed: "Triage failed",
+  held: "Waiting",
+} as const;
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+const TRIAGE_CHIP_LABEL: Record<string, (v: string, d?: TriageFilterData) => string> = {
+  ai_intent: (v, d) => `Intent: ${intentLabel(v, d?.intents)}`,
+  topic: (v) => `Topic: ${v}`,
+  ai_urgency: (v) => `AI urgency: ${cap(v)}`,
+  sentiment: (v) => `Sentiment: ${cap(v)}`,
+  emotion: (v) => `Emotion: ${emotionLabel(v)}`,
+  language: (v) => `Language: ${v}`,
+  triage_state: (v) => TRIAGE_STATE_LABEL[v as keyof typeof TRIAGE_STATE_LABEL] ?? v,
+  type_id: (v, d) => `Type: ${d?.types.find((t) => t.id === v)?.name ?? "Type"}`,
+  complexity: (v) => `Complexity: ${COMPLEXITY_LABEL[v] ?? v}`,
+};
+
+const SPAM_STATE_LABEL: Record<string, string> = {
+  none: "Not spam",
+  suspected: "Spam?",
+  confirmed: "Marked as spam",
+  cleared: "Cleared as not spam",
+};
+
+const ATTENTION_CHIP_LABEL: Record<string, (v: string) => string> = {
+  escalated: () => "Escalated",
+  spam_state: (v) => SPAM_STATE_LABEL[v] ?? v,
+  sla_risk: (v) => `SLA risk: ${SLA_RISK_LABEL[v] ?? v}`,
+};
+
 interface Chip {
   key: string;
   label: string;
@@ -36,6 +89,7 @@ export function activeChips(
   filters: TicketFilters,
   teamName?: string,
   companyName?: string,
+  triage?: TriageFilterData,
 ): Chip[] {
   const chips: Chip[] = [];
   if (filters.scope && filters.scope !== "everyone") {
@@ -70,6 +124,14 @@ export function activeChips(
       clear: { company_id: null },
     });
   }
+  for (const k of ATTENTION_FILTER_KEYS) {
+    const v = filters[k];
+    if (v) chips.push({ key: k, label: ATTENTION_CHIP_LABEL[k]!(v), clear: { [k]: null } });
+  }
+  for (const k of TRIAGE_FILTER_KEYS) {
+    const v = filters[k];
+    if (v) chips.push({ key: k, label: TRIAGE_CHIP_LABEL[k]!(v, triage), clear: { [k]: null } });
+  }
   if (filters.q) chips.push({ key: "q", label: `“${filters.q}”`, clear: { q: null } });
   return chips;
 }
@@ -83,6 +145,7 @@ export function FilterBar({
   onClearSearch,
   onClearAll,
   set,
+  triage,
 }: {
   filters: TicketFilters;
   teams?: { id: string; name: string }[];
@@ -92,6 +155,8 @@ export function FilterBar({
   onClearSearch: () => void;
   onClearAll: () => void;
   set: SetFilters;
+  /** Present only when AI Triage is available: adds the AI filters. */
+  triage?: TriageFilterData;
 }) {
   const [showFilters, setShowFilters] = useState(false);
 
@@ -140,12 +205,16 @@ export function FilterBar({
 
         <div className="hidden items-center gap-2 lg:flex">
           <FilterSelects filters={filters} set={set} teams={teams} />
+          <AttentionFilters filters={filters} set={set} />
+          {triage && <TriageFilters filters={filters} set={set} data={triage} />}
         </div>
       </div>
 
       {showFilters && (
         <div id="ticket-filters" className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:hidden">
           <FilterSelects filters={filters} set={set} teams={teams} stacked />
+          <AttentionFilters filters={filters} set={set} stacked />
+          {triage && <TriageFilters filters={filters} set={set} data={triage} stacked />}
         </div>
       )}
 
@@ -292,5 +361,206 @@ function FilterSelects({
         ))}
       </Select>
     </>
+  );
+}
+
+/**
+ * Escalated, spam and SLA risk. They don't need Cevanos, so they are always there. Confirmed spam
+ * is hidden from the list unless asked for, so "Marked as spam" is how people find and restore it.
+ */
+function AttentionFilters({
+  filters,
+  set,
+  stacked,
+}: {
+  filters: TicketFilters;
+  set: SetFilters;
+  stacked?: boolean;
+}) {
+  const active = ATTENTION_FILTER_KEYS.filter((k) => filters[k]).length;
+  const pick = (
+    key: (typeof ATTENTION_FILTER_KEYS)[number],
+    label: string,
+    all: string,
+    options: [string, string][],
+  ) => (
+    <Select
+      aria-label={label}
+      value={filters[key] ?? ""}
+      onChange={(e) => set({ [key]: e.target.value || null })}
+    >
+      <option value="">{all}</option>
+      {options.map(([v, l]) => (
+        <option key={v} value={v}>
+          {l}
+        </option>
+      ))}
+    </Select>
+  );
+  return (
+    <Popover
+      align="left"
+      trigger={({ props }) => (
+        <Button
+          variant="outline"
+          className={stacked ? "w-full justify-start" : undefined}
+          aria-label="Attention filters"
+          {...props}
+        >
+          <Siren className="size-4" aria-hidden />
+          Attention{active > 0 ? ` (${active})` : ""}
+        </Button>
+      )}
+      className="w-72 p-3"
+    >
+      {() => (
+        <div className="space-y-2">
+          {pick("escalated", "Escalation", "Escalated or not", [["true", "Escalated only"]])}
+          {pick("sla_risk", "SLA risk", "Any SLA risk", [
+            ["high", "High"],
+            ["medium", "Medium"],
+            ["low", "Low"],
+          ])}
+          {pick("spam_state", "Spam", "Hide marked spam", [
+            ["suspected", "Spam? (AI suggestion)"],
+            ["confirmed", "Marked as spam"],
+            ["cleared", "Cleared as not spam"],
+          ])}
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+/** The AI Triage filters, in one popover. Each takes one value; "All" clears it. */
+function TriageFilters({
+  filters,
+  set,
+  data,
+  stacked,
+}: {
+  filters: TicketFilters;
+  set: SetFilters;
+  data: TriageFilterData;
+  stacked?: boolean;
+}) {
+  const active = TRIAGE_FILTER_KEYS.filter((k) => filters[k]).length;
+  const one = (
+    key: (typeof TRIAGE_FILTER_KEYS)[number],
+    label: string,
+    all: string,
+    options: [string, string][],
+  ) => (
+    <Select
+      aria-label={label}
+      value={filters[key] ?? ""}
+      onChange={(e) => set({ [key]: e.target.value || null })}
+    >
+      <option value="">{all}</option>
+      {options.map(([v, l]) => (
+        <option key={v} value={v}>
+          {l}
+        </option>
+      ))}
+    </Select>
+  );
+  return (
+    <Popover
+      align="left"
+      trigger={({ props }) => (
+        <Button
+          variant="outline"
+          className={stacked ? "w-full justify-start" : undefined}
+          aria-label="AI Triage filters"
+          {...props}
+        >
+          <Sparkles className="size-4" aria-hidden />
+          AI Triage{active > 0 ? ` (${active})` : ""}
+        </Button>
+      )}
+      className="w-80 p-3"
+    >
+      {() => (
+        <div className="space-y-2">
+          {one(
+            "ai_intent",
+            "Intent",
+            "Any intent",
+            data.intents.map((i) => [i.key, i.label]),
+          )}
+          {one(
+            "ai_urgency",
+            "AI urgency",
+            "Any AI urgency",
+            TRIAGE_URGENCIES.map((u) => [u, cap(u)]),
+          )}
+          {one(
+            "sentiment",
+            "Sentiment",
+            "Any sentiment",
+            TRIAGE_SENTIMENTS.map((s) => [s, cap(s)]),
+          )}
+          {one(
+            "emotion",
+            "Emotion",
+            "Any emotion",
+            TRIAGE_EMOTIONS.map((e) => [e, emotionLabel(e)]),
+          )}
+          {one(
+            "type_id",
+            "Type",
+            "Any type",
+            data.types.map((t) => [t.id, t.name]),
+          )}
+          {one("complexity", "Complexity", "Any complexity", Object.entries(COMPLEXITY_LABEL))}
+          {one(
+            "triage_state",
+            "Triage state",
+            "Any triage state",
+            Object.entries(TRIAGE_STATE_LABEL),
+          )}
+          <TextFilter
+            label="Topic"
+            value={filters.topic ?? ""}
+            onCommit={(v) => set({ topic: v || null })}
+          />
+          <TextFilter
+            label="Language (e.g. en, pt-BR)"
+            value={filters.language ?? ""}
+            onCommit={(v) => set({ language: v || null })}
+          />
+        </div>
+      )}
+    </Popover>
+  );
+}
+
+/** A text filter that reaches the URL on Enter or when the box loses focus. */
+function TextFilter({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: string;
+  onCommit: (v: string) => void;
+}) {
+  const [text, setText] = useState(value);
+  const commit = () => text.trim() !== value && onCommit(text.trim());
+  return (
+    <Input
+      aria-label={label}
+      placeholder={label}
+      value={text}
+      maxLength={100}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+    />
   );
 }

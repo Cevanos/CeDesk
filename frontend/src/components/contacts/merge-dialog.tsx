@@ -41,11 +41,14 @@ export function MergeDialog({
   survivorName,
   open,
   onClose,
+  initialSearch = "",
 }: {
   survivorId: string;
   survivorName: string;
   open: boolean;
   onClose: () => void;
+  /** Fills the search box (e.g. the address another customer already has). */
+  initialSearch?: string;
 }) {
   return (
     <Dialog
@@ -55,7 +58,14 @@ export function MergeDialog({
       description={`${survivorName} keeps its name and email. The duplicate is deleted after its tickets, notes, ratings and addresses move over.`}
       className="sm:max-w-xl"
     >
-      {open && <MergeSteps survivorId={survivorId} survivorName={survivorName} onClose={onClose} />}
+      {open && (
+        <MergeSteps
+          survivorId={survivorId}
+          survivorName={survivorName}
+          onClose={onClose}
+          initialSearch={initialSearch}
+        />
+      )}
     </Dialog>
   );
 }
@@ -64,13 +74,15 @@ function MergeSteps({
   survivorId,
   survivorName,
   onClose,
+  initialSearch,
 }: {
   survivorId: string;
   survivorName: string;
   onClose: () => void;
+  initialSearch: string;
 }) {
   const formik = useFormik({
-    initialValues: { search: "", sure: false },
+    initialValues: { search: initialSearch, sure: false },
     validationSchema: yup.object({
       search: yup.string().trim().min(2, "Type at least 2 characters."),
       sure: yup.boolean().oneOf([true], "Confirm that you understand this can't be undone."),

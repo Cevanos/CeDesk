@@ -12,7 +12,7 @@ import { InfiniteScroll } from "@/components/ui/infinite-scroll";
 import { Badge, Button, Card, EmptyState, Select, Skeleton } from "@/components/ui/primitives";
 import { formatWhen, outcomeLabel, TicketPicker } from "@/components/workspace/automation-test";
 import { LoadError } from "@/components/workspace/list-shared";
-import { EVENT_LABEL } from "@/components/workspace/rules-view";
+import { RULE_EVENT_LABEL } from "@/components/workspace/rules-view";
 import {
   useAutomationCatalog,
   useAutomationAccess,
@@ -22,7 +22,14 @@ import {
   useRules,
   useTicketRuleChecks,
 } from "@/hooks/use-workspace";
-import type { AutomationRun, RuleCheck, RunFilters, RunState } from "@/lib/api/automation-types";
+import type {
+  AutomationRun,
+  EmailStatus,
+  RuleCheck,
+  RunEmail,
+  RunFilters,
+  RunState,
+} from "@/lib/api/automation-types";
 import { ApiError } from "@/lib/api/client";
 import type { TicketSummary } from "@/lib/api/types";
 
@@ -67,7 +74,46 @@ const CONDITION_LABEL: Record<string, string> = {
   time_since: "Time since reply",
   snoozed: "Snoozed",
   has_followers: "Followers",
+  last_reply_by: "Our last reply by",
+  rule_ran: "Another timer rule",
 };
+
+const EMAIL_STATUS: Record<EmailStatus, { label: string; tone: "primary" | "success" | "danger" }> =
+  {
+    pending: { label: "Queued", tone: "primary" },
+    sent: { label: "Sent", tone: "success" },
+    failed: { label: "Failed", tone: "danger" },
+    bounced: { label: "Bounced", tone: "danger" },
+  };
+
+function EmailRow({ email }: { email: RunEmail }) {
+  const s = EMAIL_STATUS[email.status] ?? { label: email.status, tone: "primary" as const };
+  const detail =
+    email.status === "failed"
+      ? email.error
+      : email.status === "bounced"
+        ? [email.bounce_status, email.bounce_reason].filter(Boolean).join(": ")
+        : null;
+  return (
+    <li className="space-y-0.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <Badge tone={s.tone}>{s.label}</Badge>
+        {email.status === "pending" && email.attempts > 0 && (
+          <span className="text-xs text-muted-foreground">
+            Retrying (tried {email.attempts} {email.attempts === 1 ? "time" : "times"})
+          </span>
+        )}
+        {email.status === "sent" && email.sent_at && (
+          <span className="text-xs text-muted-foreground">{formatWhen(email.sent_at)}</span>
+        )}
+        {email.status === "bounced" && email.bounced_at && (
+          <span className="text-xs text-muted-foreground">{formatWhen(email.bounced_at)}</span>
+        )}
+      </div>
+      {detail && <p className="text-xs text-danger">{detail}</p>}
+    </li>
+  );
+}
 
 /** Filters live in the URL, so a rule's or ticket's "Run log" link arrives pre-filtered. */
 function useRunFilters() {
@@ -103,7 +149,7 @@ export function AutomationLogView() {
 
   const triggerLabel = useMemo(() => {
     const map = new Map(catalog.data?.triggers.map((t) => [t.event, t.label]));
-    return (t: string) => map.get(t) ?? EVENT_LABEL[t as keyof typeof EVENT_LABEL] ?? t;
+    return (t: string) => map.get(t) ?? RULE_EVENT_LABEL[t as keyof typeof RULE_EVENT_LABEL] ?? t;
   }, [catalog.data]);
 
   const triggerOptions = [
@@ -402,6 +448,12 @@ function RunDetail({
             {run.error}
           </p>
         )}
+        {run.anchor_at && (
+          <p>
+            <span className="text-muted-foreground">Counted from: </span>
+            <span className="font-medium">{formatWhen(run.anchor_at)}</span>
+          </p>
+        )}
         <p className="text-xs text-muted-foreground">
           Loop depth {run.depth}
           {run.flow_version ? ` · Version ${run.flow_version}` : ""}
@@ -442,6 +494,20 @@ function RunDetail({
               </p>
             )}
           </div>
+        )}
+
+        {run.emails && run.emails.length > 0 && (
+          <section aria-label="Emails">
+            <h3 className="mb-1 text-[13px] font-semibold">Emails</h3>
+            <ul className="space-y-2">
+              {run.emails.map((e) => (
+                <EmailRow key={e.message_id} email={e} />
+              ))}
+            </ul>
+            <p className="mt-1 text-xs text-muted-foreground">
+              A failed or bounced email is never sent again by the rule.
+            </p>
+          </section>
         )}
 
         <section aria-label="Steps">
