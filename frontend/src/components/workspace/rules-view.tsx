@@ -31,8 +31,11 @@ import { RuleTestDrawer } from "@/components/workspace/automation-test";
 import {
   AUTOMATION_ACTION_KINDS,
   AUTOMATION_CONDITION_KINDS,
-  automationActionKinds,
-  automationConditionKinds,
+  RULE_ONLY_ACTION_KINDS,
+  TRIAGE2_CONDITION_KINDS,
+  TRIAGE_CONDITION_KINDS,
+  ruleActionKinds,
+  ruleConditionKinds,
   ItemBuilder,
   summarize,
   type Item,
@@ -46,6 +49,8 @@ import {
   ReorderButtons,
 } from "@/components/workspace/list-shared";
 import { ReplayDialog } from "@/components/workspace/replay-dialog";
+import { RuleSuggestions } from "@/components/workspace/rule-suggestions";
+import { useAiFeature } from "@/hooks/ai/feature";
 import { useContactFields } from "@/hooks/use-contacts";
 import {
   callsWebhook,
@@ -55,19 +60,48 @@ import {
   useRules,
   useSaveRule,
 } from "@/hooks/use-workspace";
-import type { Rule, RuleEvent } from "@/lib/api/types";
+import type { Rule, RuleEvent, RuleTimer, TimerSince, TimerUnit } from "@/lib/api/types";
+import {
+  DEFAULT_TIMER,
+  describeTimer,
+  SINCE_OPTIONS,
+  timerMinutes,
+  timerWait,
+  UNIT_OPTIONS,
+  validateWait,
+} from "@/lib/automation/timer";
 import { bind, fieldError, useFormik } from "@/lib/forms";
 
-export const EVENT_LABEL: Record<RuleEvent, string> = {
+/** Events a workflow can start from. `time_passed` is for rules only, so it is not here. */
+export const EVENT_LABEL: Record<Exclude<RuleEvent, "time_passed" | "ai_triaged">, string> = {
   created: "When a ticket is created",
   customer_replied: "When the customer replies",
   sla_breached: "When the SLA is breached",
   snooze_ended: "When a snooze ends",
 };
-const EVENT_OPTIONS = (Object.keys(EVENT_LABEL) as RuleEvent[]).map((v) => ({
-  value: v,
-  label: EVENT_LABEL[v],
-}));
+/** Events a rule can run on. `ai_triaged` is for rules only: not in workflows or the sandbox. */
+export const RULE_EVENT_LABEL: Record<RuleEvent, string> = {
+  ...EVENT_LABEL,
+  time_passed: "When time has passed",
+  ai_triaged: "When AI Triage finishes",
+};
+/** The "When" choices. AI Triage's event is offered only when it is available (or already chosen). */
+const eventOptions = (triage: boolean, current: RuleEvent) =>
+  (Object.keys(RULE_EVENT_LABEL) as RuleEvent[])
+    .filter((v) => v !== "ai_triaged" || triage || current === "ai_triaged")
+    .map((v) => ({ value: v, label: RULE_EVENT_LABEL[v] }));
+
+/** "Counts replies from 12 Dec, 10:30" */
+export function activeSinceText(iso: string | null | undefined) {
+  if (!iso) return null;
+  const when = new Date(iso).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `Counts replies from ${when}`;
+}
 
 const DEFAULT_PER_HOUR = 1000;
 const DEFAULT_PER_DAY = 10000;
@@ -81,9 +115,17 @@ export function RulesView() {
   const toggle = useSaveRule();
   const access = useAutomationAccess();
   const { ask, dialog } = useConfirm();
-  const [editing, setEditing] = useState<Rule | "new" | Partial<Rule> | null>(null);
+  const [editingState, setEditingState] = useState<Rule | "new" | Partial<Rule> | null>(null);
   const [testing, setTesting] = useState<Rule | null>(null);
   const [replaying, setReplaying] = useState<Rule | null>(null);
+  // A suggested rule that was just accepted opens in the editor once the list has it.
+  const [openAfterAccept, setOpenAfterAccept] = useState<string | null>(null);
+  const accepted = openAfterAccept ? rules.data?.find((r) => r.id === openAfterAccept) : undefined;
+  const editing = editingState ?? accepted ?? null;
+  const setEditing = (v: Rule | "new" | Partial<Rule> | null) => {
+    setEditingState(v);
+    setOpenAfterAccept(null);
+  };
 
   const move = (i: number, dir: -1 | 1) => {
     const ids = movedIds(
@@ -100,8 +142,8 @@ export function RulesView() {
       <div className="mb-4 flex items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
           Rules run by themselves, top to bottom, when a ticket is created, the customer replies,
-          its SLA is breached or a snooze ends. Agent edits never run rules. Tickets show a grey
-          “Rule applied” line. For steps with waits, try{" "}
+          its SLA is breached, a snooze ends or time has passed. Agent edits never run rules.
+          Tickets show a grey “Rule applied” line. For steps with waits, try{" "}
           <Link href="/settings/workflows" className="font-medium text-primary-ink hover:underline">
             Workflows
           </Link>
@@ -111,6 +153,8 @@ export function RulesView() {
           <Plus className="size-4" /> Add rule
         </Button>
       </div>
+
+      <RuleSuggestions onAccepted={setOpenAfterAccept} />
 
       <RuleFromText onOpenEditor={(r) => setEditing({ ...r, id: undefined } as Partial<Rule>)} />
 
@@ -147,17 +191,38 @@ export function RulesView() {
                         </Badge>
                       </div>
                       <div className="text-xs text-muted-foreground">
-                        {EVENT_LABEL[r.event] ?? r.event} ·{" "}
+                        {r.event === "time_passed" && r.timer
+                          ? `When time has passed: ${describeTimer(r.timer)}`
+                          : (RULE_EVENT_LABEL[r.event] ?? r.event)}{" "}
+                        ·{" "}
                         {r.conditions
                           .map((c) =>
-                            summarize(c as Item, AUTOMATION_CONDITION_KINDS, contactFields),
+                            summarize(
+                              c as Item,
+                              [
+                                ...AUTOMATION_CONDITION_KINDS,
+                                ...TRIAGE_CONDITION_KINDS,
+                                ...TRIAGE2_CONDITION_KINDS,
+                              ],
+                              contactFields,
+                            ),
                           )
                           .join(" and ")}{" "}
                         →{" "}
                         {r.actions
-                          .map((a) => summarize(a as Item, AUTOMATION_ACTION_KINDS))
+                          .map((a) =>
+                            summarize(a as Item, [
+                              ...AUTOMATION_ACTION_KINDS,
+                              ...RULE_ONLY_ACTION_KINDS,
+                            ]),
+                          )
                           .join(", ")}
                       </div>
+                      {r.event === "time_passed" && activeSinceText(r.active_since) && (
+                        <div className="text-xs text-muted-foreground">
+                          {activeSinceText(r.active_since)}
+                        </div>
+                      )}
                       {locked && (
                         <p className="mt-1 flex items-center gap-1 text-xs text-muted-foreground">
                           <Lock className="size-3" aria-hidden /> {WEBHOOK_LOCKED}
@@ -296,9 +361,76 @@ const limit = (text: string, min: number, max: number): number | undefined | "ba
   return Number.isInteger(n) && n >= min && n <= max ? n : "bad";
 };
 
+function timerOf(since: TimerSince, wait: string, unit: TimerUnit): RuleTimer {
+  return { since, unit, minutes: timerMinutes(Number(wait), unit) };
+}
+
+function TimerBox({
+  since,
+  wait,
+  unit,
+  error,
+  preview,
+  activeSince,
+  onChange,
+}: {
+  since: TimerSince;
+  wait: string;
+  unit: TimerUnit;
+  error?: string;
+  preview: string | null;
+  activeSince?: string | null;
+  onChange: (key: "timer_since" | "timer_wait" | "timer_unit", value: string) => void;
+}) {
+  return (
+    <fieldset className="space-y-3 rounded-lg border border-border bg-surface-2 p-3">
+      <legend className="px-1 text-[13px] font-medium text-foreground-2">Timer</legend>
+      <Field label="Count from" htmlFor="r-timer-since">
+        <Select
+          id="r-timer-since"
+          value={since}
+          options={SINCE_OPTIONS}
+          onChange={(e) => onChange("timer_since", e.target.value)}
+        />
+      </Field>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="Wait" htmlFor="r-timer-wait" error={error}>
+          <Input
+            id="r-timer-wait"
+            type="number"
+            min={1}
+            step={1}
+            value={wait}
+            onChange={(e) => onChange("timer_wait", e.target.value)}
+          />
+        </Field>
+        <Field label="Unit" htmlFor="r-timer-unit">
+          <Select
+            id="r-timer-unit"
+            value={unit}
+            options={UNIT_OPTIONS}
+            onChange={(e) => onChange("timer_unit", e.target.value)}
+          />
+        </Field>
+      </div>
+      {preview && (
+        <p className="text-sm text-foreground-2">
+          Runs <span className="font-medium">{preview}</span>.
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        It only counts moments from when the rule is switched on, so older tickets are not touched.
+        {activeSince ? ` ${activeSinceText(activeSince)}.` : ""} A reminder email it sends does not
+        restart the timer. If the agent replies again, a new timer starts.
+      </p>
+    </fieldset>
+  );
+}
+
 function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void }) {
   const save = useSaveRule();
   const access = useAutomationAccess();
+  const triageOn = useAiFeature("triage").usable;
   const [srv, setSrv] = useState<Record<string, string>>({});
   const [testOpen, setTestOpen] = useState(false);
   const [replayOpen, setReplayOpen] = useState(false);
@@ -312,10 +444,17 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
       actions: ((rule?.actions as Item[] | undefined) ?? []) as Item[],
       max_runs_per_hour: rule?.max_runs_per_hour?.toString() ?? "",
       max_runs_per_day: rule?.max_runs_per_day?.toString() ?? "",
+      timer_since: (rule?.timer?.since ?? DEFAULT_TIMER.since) as TimerSince,
+      timer_wait: String(rule?.timer ? timerWait(rule.timer) : 1),
+      timer_unit: (rule?.timer?.unit ?? DEFAULT_TIMER.unit) as TimerUnit,
     },
     validate: (v) => {
       const next: Record<string, string> = {};
       if (!v.name.trim()) next.name = "Enter a name";
+      if (v.event === "time_passed") {
+        const bad = validateWait(v.timer_wait, v.timer_unit);
+        if (bad) next.timer = bad;
+      }
       if (v.conditions.length === 0) next.conditions = "Add at least one condition";
       if (v.actions.length === 0) next.actions = "Add at least one action";
       const hour = limit(v.max_runs_per_hour, 1, 100_000);
@@ -341,6 +480,12 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
           id: rule?.id,
           name: v.name.trim(),
           event: v.event,
+          // Leaving "time passed" drops the timer; the backend would refuse a stray one.
+          ...(v.event === "time_passed"
+            ? { timer: timerOf(v.timer_since, v.timer_wait, v.timer_unit) }
+            : rule?.timer
+              ? { timer: null }
+              : {}),
           enabled: v.enabled,
           conditions: v.conditions,
           actions: v.actions,
@@ -352,12 +497,23 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
             toast.success("Rule saved");
             onClose();
           },
-          onError: (err) => setSrv(fieldErrors(err)),
+          onError: (err) => {
+            const e = fieldErrors(err);
+            // A timer error is shown in the Timer box, so it is not repeated at the bottom.
+            const others = Object.keys(e).filter((k) => k !== "_form" && !k.startsWith("timer"));
+            if (others.length === 0 && Object.keys(e).some((k) => k.startsWith("timer"))) {
+              delete e._form;
+            }
+            setSrv(e);
+          },
         },
       );
     },
   });
   const { name, event, enabled, conditions, actions } = form.values;
+  const { timer_since, timer_wait, timer_unit } = form.values;
+  const timer: RuleTimer | null =
+    event === "time_passed" ? timerOf(timer_since, timer_wait, timer_unit) : null;
   const perHour = form.values.max_runs_per_hour;
   const perDay = form.values.max_runs_per_day;
   const setConditions = (next: Item[] | ((cs: Item[]) => Item[])) =>
@@ -368,6 +524,9 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
   const setActions = (next: Item[] | ((cs: Item[]) => Item[])) =>
     form.setFieldValue("actions", typeof next === "function" ? next(form.values.actions) : next);
   const errs = (k: string) => fieldError(form, k) ?? srv[k];
+  const timerError =
+    errs("timer") ?? errs("timer.since") ?? errs("timer.minutes") ?? errs("timer.unit");
+  const draftTimer = timer && validateWait(timer_wait, timer_unit) === null ? timer : null;
 
   // Someone without `manage_access` may look at a webhook rule but not change it.
   const readOnly = callsWebhook(actions) && !access.manageAccess;
@@ -390,10 +549,24 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
           <Select
             id="r-event"
             value={event}
-            options={EVENT_OPTIONS}
+            options={eventOptions(triageOn, event)}
             onChange={(e) => {
               const next = e.target.value as RuleEvent;
               form.setFieldValue("event", next);
+              // A new timer starts from the defaults; one that was there is cleared by the save.
+              if (next === "time_passed" && event !== "time_passed" && !rule?.timer) {
+                form.setFieldValue("timer_since", DEFAULT_TIMER.since);
+                form.setFieldValue("timer_wait", "1");
+                form.setFieldValue("timer_unit", DEFAULT_TIMER.unit);
+              }
+              if (next !== "time_passed") {
+                setConditions((cs) => cs.filter((c) => c.kind !== "rule_ran"));
+              }
+              // The AI's answer doesn't exist yet when a ticket is created, so those conditions go.
+              if (next === "created" && conditions.some((c) => String(c.kind).startsWith("ai_"))) {
+                setConditions((cs) => cs.filter((c) => !String(c.kind).startsWith("ai_")));
+                toast.info("AI conditions were removed: a new ticket has not been triaged yet.");
+              }
               // "SLA is …" makes no sense on a brand new ticket, so drop it.
               if (next === "created" && conditions.some((c) => c.kind === "sla_in")) {
                 setConditions((cs) => cs.filter((c) => c.kind !== "sla_in"));
@@ -408,12 +581,24 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
             </p>
           )}
         </Field>
+        {event === "time_passed" && (
+          <TimerBox
+            since={timer_since}
+            wait={timer_wait}
+            unit={timer_unit}
+            error={timerError}
+            preview={draftTimer ? describeTimer(draftTimer) : null}
+            activeSince={rule?.active_since}
+            onChange={(k, v) => form.setFieldValue(k, v)}
+          />
+        )}
         <ItemBuilder
           title="Conditions (all must match)"
           addLabel="Add condition"
-          kinds={automationConditionKinds(event)}
+          kinds={ruleConditionKinds(event, triageOn, conditions)}
           items={conditions}
           onChange={setConditions}
+          scope={{ ruleId: rule?.id, since: timer_since }}
         />
         {errs("conditions") && (
           <p role="alert" className="text-xs text-danger">
@@ -423,7 +608,7 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
         <ItemBuilder
           title="Actions (run in order)"
           addLabel="Add action"
-          kinds={automationActionKinds(access.manageAccess)}
+          kinds={ruleActionKinds(access.manageAccess)}
           items={actions}
           onChange={setActions}
         />
@@ -518,7 +703,13 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
           title={name.trim() || "Draft rule"}
           target={{
             kind: "draft",
-            draft: { name: name.trim() || "Draft", event, conditions, actions },
+            draft: {
+              name: name.trim() || "Draft",
+              event,
+              conditions,
+              actions,
+              ...(draftTimer ? { timer: draftTimer } : {}),
+            },
           }}
           onClose={() => setReplayOpen(false)}
         />
@@ -528,7 +719,13 @@ function RuleForm({ rule, onClose }: { rule: Rule | null; onClose: () => void })
           open
           onClose={() => setTestOpen(false)}
           title={name.trim() || "Draft rule"}
-          draft={{ name: name.trim() || "Draft", event, conditions, actions }}
+          draft={{
+            name: name.trim() || "Draft",
+            event,
+            conditions,
+            actions,
+            ...(draftTimer ? { timer: draftTimer } : {}),
+          }}
         />
       )}
     </form>

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { publicErrorMessage, publicFieldError } from "@/components/public/errors";
+import { PortalFilePicker } from "@/components/public/portal-file-picker";
 import { PortalSignIn } from "@/components/public/portal-signin";
 import {
   TypeFields,
@@ -27,11 +28,14 @@ import { usePortalLiveUpdates } from "@/hooks/use-live-stream";
 import {
   isUnauthorized,
   useCreatePortalTicket,
+  usePortalFileLimits,
   usePortalSignOut,
   usePortalTicketTypes,
   usePortalTickets,
+  useRefreshPortalMe,
   useWorkspaceSlug,
 } from "@/hooks/use-portal";
+import { ApiError } from "@/lib/api/client";
 import { bind, bindSelect, fieldError, useFormik, yup, yupValidate } from "@/lib/forms";
 import { cn, timeAgo } from "@/lib/utils";
 
@@ -155,6 +159,9 @@ function NewTicketForm({ onDone }: { onDone: () => void }) {
   const ws = useWorkspaceSlug();
   const types = usePortalTicketTypes(ws);
   const create = useCreatePortalTicket(ws);
+  const limits = usePortalFileLimits();
+  const refreshMe = useRefreshPortalMe();
+  const [files, setFiles] = useState<File[]>([]);
   const [sent, setSent] = useState(false);
   const [formError, setFormError] = useState("");
   const fieldsOf = (typeId: string) => (types.data ?? []).find((t) => t.id === typeId)?.fields ?? [];
@@ -181,6 +188,7 @@ function NewTicketForm({ onDone }: { onDone: () => void }) {
           ...(v.type_id
             ? { type_id: v.type_id, fields: fieldsPayload(fieldsOf(v.type_id), v.fields) }
             : {}),
+          files: limits ? files : [],
         },
         {
           onSuccess: () => setSent(true),
@@ -188,6 +196,7 @@ function NewTicketForm({ onDone }: { onDone: () => void }) {
             const m = publicFieldError(err, "message");
             if (m) helpers.setFieldError("description", m);
             else setFormError(publicErrorMessage(err));
+            if (err instanceof ApiError && err.status === 403) refreshMe();
           },
         },
       );
@@ -240,7 +249,14 @@ function NewTicketForm({ onDone }: { onDone: () => void }) {
           onChange={(k, v) => void formik.setFieldValue(`fields.${k}`, v)}
         />
         <Field label="How can we help?" htmlFor="pt-desc" error={fieldError(formik, "description")}>
-          <Textarea id="pt-desc" rows={5} maxLength={10000} {...bind(formik, "description")} />
+          <PortalFilePicker
+            limits={limits}
+            files={files}
+            onChange={setFiles}
+            disabled={create.isPending}
+          >
+            <Textarea id="pt-desc" rows={5} maxLength={10000} {...bind(formik, "description")} />
+          </PortalFilePicker>
         </Field>
         {formError && (
           <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">

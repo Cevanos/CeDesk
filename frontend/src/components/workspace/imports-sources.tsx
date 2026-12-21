@@ -34,39 +34,16 @@ export const SOURCES: SourceDef[] = [
   {
     id: "zendesk",
     label: "Zendesk",
-    settings: [{ key: "subdomain", label: "Subdomain", hint: "acme for acme.zendesk.com" }],
-    credentials: [
-      { key: "client_id", label: "Client ID" },
-      { key: "client_secret", label: "Client secret" },
-    ],
-    help: "Connect with an OAuth client (recommended) or an agent email and API token. Zendesk retires API tokens on 30 Apr 2027.",
-    authModes: [
-      {
-        id: "oauth",
-        label: "OAuth client (recommended)",
-        credentials: [
-          { key: "client_id", label: "Client ID" },
-          { key: "client_secret", label: "Client secret" },
-        ],
-        help: "Admin Center › Apps and integrations › APIs › OAuth clients › Add OAuth client. Kind: Confidential, scope: read.",
-      },
-      {
-        id: "token",
-        label: "API token",
-        credentials: [
-          { key: "email", label: "Agent email" },
-          { key: "token", label: "API token" },
-        ],
-        help: "An agent email and an API token from Admin Center.",
-      },
-    ],
+    settings: [],
+    credentials: [],
+    help: "Upload a Zendesk export. No OAuth client or API token is needed.",
   },
   {
     id: "freshdesk",
     label: "Freshdesk",
     settings: [{ key: "domain", label: "Domain", hint: "acme for acme.freshdesk.com" }],
-    credentials: [{ key: "api_key", label: "API key" }],
-    help: "The API key from your Freshdesk profile settings.",
+    credentials: [{ key: "api_key", label: "Service account API key" }],
+    help: "Connect with a Freshdesk service account (recommended): create the service account, give it read-only permissions, create its key and paste it here. A person's key works but isn't recommended. Delete the key in Freshdesk when the import is done.",
   },
   {
     id: "gorgias",

@@ -17,6 +17,7 @@ import {
   Skeleton,
 } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
+import { useAiFeature } from "@/hooks/ai/feature";
 import {
   useDeleteTicketType,
   useReorderTicketTypes,
@@ -202,6 +203,7 @@ function TypeForm({ type, onClose }: { type: TicketType | null; onClose: () => v
       );
     },
   });
+  const aiFill = useAiFeature("triage").visible;
   const fields = form.values.fields;
   const setFields = (fn: (f: TicketTypeField[]) => TicketTypeField[]) =>
     form.setFieldValue("fields", fn(form.values.fields));
@@ -290,6 +292,20 @@ function TypeForm({ type, onClose }: { type: TicketType | null; onClose: () => v
                   />{" "}
                   Required
                 </label>
+                {aiFill && (
+                  <label
+                    className="flex items-center gap-1.5 text-sm"
+                    title="AI Triage may suggest a value when this field is empty. It never overwrites a filled field."
+                  >
+                    <input
+                      type="checkbox"
+                      className="size-4 accent-[var(--primary)]"
+                      checked={!!f.ai_fill}
+                      onChange={(e) => patch(i, { ai_fill: e.target.checked })}
+                    />{" "}
+                    AI may fill
+                  </label>
+                )}
                 <button
                   type="button"
                   aria-label="Remove field"

@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   CalendarDays,
@@ -23,6 +24,7 @@ import { toast } from "sonner";
 
 import { ContactCompany } from "@/components/companies/contact-company";
 import { AttributesCard } from "@/components/contacts/attributes-card";
+import { EditEmailDialog } from "@/components/contacts/edit-email-dialog";
 import { MergeDialog } from "@/components/contacts/merge-dialog";
 import { NotesCard } from "@/components/contacts/notes-card";
 import { Timeline } from "@/components/contacts/timeline";
@@ -34,6 +36,7 @@ import { useCurrentUser } from "@/hooks/use-auth";
 import { useContact } from "@/hooks/use-contacts";
 import { useContactTickets, useUpdateContact } from "@/hooks/use-tickets";
 import { ApiError } from "@/lib/api/client";
+import { queryKeys } from "@/lib/api/query-keys";
 import { hasAction } from "@/lib/permissions";
 import { cn, formatDateTime, initials, timeAgo } from "@/lib/utils";
 
@@ -146,7 +149,10 @@ export function CustomerView({ id }: { id: string }) {
   // Phone, company, notes and attributes. Without it (older server) the page is as before.
   const detail = useContact(id).data;
   const [tab, setTab] = useState<"tickets" | "activity">("tickets");
+  const qc = useQueryClient();
   const [merging, setMerging] = useState(false);
+  const [mergeSearch, setMergeSearch] = useState("");
+  const [editingEmail, setEditingEmail] = useState(false);
   const update = useUpdateContact(id);
   const archived = useContactArchive(id);
 
@@ -287,27 +293,58 @@ export function CustomerView({ id }: { id: string }) {
               )}
             >
               {(close) => (
-                <MenuItem
-                  role="menuitem"
-                  onClick={() => {
-                    close();
-                    setMerging(true);
-                  }}
-                >
-                  <GitMerge className="size-4" /> Merge a duplicate into this customer
-                </MenuItem>
+                <>
+                  <MenuItem
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      setEditingEmail(true);
+                    }}
+                  >
+                    <Mail className="size-4" /> Edit email
+                  </MenuItem>
+                  <MenuItem
+                    role="menuitem"
+                    onClick={() => {
+                      close();
+                      setMergeSearch("");
+                      setMerging(true);
+                    }}
+                  >
+                    <GitMerge className="size-4" /> Merge a duplicate into this customer
+                  </MenuItem>
+                </>
               )}
             </Popover>
           )}
         </div>
       </Card>
       {canMerge && (
-        <MergeDialog
-          survivorId={id}
-          survivorName={contact.name}
-          open={merging}
-          onClose={() => setMerging(false)}
-        />
+        <>
+          <MergeDialog
+            survivorId={id}
+            survivorName={contact.name}
+            open={merging}
+            onClose={() => setMerging(false)}
+            initialSearch={mergeSearch}
+          />
+          <EditEmailDialog
+            contactId={id}
+            currentEmail={contact.email}
+            open={editingEmail}
+            onClose={() => setEditingEmail(false)}
+            onMerge={(email) => {
+              setEditingEmail(false);
+              setMergeSearch(email);
+              setMerging(true);
+            }}
+            onReload={() => {
+              setEditingEmail(false);
+              void qc.invalidateQueries({ queryKey: queryKeys.contacts.all });
+              void qc.invalidateQueries({ queryKey: queryKeys.tickets.all });
+            }}
+          />
+        </>
       )}
 
       {detail && (

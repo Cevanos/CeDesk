@@ -8,6 +8,12 @@ export interface Company {
   name: string;
   /** Leaves out erased contacts. */
   member_count: number;
+  /** Web domains (an import fills them). */
+  domains?: string[];
+  /** May end with lines such as "employees: many": source values that didn't fit a field. */
+  description?: string | null;
+  /** Custom values by field key. No API lists the field labels yet, so show the key. */
+  attributes?: Record<string, string | number | boolean | null | (string | number)[]>;
   created_at: string;
   updated_at: string;
 }

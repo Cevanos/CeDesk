@@ -114,6 +114,8 @@ export const ALLOWED_AREAS = new Set([
   "report-schedules",
   "holidays",
   "triage-settings",
+  // AI Triage intents (list, add, edit, delete).
+  "triage",
   "portal-settings",
   // Differentiators: receipts, replays, duplicates/issue (under `tickets`), AI proposals,
   // incidents and the server control center.

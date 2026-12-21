@@ -7,7 +7,9 @@ import { AutonomyTab } from "@/components/ai/settings/autonomy-tab";
 import { GuardrailsTab } from "@/components/ai/settings/guardrails-tab";
 import { LearningTab } from "@/components/ai/settings/learning-tab";
 import { OverviewTab } from "@/components/ai/settings/overview-tab";
+import { TriageTab } from "@/components/ai/settings/triage-tab";
 import { UsageTab } from "@/components/ai/settings/usage-tab";
+import { useAiFeature } from "@/hooks/ai/feature";
 import { cn } from "@/lib/utils";
 
 export const AI_TABS = [
@@ -16,6 +18,7 @@ export const AI_TABS = [
   { id: "guardrails", label: "Guardrails" },
   { id: "autonomy", label: "Autonomy" },
   { id: "learning", label: "Learning" },
+  { id: "triage", label: "Triage" },
 ] as const;
 export type AiTabId = (typeof AI_TABS)[number]["id"];
 
@@ -26,6 +29,9 @@ export function AiSettingsView() {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
+  const triage = useAiFeature("triage");
+  // Triage is drawn unless the server hides it (no access, or not built yet).
+  const tabs = AI_TABS.filter((t) => t.id !== "triage" || triage.visible);
   const tab = parseTab(params.get("tab"));
 
   const select = useCallback(
@@ -46,7 +52,7 @@ export function AiSettingsView() {
         aria-label="AI settings"
         className="flex max-w-full [scrollbar-width:none] overflow-x-auto rounded-xl border border-border bg-surface-2 p-1 sm:inline-flex [&::-webkit-scrollbar]:hidden"
       >
-        {AI_TABS.map((t) => (
+        {tabs.map((t) => (
           <button
             key={t.id}
             id={`ai-tab-${t.id}`}
@@ -72,6 +78,7 @@ export function AiSettingsView() {
         {tab === "guardrails" && <GuardrailsTab />}
         {tab === "autonomy" && <AutonomyTab />}
         {tab === "learning" && <LearningTab />}
+        {tab === "triage" && <TriageTab />}
       </div>
     </div>
   );

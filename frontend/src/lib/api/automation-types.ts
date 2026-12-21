@@ -111,6 +111,18 @@ export interface TicketAfter {
   followers: string[];
 }
 
+export type TimerState = "due" | "not_due" | "ran" | "no_moment" | "before_active" | "ineligible";
+
+/** Present on a rule test only for time-passed rules. */
+export interface RuleTestTimer {
+  state: TimerState;
+  reason: string;
+  /** The timer in words, e.g. "3 minutes after our last reply". */
+  timer: string;
+  anchor_at: string | null;
+  due_at: string | null;
+}
+
 export interface RuleTestResult {
   rule_name: string;
   event: string;
@@ -119,6 +131,7 @@ export interface RuleTestResult {
   actions: { action: AutoItem; would: string | null }[];
   blocked: string | null;
   ticket_after: TicketAfter;
+  timer?: RuleTestTimer | null;
 }
 
 export interface FlowTestStep {
@@ -143,6 +156,19 @@ export interface FlowTestResult {
 
 export type RunState = "done" | "waiting" | "blocked" | "cancelled" | "failed";
 
+export type EmailStatus = "pending" | "sent" | "failed" | "bounced";
+/** One email a rule queued. */
+export interface RunEmail {
+  message_id: string;
+  status: EmailStatus;
+  attempts: number;
+  error: string | null;
+  sent_at: string | null;
+  bounced_at: string | null;
+  bounce_status: string | null;
+  bounce_reason: string | null;
+}
+
 export interface AutomationRun {
   id: string;
   kind: "rule" | "flow";
@@ -164,6 +190,9 @@ export interface AutomationRun {
   created_at: string;
   updated_at: string;
   finished_at: string | null;
+  /** Time-passed runs only: the moment the timer counted from. */
+  anchor_at?: string | null;
+  emails?: RunEmail[];
 }
 
 export interface RunFilters {

@@ -98,6 +98,22 @@ describe("request", () => {
     expect(seen).toEqual({ body: { status: "pending" }, ifMatch: '"v1"' });
   });
 
+  it("passes FormData through without a JSON content type", async () => {
+    let seen: { ct: string | null; name: string | null } | undefined;
+    server.use(
+      http.post(`${URL_BASE}/up`, async ({ request }) => {
+        const f = (await request.formData()).get("files") as File;
+        seen = { ct: request.headers.get("content-type"), name: f.name };
+        return HttpResponse.json({});
+      }),
+    );
+    const fd = new FormData();
+    fd.append("files", new File(["x"], "a.txt"));
+    await request("up", { method: "POST", body: fd });
+    expect(seen?.ct).toMatch(/^multipart\/form-data; boundary=/);
+    expect(seen?.name).toBeTruthy(); // the file part arrived
+  });
+
   it("maps the error envelope", async () => {
     server.use(
       http.post(`${URL_BASE}/tickets`, () =>
