@@ -208,15 +208,30 @@ interface Picking {
   fromHere: (id: string) => void;
 }
 
+/**
+ * A reply or note on an imported ticket whose author has no CeDesk account: the person was an
+ * agent of the old help desk. The import never creates members for them.
+ */
+export function isHistoricalAuthor(m: Message, imported: boolean) {
+  return (
+    imported &&
+    m.author_member_id === null &&
+    !!m.author_name &&
+    (m.kind === "agent" || m.kind === "note")
+  );
+}
+
 function Bubble({
   m,
   mine,
   ticketId,
+  imported = false,
   picking,
 }: {
   m: Message;
   mine: boolean;
   ticketId: string;
+  imported?: boolean;
   picking?: Picking;
 }) {
   const [resending, setResending] = useState(false);
@@ -301,6 +316,11 @@ function Bubble({
             {m.author_name ?? (ai ? "AI assistant" : customer ? "Customer" : "Agent")}
           </span>
           {ai && <Badge tone="primary">AI</Badge>}
+          {isHistoricalAuthor(m, imported) && (
+            <Badge title="This person worked in the old help desk and has no CeDesk account">
+              Historical author
+            </Badge>
+          )}
           {m.sent_by_ai && (
             <span title="Sent by AI">
               {m.ai_action_id ? (
@@ -463,6 +483,7 @@ export function Thread({
           m={m}
           mine={m.author_member_id === myId}
           ticketId={ticket.id}
+          imported={!!ticket.source}
           picking={picking && canPick(m) ? picking : undefined}
         />
       ))}

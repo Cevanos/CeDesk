@@ -18,6 +18,86 @@ export interface TicketFilters {
    * status: `status` is not sent), "false" = leave them out, "" = all.
    */
   waiting?: "true" | "false" | "";
+  /** AI Triage filters: one value each. Left out of the object when not set. */
+  ai_intent?: string;
+  topic?: string;
+  ai_urgency?: string;
+  sentiment?: string;
+  emotion?: string;
+  language?: string;
+  triage_state?: string;
+  type_id?: string;
+  /** Phase 2: one value each. `spam_state` not sent = everything except confirmed spam. */
+  escalated?: string;
+  spam_state?: string;
+  sla_risk?: string;
+  complexity?: string;
+}
+
+/** The AI Triage list filters (query params), each holding one value. */
+export const TRIAGE_FILTER_KEYS = [
+  "ai_intent",
+  "topic",
+  "ai_urgency",
+  "sentiment",
+  "emotion",
+  "language",
+  "triage_state",
+  "type_id",
+  "complexity",
+] as const;
+export type TriageFilterKey = (typeof TRIAGE_FILTER_KEYS)[number];
+
+/** Allowed values for the filters that have a fixed list; the rest take any text. */
+const TRIAGE_FILTER_VALUES: Partial<Record<TriageFilterKey, readonly string[]>> = {
+  ai_urgency: ["low", "medium", "high", "urgent"],
+  sentiment: ["negative", "neutral", "positive"],
+  emotion: [
+    "frustrated",
+    "angry",
+    "anxious",
+    "confused",
+    "disappointed",
+    "sad",
+    "happy",
+    "grateful",
+    "calm",
+  ],
+  triage_state: ["none", "pending", "done", "failed", "held"],
+  complexity: ["simple", "standard", "complex"],
+};
+
+/**
+ * Attention filters work without Cevanos (CeDesk escalates and scores SLA risk itself, and people
+ * mark spam), so they are shown even when AI is locked. One value each.
+ */
+export const ATTENTION_FILTER_KEYS = ["escalated", "spam_state", "sla_risk"] as const;
+export type AttentionFilterKey = (typeof ATTENTION_FILTER_KEYS)[number];
+const ATTENTION_FILTER_VALUES: Record<AttentionFilterKey, readonly string[]> = {
+  escalated: ["true"],
+  spam_state: ["none", "suspected", "confirmed", "cleared"],
+  sla_risk: ["low", "medium", "high"],
+};
+
+function attentionFromParams(sp: Pick<URLSearchParams, "get">): Partial<TicketFilters> {
+  const out: Record<string, string> = {};
+  for (const k of ATTENTION_FILTER_KEYS) {
+    const v = sp.get(k);
+    if (v && ATTENTION_FILTER_VALUES[k].includes(v)) out[k] = v;
+  }
+  return out;
+}
+
+/** Only the triage filters that are set to something the API accepts. */
+function triageFromParams(sp: Pick<URLSearchParams, "get">): Partial<TicketFilters> {
+  const out: Record<string, string> = {};
+  for (const k of TRIAGE_FILTER_KEYS) {
+    const v = sp.get(k);
+    if (!v || v.length > 100) continue;
+    const allowed = TRIAGE_FILTER_VALUES[k];
+    if (!allowed || allowed.includes(v)) out[k] = v;
+  }
+  return out;
 }
 
 const STATUS_VALUES: readonly TicketStatus[] = ["open", "pending", "resolved"];
@@ -56,6 +136,8 @@ export function filtersFromParams(sp: Pick<URLSearchParams, "get">): TicketFilte
     sort: oneOf(SORT_VALUES, sp.get("sort"), "priority"),
     snoozed: oneOf<"true" | "false" | "">(["true", "false", ""], sp.get("snoozed"), ""),
     waiting: oneOf<"true" | "false" | "">(["true", "false", ""], sp.get("waiting"), ""),
+    ...triageFromParams(sp),
+    ...attentionFromParams(sp),
   };
 }
 

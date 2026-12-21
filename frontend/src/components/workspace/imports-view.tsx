@@ -9,7 +9,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { ImportMapping, cleanMap, type SourceMap } from "@/components/ai/import-mapping";
@@ -26,6 +26,17 @@ import {
   Skeleton,
 } from "@/components/ui/primitives";
 import { Switch } from "@/components/ui/switch";
+import { ImportCredentialStatus } from "@/components/workspace/imports-credential-status";
+import {
+  ImportFieldPlan,
+  openDecisions,
+  planWithDefaults,
+} from "@/components/workspace/imports-field-plan";
+import { FreshdeskKeyInfo } from "@/components/workspace/imports-freshdesk-key";
+import { GorgiasExport } from "@/components/workspace/imports-gorgias-export";
+import { IntercomExport } from "@/components/workspace/imports-intercom-export";
+import { OAuthConnect, useOAuthAvailable } from "@/components/workspace/imports-oauth";
+import { ImportRules } from "@/components/workspace/imports-rules";
 import {
   conflictMessage,
   FailuresList,
@@ -40,14 +51,16 @@ import {
   type FieldDef,
   type SourceDef,
 } from "@/components/workspace/imports-sources";
-import { ZendeskRules } from "@/components/workspace/imports-zendesk-rules";
+import { ZendeskExport } from "@/components/workspace/imports-zendesk-export";
 import { FormError, LoadError } from "@/components/workspace/list-shared";
 import { CutoverDialog, PreMigrationDialog } from "@/components/workspace/migration-readiness";
 import {
   useCloseImportConnection,
   useConnectImport,
   useDiscoverImport,
+  useFinishImportOAuth,
   useDryRunImport,
+  useImportConnection,
   useImportHistory,
   useImportRun,
   useResumeImport,
@@ -58,15 +71,25 @@ import {
   useUploadImportCsv,
 } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
+import type { FieldChoice, StatusTarget, Upload } from "@/lib/api/import-types";
 import type { ImportKind, ImportRun } from "@/lib/api/types";
 import { fieldError, useFormik } from "@/lib/forms";
+import { oauthResultMessage, parseOAuthFinish } from "@/lib/import-oauth";
 import { cn, formatDateTime } from "@/lib/utils";
 
 type Stage =
   | { name: "source" }
-  | { name: "connect"; source: SourceDef | "csv" }
-  | { name: "plan"; connectionId: string; source: string; account: string | null }
-  | { name: "run"; runId: string; connectionId: string | null };
+  | { name: "finishing"; source: SourceDef }
+  | { name: "connect"; source: SourceDef | "csv"; notice?: string; pickOrg?: boolean }
+  | {
+      name: "plan";
+      connectionId: string;
+      source: string;
+      account: string | null;
+      /** Built from uploaded files: no token, so no syncing. */
+      fromFiles?: boolean;
+    }
+  | { name: "run"; runId: string; connectionId: string | null; fromFiles?: boolean };
 
 export function ImportsView() {
   const [tab, setTab] = useState<"new" | "history">("new");
@@ -109,6 +132,78 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
   const [stage, setStage] = useState<Stage>({ name: "source" });
   const reset = () => setStage({ name: "source" });
 
+  const finish = useFinishImportOAuth();
+
+  // Back from the vendor's sign-in page: ?import_oauth=<result>&source=<id>&connection=<id>.
+  // `finish` carries a one-time code in the #fragment: post it once, with the usual sign-in.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get("import_oauth");
+    if (!result) return;
+    const sourceId = params.get("source");
+    const connection = params.get("connection");
+    const pending =
+      result === "finish" ? parseOAuthFinish(window.location.search, window.location.hash) : null;
+    // Clean the address bar first so the code never stays in history or a copied link.
+    for (const k of ["import_oauth", "source", "connection"]) params.delete(k);
+    const rest = params.toString();
+    window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : ""));
+    const def = SOURCES.find((x) => x.id === sourceId);
+    if (!def) return;
+
+    const show = (r: string, connectionId: string | null) => {
+      if (r === "connected" && connectionId) {
+        toast.success(oauthResultMessage(r, def.label));
+        setStage({ name: "plan", connectionId, source: def.id, account: null });
+        return;
+      }
+      setStage({
+        name: "connect",
+        source: def,
+        notice: oauthResultMessage(r, def.label),
+        pickOrg: r === "pick_org",
+      });
+    };
+
+    if (result === "finish") {
+      if (!pending) {
+        show("expired", null);
+        return;
+      }
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time read of the URL after the redirect
+      setStage({ name: "finishing", source: def });
+      finish.mutate(
+        {
+          source: pending.source,
+          state: pending.state,
+          code: pending.code,
+          location: pending.location,
+        },
+        {
+          onSuccess: (r) => show(r.result, r.connectionId ?? pending.connection),
+          onError: (e) => {
+            if (e instanceof ApiError && e.status === 403) {
+              toast.error("You can't change settings.");
+              setStage({ name: "source" });
+              return;
+            }
+            show("try_again", null);
+          },
+        },
+      );
+      return;
+    }
+    show(result, connection);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, on landing
+  }, []);
+
+  if (stage.name === "finishing") {
+    return (
+      <div role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Loader2 className="size-4 animate-spin" /> Finishing the {stage.source.label} sign-in…
+      </div>
+    );
+  }
   if (stage.name === "source") {
     return (
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -123,7 +218,19 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
             <span className="min-w-0">
               <span className="block font-semibold">{s?.label ?? "CSV file"}</span>
               <span className="mt-0.5 block text-xs text-muted-foreground">
-                {s ? "Connect with a key" : "Upload a spreadsheet"}
+                {s?.id === "zendesk"
+                  ? "Upload an export"
+                  : s?.id === "intercom"
+                    ? "Upload an export or connect"
+                    : s?.id === "gorgias"
+                      ? "Upload exported files"
+                      : s?.id === "freshdesk"
+                        ? "Connect with a service account"
+                        : s?.id === "helpscout" || s?.id === "hubspot" || s?.id === "zoho"
+                          ? "Connect with sign-in or a key"
+                          : s
+                            ? "Connect with a key"
+                            : "Upload a spreadsheet"}
               </span>
             </span>
           </button>
@@ -139,9 +246,51 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
           setStage({ name: "plan", connectionId: c.id, source: "csv", account: c.label ?? null })
         }
       />
+    ) : stage.source.id === "intercom" ? (
+      <IntercomStart
+        def={stage.source}
+        onBack={reset}
+        onDone={(c, fromFiles) =>
+          setStage({
+            name: "plan",
+            connectionId: c.id,
+            source: "intercom",
+            account: c.label ?? null,
+            fromFiles,
+          })
+        }
+      />
+    ) : stage.source.id === "gorgias" ? (
+      <GorgiasStart
+        def={stage.source}
+        onBack={reset}
+        onDone={(c, fromFiles) =>
+          setStage({
+            name: "plan",
+            connectionId: c.id,
+            source: "gorgias",
+            account: c.label ?? null,
+            fromFiles,
+          })
+        }
+      />
+    ) : stage.source.id === "zendesk" ? (
+      <ZendeskStart
+        onBack={reset}
+        onDone={(c) =>
+          setStage({
+            name: "plan",
+            connectionId: c.id,
+            source: "zendesk",
+            account: c.label ?? null,
+          })
+        }
+      />
     ) : (
       <ConnectStep
         def={stage.source}
+        notice={stage.notice}
+        pickOrg={stage.pickOrg}
         onBack={reset}
         onDone={(c) =>
           setStage({
@@ -161,8 +310,16 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
         connectionId={stage.connectionId}
         source={stage.source}
         account={stage.account}
+        fromFiles={stage.fromFiles}
         onBack={reset}
-        onStarted={(runId) => setStage({ name: "run", runId, connectionId: stage.connectionId })}
+        onStarted={(runId) =>
+          setStage({
+            name: "run",
+            runId,
+            connectionId: stage.connectionId,
+            fromFiles: stage.fromFiles,
+          })
+        }
       />
     );
   }
@@ -170,6 +327,7 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
     <RunStep
       runId={stage.runId}
       connectionId={stage.connectionId}
+      fromFiles={stage.fromFiles}
       onAgain={reset}
       onHistory={onHistory}
     />
@@ -196,16 +354,205 @@ function StepHeader({
   );
 }
 
-function ConnectStep({
+/** Zendesk: upload an export. There is no token or OAuth connection. */
+function ZendeskStart({
+  onBack,
+  onDone,
+}: {
+  onBack: () => void;
+  onDone: (c: { id: string; label?: string | null }) => void;
+}) {
+  const [unavailable, setUnavailable] = useState(false);
+  const [uploaded, setUploaded] = useState<Upload | null>(null);
+  return (
+    <Card className="max-w-xl space-y-4 p-5">
+      <StepHeader
+        title="Import from Zendesk"
+        onBack={onBack}
+        icon={<SourceIcon id="zendesk" className="size-8" />}
+      />
+      {unavailable && (
+        <p role="note" className="text-xs text-muted-foreground">
+          Uploading an export isn&apos;t available on this server.
+        </p>
+      )}
+      <ZendeskExport
+        upload={uploaded}
+        onUploaded={setUploaded}
+        onUnavailable={() => setUnavailable(true)}
+        onContinue={(u) =>
+          u.connection && onDone({ id: u.connection.id, label: u.connection.label })
+        }
+      />
+    </Card>
+  );
+}
+
+/** Intercom: connect with a token (can keep syncing) or upload an export (one-time). */
+function IntercomStart({
   def,
   onBack,
   onDone,
 }: {
   def: SourceDef;
   onBack: () => void;
+  onDone: (c: { id: string; label?: string | null }, fromFiles: boolean) => void;
+}) {
+  const [mode, setMode] = useState<"token" | "export">("token");
+  const [unavailable, setUnavailable] = useState(false);
+  const [uploaded, setUploaded] = useState<Upload | null>(null);
+  const active = unavailable ? "token" : mode;
+  const tab = (id: "token" | "export", text: string) => (
+    <button
+      role="tab"
+      aria-selected={active === id}
+      disabled={id === "export" && unavailable}
+      onClick={() => setMode(id)}
+      className={cn(
+        "rounded-lg border px-3 py-1.5 text-[13px] font-semibold disabled:opacity-50",
+        active === id ? "border-primary bg-primary-soft text-primary-ink" : "border-border",
+      )}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <div className="space-y-4">
+      <Card className="max-w-xl space-y-4 p-5">
+        <StepHeader
+          title="Import from Intercom"
+          onBack={onBack}
+          icon={<SourceIcon id="intercom" className="size-8" />}
+        />
+        <div
+          role="tablist"
+          aria-label="How to import from Intercom"
+          className="flex flex-wrap gap-2"
+        >
+          {tab("token", "Connect with an Intercom access token")}
+          {tab("export", "Upload an Intercom export")}
+        </div>
+        {active === "token" ? (
+          <p className="text-xs text-muted-foreground">
+            Brings conversations, contacts, companies, Help Center articles and macros, and can keep
+            syncing new replies until go-live.
+          </p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            One-time import: no sync. Brings conversations, notes and files, plus contacts,
+            companies, teammates, teams, macros and articles if those files are in the upload.
+          </p>
+        )}
+        {unavailable && (
+          <p role="note" className="text-xs text-muted-foreground">
+            Uploading an Intercom export isn&apos;t available on this server. Connect with an access
+            token instead.
+          </p>
+        )}
+        {active === "export" && (
+          <IntercomExport
+            upload={uploaded}
+            onUploaded={setUploaded}
+            onUnavailable={() => setUnavailable(true)}
+            onContinue={(u) =>
+              u.connection && onDone({ id: u.connection.id, label: u.connection.label }, true)
+            }
+          />
+        )}
+      </Card>
+      {active === "token" && (
+        <ConnectStep def={def} onBack={onBack} onDone={(c) => onDone(c, false)} />
+      )}
+    </div>
+  );
+}
+
+/** Gorgias: upload exported files (the default) or connect with an API key. */
+function GorgiasStart({
+  def,
+  onBack,
+  onDone,
+}: {
+  def: SourceDef;
+  onBack: () => void;
+  onDone: (c: { id: string; label?: string | null }, fromFiles: boolean) => void;
+}) {
+  const [mode, setMode] = useState<"export" | "api">("export");
+  const [unavailable, setUnavailable] = useState(false);
+  const [uploaded, setUploaded] = useState<Upload | null>(null);
+  const active = unavailable ? "api" : mode;
+  const tab = (id: "export" | "api", text: string) => (
+    <button
+      role="tab"
+      aria-selected={active === id}
+      disabled={id === "export" && unavailable}
+      onClick={() => setMode(id)}
+      className={cn(
+        "rounded-lg border px-3 py-1.5 text-[13px] font-semibold disabled:opacity-50",
+        active === id ? "border-primary bg-primary-soft text-primary-ink" : "border-border",
+      )}
+    >
+      {text}
+    </button>
+  );
+  return (
+    <div className="space-y-4">
+      <Card className="max-w-xl space-y-4 p-5">
+        <StepHeader
+          title="Import from Gorgias"
+          onBack={onBack}
+          icon={<SourceIcon id="gorgias" className="size-8" />}
+        />
+        <div
+          role="tablist"
+          aria-label="How to import from Gorgias"
+          className="flex flex-wrap gap-2"
+        >
+          {tab("export", "Upload exported files")}
+          {tab("api", "Connect with an API key")}
+        </div>
+        {unavailable && (
+          <p role="note" className="text-xs text-muted-foreground">
+            Uploading Gorgias files isn&apos;t available on this server. Connect with an API key
+            instead.
+          </p>
+        )}
+        {active === "export" && (
+          <GorgiasExport
+            upload={uploaded}
+            onUploaded={setUploaded}
+            onUnavailable={() => setUnavailable(true)}
+            onContinue={(u) =>
+              u.connection && onDone({ id: u.connection.id, label: u.connection.label }, true)
+            }
+          />
+        )}
+      </Card>
+      {active === "api" && (
+        <ConnectStep def={def} onBack={onBack} onDone={(c) => onDone(c, false)} />
+      )}
+    </div>
+  );
+}
+
+function ConnectStep({
+  def,
+  notice,
+  pickOrg = false,
+  onBack,
+  onDone,
+}: {
+  def: SourceDef;
+  /** The result of a sign-in the Admin just came back from. */
+  notice?: string;
+  pickOrg?: boolean;
+  onBack: () => void;
   onDone: (c: { id: string; label?: string | null }) => void;
 }) {
   const connect = useConnectImport();
+  const signIn = useOAuthAvailable(def.id);
+  const [showForm, setShowForm] = useState(false);
+  const formVisible = !signIn || showForm;
   const [mode, setMode] = useState(def.authModes?.[0]?.id ?? "");
   const activeMode = def.authModes?.find((m) => m.id === mode);
   const credFields = activeMode?.credentials ?? def.credentials;
@@ -273,8 +620,38 @@ function ConnectStep({
         onBack={onBack}
         icon={<SourceIcon id={def.id} className="size-8" />}
       />
-      <p className="text-sm text-muted-foreground">{def.help}</p>
-      <form className="space-y-3" noValidate autoComplete="off" onSubmit={form.handleSubmit}>
+      {notice && (
+        <p
+          role="status"
+          className="rounded-xl border border-border bg-surface-2 p-3 text-sm text-foreground-2"
+        >
+          {notice}
+        </p>
+      )}
+      {signIn && (
+        <OAuthConnect
+          source={def.id}
+          label={def.label}
+          askOrg={pickOrg}
+          askArchived={def.id === "zoho"}
+        />
+      )}
+      {signIn && (
+        <button
+          type="button"
+          onClick={() => setShowForm((v) => !v)}
+          className="text-sm font-medium text-primary-ink hover:underline"
+        >
+          {showForm ? "Hide API credentials" : "Use API credentials instead"}
+        </button>
+      )}
+      {formVisible && <p className="text-sm text-muted-foreground">{def.help}</p>}
+      <form
+        className={cn("space-y-3", !formVisible && "hidden")}
+        noValidate
+        autoComplete="off"
+        onSubmit={form.handleSubmit}
+      >
         {def.settings.map((f) => (
           <Field
             key={f.key}
@@ -447,12 +824,15 @@ function PlanStep({
   connectionId,
   source,
   account,
+  fromFiles = false,
   onBack,
   onStarted,
 }: {
   connectionId: string;
   source: string;
   account: string | null;
+  /** An upload connection: it never syncs. */
+  fromFiles?: boolean;
   onBack: () => void;
   onStarted: (runId: string) => void;
 }) {
@@ -467,6 +847,9 @@ function PlanStep({
   const [sync, setSync] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [statusMap, setStatusMap] = useState<Record<string, StatusTarget>>({});
+  const [answers, setAnswers] = useState<Record<string, FieldChoice>>({});
+  const conn = useImportConnection(source === "freshdesk" ? connectionId : null);
 
   if (discover.isPending) return <Skeleton className="h-48" />;
   if (discover.isError)
@@ -477,13 +860,23 @@ function PlanStep({
       </>
     );
   const d = discover.data;
+  const statuses = d.statuses ?? [];
+  const fields = dry.data?.fields ?? [];
   const map = teamMap ?? Object.fromEntries(d.groups.map((g) => [g.id, g.suggested_team_id]));
   const opts = {
     kinds,
     team_map: map,
     ...(cleanMap(tagMap) ? { tag_map: cleanMap(tagMap) } : {}),
     ...(cleanMap(fieldMap) ? { field_map: cleanMap(fieldMap) } : {}),
+    ...(statuses.length ? { status_map: statusMap } : {}),
+    ...(fields.length ? { field_plan: planWithDefaults(fields, answers) } : {}),
   };
+  const unmapped = statuses.filter((x) => !statusMap[x.code]).length;
+  const open = openDecisions(fields, answers);
+  // Fields only appear after a dry run, so for these sources it comes before "Start import".
+  const needsDry =
+    (source === "zendesk" || source === "freshdesk" || source === "intercom") && !dry.data;
+  const blocked = unmapped > 0 || open > 0 || needsDry;
   const teamOptions = [
     { value: "", label: "No team" },
     ...(teams.data ?? []).map((t) => ({ value: t.id, label: t.name })),
@@ -492,7 +885,17 @@ function PlanStep({
   return (
     <div className="space-y-4">
       <StepHeader title={`Import from ${account ?? label(source)}`} onBack={onBack} />
-      {source === "zendesk" && <ZendeskRules connectionId={connectionId} />}
+      {source === "freshdesk" && conn.data && <FreshdeskKeyInfo c={conn.data} />}
+      {source === "intercom" && (
+        <ImportRules connectionId={null} sourceLabel="Intercom" allowFile fileSource="intercom" />
+      )}
+      {(source === "zendesk" || source === "freshdesk") && (
+        <ImportRules
+          connectionId={connectionId}
+          sourceLabel={label(source)}
+          allowFile={source === "zendesk"}
+        />
+      )}
       <Card className="space-y-4 p-5">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-5">
           {Object.entries(d.counts).map(([k, n]) => (
@@ -555,6 +958,44 @@ function PlanStep({
           onGroups={(g) => setTeamMap({ ...map, ...g })}
         />
 
+        {statuses.length > 0 && (
+          <div>
+            <h4 className="text-[13px] font-medium text-foreground-2">
+              What each custom status becomes
+            </h4>
+            <ul className="mt-2 divide-y divide-border rounded-lg border border-border">
+              {statuses.map((x) => (
+                <li key={x.code} className="flex flex-wrap items-center gap-3 px-3 py-2">
+                  <span className="min-w-0 flex-1 truncate text-sm">{x.label}</span>
+                  <div className="w-44">
+                    <Select
+                      aria-label={`Status for ${x.label}`}
+                      value={statusMap[x.code] ?? ""}
+                      options={[
+                        { value: "", label: "Choose…" },
+                        { value: "open", label: "Open" },
+                        { value: "pending", label: "Pending" },
+                        { value: "resolved", label: "Resolved" },
+                      ]}
+                      onChange={(e) => {
+                        const next = { ...statusMap };
+                        if (e.target.value) next[x.code] = e.target.value as StatusTarget;
+                        else delete next[x.code];
+                        setStatusMap(next);
+                      }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {unmapped > 0 && (
+              <p className="mt-1 text-xs text-warning">
+                {unmapped} status{unmapped === 1 ? "" : "es"} still to map.
+              </p>
+            )}
+          </div>
+        )}
+
         {d.status_map.length > 0 && (
           <p className="text-xs text-muted-foreground">
             Statuses: {d.status_map.map((s) => `${s.from} → ${s.to}`).join(", ")}
@@ -579,18 +1020,27 @@ function PlanStep({
         </Card>
       )}
 
-      <Card className="flex items-center justify-between gap-4 p-4">
-        <div>
-          <p id="imp-sync" className="text-sm font-medium">
-            Keep syncing until we go live
-          </p>
-          <p id="imp-sync-d" className="text-xs text-muted-foreground">
-            Looks for new and changed tickets every 5 minutes. The stored key is kept until you
-            stop.
-          </p>
-        </div>
-        <Switch checked={sync} onChange={setSync} labelledBy="imp-sync" describedBy="imp-sync-d" />
-      </Card>
+      <ImportFieldPlan fields={fields} answers={answers} onChange={setAnswers} />
+
+      {!fromFiles && (
+        <Card className="flex items-center justify-between gap-4 p-4">
+          <div>
+            <p id="imp-sync" className="text-sm font-medium">
+              Keep syncing until we go live
+            </p>
+            <p id="imp-sync-d" className="text-xs text-muted-foreground">
+              Looks for new and changed tickets every 5 minutes. The stored key is kept until you
+              stop.
+            </p>
+          </div>
+          <Switch
+            checked={sync}
+            onChange={setSync}
+            labelledBy="imp-sync"
+            describedBy="imp-sync-d"
+          />
+        </Card>
+      )}
 
       <FormError message={error ?? undefined} />
       {checking && (
@@ -616,18 +1066,22 @@ function PlanStep({
           Dry run
         </Button>
         <Button
-          disabled={kinds.length === 0}
+          disabled={kinds.length === 0 || blocked}
+          title={
+            needsDry
+              ? "Run a dry run first, to see what happens to your fields."
+              : blocked
+                ? "Finish the choices above first."
+                : undefined
+          }
           loading={start.isPending}
           onClick={() => {
             setError(null);
-            start.mutate(
-              { ...opts, sync },
-              {
-                onSuccess: (r) => onStarted(r.id),
-                onError: (e) =>
-                  setError(e instanceof ApiError ? e.userMessage : "Couldn't start the import."),
-              },
-            );
+            start.mutate(fromFiles ? opts : { ...opts, sync }, {
+              onSuccess: (r) => onStarted(r.id),
+              onError: (e) =>
+                setError(e instanceof ApiError ? e.userMessage : "Couldn't start the import."),
+            });
           }}
         >
           Start import
@@ -680,11 +1134,13 @@ export function CountsList({ run }: { run: ImportRun }) {
 function RunStep({
   runId,
   connectionId,
+  fromFiles = false,
   onAgain,
   onHistory,
 }: {
   runId: string;
   connectionId: string | null;
+  fromFiles?: boolean;
   onAgain: () => void;
   onHistory: () => void;
 }) {
@@ -724,6 +1180,22 @@ function RunStep({
         </p>
       )}
       <CountsList run={r} />
+      {r.state === "done" && r.source === "gorgias" && fromFiles && (
+        <p role="note" className="text-xs text-muted-foreground">
+          Files are one-time and never a full history. Tickets already in CeDesk are reused, not
+          copied: only new messages are added, each with a system line saying so. Help Center
+          articles arrive as <strong>drafts</strong>: review and publish them in the Help Center.
+        </p>
+      )}
+      {connectionId && r.source !== "csv" && !fromFiles && (
+        <ImportCredentialStatus
+          connectionId={connectionId}
+          syncOn={r.sync_on}
+          running={busy}
+          failed={r.state === "failed"}
+          runError={resumeError ?? r.last_error}
+        />
+      )}
 
       {r.state === "done" && r.report && (
         <RunReport report={r.report} onShowFailures={() => setShowFailures(true)} />
@@ -754,7 +1226,7 @@ function RunStep({
               Start again
             </Button>
           </div>
-          {connectionId && r.source !== "csv" && credentialFields(r.source) && (
+          {connectionId && r.source !== "csv" && !fromFiles && credentialFields(r.source) && (
             <UpdateCredentials
               connectionId={connectionId}
               fields={credentialFields(r.source)!}
@@ -821,30 +1293,35 @@ function RunStep({
         </div>
       )}
 
-      {r.state === "done" && !r.sync_on && connectionId && !closed && !stoppedLive && (
-        <div className="flex flex-wrap items-center gap-3">
-          <p className="text-sm text-muted-foreground">
-            Finished. You can delete the stored key now.
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            loading={close.isPending}
-            onClick={() =>
-              close.mutate(undefined, {
-                onSuccess: () => {
-                  setClosed(true);
-                  toast.success("Stored key deleted");
-                },
-                onError: (e) =>
-                  toast.error(e instanceof ApiError ? e.userMessage : "Couldn't close"),
-              })
-            }
-          >
-            Delete stored key
-          </Button>
-        </div>
-      )}
+      {r.state === "done" &&
+        !r.sync_on &&
+        connectionId &&
+        !fromFiles &&
+        !closed &&
+        !stoppedLive && (
+          <div className="flex flex-wrap items-center gap-3">
+            <p className="text-sm text-muted-foreground">
+              Finished. You can delete the stored key now.
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              loading={close.isPending}
+              onClick={() =>
+                close.mutate(undefined, {
+                  onSuccess: () => {
+                    setClosed(true);
+                    toast.success("Stored key deleted");
+                  },
+                  onError: (e) =>
+                    toast.error(e instanceof ApiError ? e.userMessage : "Couldn't close"),
+                })
+              }
+            >
+              Delete stored key
+            </Button>
+          </div>
+        )}
       {(closed || stoppedLive) && (
         <p className="text-sm text-success">
           {stoppedLive
@@ -875,7 +1352,8 @@ function RunStep({
 function credentialFields(source: string): FieldDef[] | null {
   const def = SOURCES.find((s) => s.id === source);
   if (!def) return null;
-  return def.authModes?.[0]?.credentials ?? def.credentials;
+  const fields = def.authModes?.[0]?.credentials ?? def.credentials;
+  return fields.length ? fields : null;
 }
 
 function RunBadge({ run }: { run: ImportRun }) {
@@ -1091,6 +1569,16 @@ function History() {
               </dl>
 
               <KindStats run={r} />
+
+              {r.connection_id && r.source !== "csv" && (
+                <ImportCredentialStatus
+                  connectionId={r.connection_id}
+                  syncOn={r.sync_on}
+                  running={r.state === "running" || r.state === "queued"}
+                  failed={r.state === "failed"}
+                  runError={r.last_error}
+                />
+              )}
 
               {r.sync_on && r.source !== "csv" && <HistorySyncActions run={r} />}
 

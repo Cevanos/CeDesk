@@ -41,6 +41,7 @@ function LimitsForm({ row, onClose }: { row: AutonomyRow; onClose: () => void })
     never_vip: !!l.never_vip,
     never_negative: !!l.never_negative,
     never_first_contact: !!l.never_first_contact,
+    only_ai_resolvable: !!l.only_ai_resolvable,
     max_reopens: l.max_reopens == null ? "" : String(l.max_reopens),
     teams: l.teams ?? [],
     from: l.hours?.from == null ? "" : String(l.hours.from),
@@ -72,6 +73,7 @@ function LimitsForm({ row, onClose }: { row: AutonomyRow; onClose: () => void })
       never_vip: v.never_vip,
       never_negative: v.never_negative,
       never_first_contact: v.never_first_contact,
+      only_ai_resolvable: v.only_ai_resolvable,
       max_reopens: num(v.max_reopens),
       teams: v.teams,
       hours: hFrom === undefined ? null : { from: hFrom, to: hTo },
@@ -97,6 +99,10 @@ function LimitsForm({ row, onClose }: { row: AutonomyRow; onClose: () => void })
     ["never_vip", "Never for VIP customers"],
     ["never_negative", "Never when the customer is upset"],
     ["never_first_contact", "Never on a first contact"],
+    [
+      "only_ai_resolvable",
+      "Only send AI replies on their own when AI Triage says AI can resolve it",
+    ],
   ] as const;
 
   return (

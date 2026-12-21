@@ -10,6 +10,7 @@ import { TicketAiActions } from "@/components/ai/activity/ticket-ai-tab";
 import { AiGate } from "@/components/ai/gate";
 import { ReplyLanguagePicker } from "@/components/ai/translation";
 import { AiSummaryCard } from "@/components/tickets/ai-assist";
+import { AiTriageCard } from "@/components/tickets/ai-triage-card";
 import { PriorityBadge, StatusBadge, VipBadge, languageName } from "@/components/tickets/badges";
 import { Composer } from "@/components/tickets/composer";
 import { IncidentBanner } from "@/components/tickets/context-panel";
@@ -30,6 +31,7 @@ import { TicketSidebar } from "@/components/tickets/sidebar";
 import { SlaPill } from "@/components/tickets/sla";
 import { splitAllowed } from "@/components/tickets/split";
 import { AcceptCard, HandoverCard, Thread } from "@/components/tickets/thread";
+import { TicketAttention } from "@/components/tickets/ticket-attention";
 import { Badge, Button, EmptyState, Skeleton } from "@/components/ui/primitives";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useTimeLog } from "@/hooks/use-ticket-extras";
@@ -318,6 +320,8 @@ export function TicketDetail({ id }: { id: string }) {
           <HandoverCard ticket={ticket} />
           <AcceptCard ticket={ticket} />
           <AiSummaryCard ticketId={ticket.id} />
+          <TicketAttention ticket={ticket} />
+          <AiTriageCard ticketId={ticket.id} />
           <div className="flex-1">
             <Thread
               ticket={ticket}

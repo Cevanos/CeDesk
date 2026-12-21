@@ -2,6 +2,7 @@
 
 import type { AiFeatureKey, AiFeatureState, AiState } from "./ai-types";
 import type { Resolution } from "./differentiator-types";
+import type { FieldOutcome } from "./import-types";
 export type Role = "light_agent" | "agent" | "supervisor" | "admin";
 export type TicketStatus = "open" | "pending" | "resolved";
 export type Priority = "urgent" | "high" | "medium" | "low";
@@ -154,6 +155,27 @@ export interface TicketSummary {
    * or AI reply, ISO); null when the last word was ours.
    */
   waiting_since?: string | null;
+  /** AI Triage (only filled when the workspace uses it). */
+  triage_state?: "none" | "pending" | "done" | "failed" | "held";
+  ai_intent?: string | null;
+  ai_urgency?: "low" | "medium" | "high" | "urgent" | null;
+  emotion?: string | null;
+  emotion_intensity?: number | null;
+  /** AI Triage Phase 2. */
+  escalated_at?: string | null;
+  escalation_reasons?: string[];
+  spam_state?: "none" | "suspected" | "confirmed" | "cleared";
+  spam_kind?: "marketing" | "phishing" | "abuse" | "irrelevant" | null;
+  complexity?: "simple" | "standard" | "complex" | null;
+  sla_risk?: "low" | "medium" | "high" | null;
+  sla_risk_at?: string | null;
+  sla_risk_factors?: {
+    eta_minutes?: number;
+    time_left_minutes?: number;
+    factors?: string[];
+  } | null;
+  /** Who set which field: `{ priority: { src: "ai" | "person" | "rule" } }`. */
+  set_by?: Record<string, { src: string; at?: string; by?: string | null }>;
 }
 
 export interface TicketList {
@@ -239,6 +261,7 @@ export interface NotificationItem {
     | "incident"
     | "reply_bounced"
     | "scheduled_reply"
+    | "escalation"
     | (string & {});
   text: string;
   ticket_id: string | null;
@@ -297,6 +320,8 @@ export interface TicketTypeField {
   kind: "text" | "number" | "select";
   options?: string[];
   required?: boolean;
+  /** AI Triage may suggest a value for this field when it is empty. */
+  ai_fill?: boolean;
 }
 export interface TicketType {
   id: string;
@@ -379,7 +404,18 @@ export interface SavedReply {
   source?: string;
 }
 
-export type RuleEvent = "created" | "customer_replied" | "sla_breached" | "snooze_ended";
+export type RuleEvent =
+  "created" | "customer_replied" | "sla_breached" | "snooze_ended" | "time_passed" | "ai_triaged";
+
+/** What a time-passed rule counts from. */
+export type TimerSince = "our_reply" | "customer_message" | "created";
+export type TimerUnit = "minutes" | "hours" | "days";
+export interface RuleTimer {
+  since: TimerSince;
+  /** Always a whole number of `unit`. */
+  minutes: number;
+  unit: TimerUnit;
+}
 export interface Rule {
   id: string;
   name: string;
@@ -392,6 +428,10 @@ export interface Rule {
   /** Phase 5 safeguards. */
   max_runs_per_hour?: number;
   max_runs_per_day?: number;
+  /** Only on time-passed rules. */
+  timer?: RuleTimer | null;
+  /** Read-only. The rule only counts moments from this time on. Null while off. */
+  active_since?: string | null;
 }
 export interface Macro {
   id: string;
@@ -571,6 +611,17 @@ export interface PortalSettings {
   web_form: boolean;
   /** Show the agent's first name to customers (default on). */
   show_owner: boolean;
+  /** Let customers attach files in the portal (default on). */
+  customer_files: boolean;
+}
+
+/** What a customer may attach, from `GET portal/me`. */
+export interface PortalFileLimits {
+  enabled: boolean;
+  max_files: number;
+  max_file_bytes: number;
+  max_total_bytes: number;
+  blocked_extensions: string[];
 }
 
 export type ArticleStatus = "draft" | "published";
@@ -711,6 +762,7 @@ export interface PortalSession {
   email?: string;
   name?: string | null;
   expires_at?: string;
+  files?: PortalFileLimits;
 }
 /** One question a ticket type asks the customer (`FieldDefOut`). */
 export interface TypeField {
@@ -772,11 +824,15 @@ export interface ImportDiscovery {
   /** Source tags and fields seen, when the source tells us (for the manual mapping table). */
   source_tags?: string[];
   source_fields?: string[];
+  /** Freshdesk custom statuses the Admin must map to open / pending / resolved. */
+  statuses?: { code: string; label: string }[];
 }
 export interface ImportDryRun {
   will_create: Record<string, number>;
   already_imported: Record<string, number>;
   warnings: string[];
+  /** The custom field plan: one row per field the source defines. */
+  fields?: FieldOutcome[];
 }
 
 export type ImportRunState = "queued" | "running" | "done" | "failed" | (string & {});

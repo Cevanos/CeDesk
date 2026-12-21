@@ -30,10 +30,19 @@ export function importedRows(ticket: Ticket, type?: TicketType | null) {
     if (key === "source_url" || defined.has(key)) continue;
     const value = show(raw);
     if (!value) continue;
+    // People from the old help desk are never created as members; their name is kept as text.
+    const label =
+      key === "more_tags"
+        ? "More tags"
+        : key === "source_assignee"
+          ? "Was assigned to"
+          : key === "source_rejected"
+            ? "Values not stored"
+            : key.replace(/_/g, " ");
     rows.push({
       key,
-      label: key === "more_tags" ? "More tags" : key.replace(/_/g, " "),
-      value,
+      label,
+      value: key === "source_assignee" ? `${value} (historical)` : value,
     });
   }
   return rows;
