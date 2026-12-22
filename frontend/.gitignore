@@ -72,3 +72,7 @@ Desktop.ini
 # Reference docs
 refDoc/
 docs/
+
+# secrets
+.env
+.env.*
