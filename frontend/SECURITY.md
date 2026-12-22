@@ -26,6 +26,19 @@ Only the latest release on `main` gets security fixes.
 
 CI runs CodeQL, gitleaks, dependency review, Trivy (container) and `npm audit`. Dependabot updates npm, Docker and GitHub Actions. Actions are pinned to commit SHAs.
 
+`scripts/check-integrity.mjs` runs before any project code: first in every CI job, in the `Integrity` workflow on every push to every branch, and in the pre-commit hook. It reads files without running them and fails on the signs of a tampered checkout: a root `init` file, `package.json` scripts that run a file with `node` or use install hooks, very long or whitespace-padded lines and escape-sequence obfuscation in code and config, `createRequire`/`eval` in config files, `.vscode/tasks.json` that runs on folder open, and a `.gitignore` without `.env*` or `.vscode/*`.
+
+## If the integrity check fails
+
+Do not run `npm` scripts, lint, tests or the dev server in that checkout: the build tooling executes config files, so running them runs the payload. Instead:
+
+1. Tell the repository owner and stop pushing from that machine.
+2. Check who pushed the change in the repository's activity log (Insights > Activity, filter by force pushes).
+3. Treat the machine and account that pushed it as compromised: scan the machine, then rotate GitHub tokens and SSH keys, npm tokens and any secrets from `.env` files.
+4. Remove the change from history and delete old clones; re-clone from GitHub afterwards.
+
+In December 2026 a loader of this kind was force-pushed to many branches through a compromised developer account. History was rewritten to remove it on 22 December 2026. Clones made before then still contain it and must be deleted, not pulled.
+
 ## For deployers
 
 - Terminate TLS in front of the app and set `TRUSTED_PROXY_HOPS` correctly.
