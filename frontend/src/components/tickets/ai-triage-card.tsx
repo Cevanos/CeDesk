@@ -207,6 +207,26 @@ const KEPT_KEY: Record<string, string> = {
 export const isKept = (kept: Record<string, string> | null | undefined, field: string) =>
   Object.hasOwn(kept ?? {}, KEPT_KEY[field] ?? field);
 
+/** A corrected raw value (intent key, type or team id, "true"/"false") as people read it. */
+export function correctedLabel(row: Row, value: string) {
+  if (row.editor.kind === "select")
+    return row.editor.options.find((o) => o.value === value)?.label ?? value;
+  if (row.editor.kind === "bool") return value === "true" ? "No reply needed" : "Needs a reply";
+  return value;
+}
+
+/** The person's value when they corrected this field, else null. */
+const correctedRaw = (feedback?: TriageFeedback) =>
+  feedback?.verdict === "corrected" && feedback.correct_value != null
+    ? String(feedback.correct_value)
+    : null;
+
+const FEEDBACK_BADGE: Record<string, { label: string; tone: "success" | "danger" }> = {
+  accepted: { label: "Confirmed", tone: "success" },
+  rejected: { label: "Marked wrong", tone: "danger" },
+  corrected: { label: "Corrected", tone: "success" },
+};
+
 function FieldRow({
   row,
   run,
@@ -221,9 +241,13 @@ function FieldRow({
   canCorrect: boolean;
 }) {
   const send = useTriageFeedback(ticketId);
+  const corrected = correctedRaw(feedback);
+  const shown = corrected != null ? correctedLabel(row, corrected) : row.value;
+  const start = corrected ?? row.initial;
+  const badge = feedback ? FEEDBACK_BADGE[feedback.verdict] : undefined;
   const [why, setWhy] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState(row.initial);
+  const [draft, setDraft] = useState(start);
   const reason = run.reasons?.[row.field];
   const evidence = run.evidence?.[row.field] ?? [];
   const kept = isKept(run.applied?.kept, row.field);
@@ -246,20 +270,12 @@ function FieldRow({
     <li className="py-2" title={reason || undefined}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="w-20 shrink-0 text-xs text-muted-foreground">{row.label}</span>
-        <span className="min-w-0 flex-1 text-sm font-medium wrap-break-word">{row.value}</span>
-        {row.confidence != null && (
+        <span className="min-w-0 flex-1 text-sm font-medium wrap-break-word">{shown}</span>
+        {row.confidence != null && corrected == null && (
           <Badge title="How sure the AI is">{percent(row.confidence)}</Badge>
         )}
         {kept && <Badge tone="info">Kept: set by a person or rule</Badge>}
-        {feedback && (
-          <Badge tone={feedback.verdict === "reject" ? "danger" : "success"}>
-            {feedback.verdict === "accept"
-              ? "Confirmed"
-              : feedback.verdict === "reject"
-                ? "Marked wrong"
-                : "Corrected"}
-          </Badge>
-        )}
+        {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
         <span className="flex items-center gap-0.5">
           <button
             type="button"
@@ -294,7 +310,10 @@ function FieldRow({
               aria-label={`Correct ${row.label}`}
               aria-expanded={editing}
               disabled={send.isPending}
-              onClick={() => setEditing((v) => !v)}
+              onClick={() => {
+                if (!editing) setDraft(start);
+                setEditing((v) => !v);
+              }}
               className="grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-50"
             >
               <Pencil className="size-3.5" aria-hidden />
@@ -537,7 +556,9 @@ export function AiTriageCard({ ticketId }: { ticketId: string }) {
     });
 
   const run = data.latest;
-  const feedbackOf = (f: string) => [...data.feedback].reverse().find((x) => x.field === f);
+  // `feedback` is newest first, so the first match is the latest verdict on this run.
+  const feedbackOf = (f: string) =>
+    data.feedback.find((x) => x.field === f && x.run_id === run?.id);
   const intentOptions = (intents.data ?? [])
     .filter((i) => i.active || i.key === run?.intent)
     .map((i) => ({ value: i.key, label: i.label }));
@@ -641,9 +662,15 @@ export function AiTriageCard({ ticketId }: { ticketId: string }) {
               ) : null}
             </div>
           )}
-          {run.changed?.length ? (
-            <p className="mt-1 text-xs text-muted-foreground">{changedText(run)}</p>
-          ) : null}
+          <p className="mt-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+            <span>
+              {TRIGGER_LABEL[run.trigger] ?? run.trigger} ·{" "}
+              <time dateTime={run.created_at} title={formatDateTime(run.created_at)}>
+                {timeAgo(run.created_at)}
+              </time>
+            </span>
+            {run.changed?.length ? <span>{changedText(run)}</span> : null}
+          </p>
           {rows.length > 0 ? (
             <ul className="mt-2 divide-y divide-border">
               {rows.map((r) => (

@@ -4,7 +4,12 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { AiTriageCard } from "@/components/tickets/ai-triage-card";
-import type { TicketTriage, TriageRun } from "@/lib/api/triage-types";
+import type {
+  TicketTriage,
+  TriageFeedback,
+  TriageFeedbackInput,
+  TriageRun,
+} from "@/lib/api/triage-types";
 import { renderWithProviders } from "@/test/render";
 import { server } from "@/test/server";
 
@@ -54,20 +59,38 @@ const base: TicketTriage = {
   set_by: {},
 };
 
-function mount(triage: Partial<TicketTriage> = {}, featureState = "available") {
+const SAVED = { accept: "accepted", reject: "rejected", correct: "corrected" } as const;
+
+function mount(
+  triage: Partial<TicketTriage> = {},
+  featureState = "available",
+  teams: { id: string; name: string }[] = [],
+) {
   const posted: { url: string; body: unknown }[] = [];
+  // Saved feedback, newest first, as the API returns it. A POST adds to it like the server does.
+  const feedback: TriageFeedback[] = [...(triage.feedback ?? [])];
   server.use(
     http.get(`${API}/me`, () => HttpResponse.json(me(featureState))),
-    http.get(`${API}/tickets/t1/triage`, () => HttpResponse.json({ ...base, ...triage })),
+    http.get(`${API}/tickets/t1/triage`, () => HttpResponse.json({ ...base, ...triage, feedback })),
     http.get(`${API}/triage/intents`, () =>
       HttpResponse.json({
-        items: [{ id: "i1", key: "refund_request", label: "Refund request", active: true }],
+        items: [
+          { id: "i1", key: "refund_request", label: "Refund request", active: true },
+          { id: "i2", key: "late_delivery", label: "Late delivery", active: true },
+        ],
       }),
     ),
     http.get(`${API}/ticket-types`, () => HttpResponse.json([])),
-    http.get(`${API}/teams`, () => HttpResponse.json([])),
+    http.get(`${API}/teams`, () => HttpResponse.json(teams)),
     http.post(`${API}/tickets/t1/triage/feedback`, async ({ request }) => {
-      posted.push({ url: "feedback", body: await request.json() });
+      const body = (await request.json()) as TriageFeedbackInput;
+      posted.push({ url: "feedback", body });
+      feedback.unshift({
+        field: body.field,
+        verdict: SAVED[body.verdict],
+        run_id: (triage.latest ?? run).id,
+        correct_value: body.verdict === "correct" ? String(body.value) : null,
+      });
       return HttpResponse.json({}, { status: 201 });
     }),
     http.post(`${API}/ai/actions/:id/approve`, async ({ params }) => {
@@ -113,6 +136,106 @@ describe("AI Triage card", () => {
     await user.click(await screen.findByRole("button", { name: "Urgency is right" }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]!.body).toEqual({ field: "urgency", verdict: "accept" });
+  });
+
+  it.each([
+    ["Urgency is right", "Confirmed"],
+    ["Urgency is wrong", "Marked wrong"],
+  ])("clicking %s shows %s", async (button, badge) => {
+    mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: button }));
+    const urgency = screen.getByRole("button", { name: "Why Urgency?" }).closest("li")!;
+    await waitFor(() => expect(urgency).toHaveTextContent(badge));
+    expect(urgency).not.toHaveTextContent("Corrected");
+  });
+
+  it("shows a correction on the row without reloading, and reopens from it", async () => {
+    const posted = mount();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Correct Urgency" }));
+    await user.click(screen.getByRole("combobox", { name: "Correct Urgency" }));
+    await user.keyboard("{ArrowDown}");
+    await user.click(await screen.findByRole("option", { name: "Medium" }));
+    await user.click(screen.getByRole("button", { name: "Save correction" }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+    expect(posted[0]!.body).toEqual({ field: "urgency", verdict: "correct", value: "medium" });
+
+    const urgency = screen.getByRole("button", { name: "Why Urgency?" }).closest("li")!;
+    await waitFor(() => expect(urgency).toHaveTextContent("Corrected"));
+    expect(urgency).toHaveTextContent("Medium");
+    expect(urgency).not.toHaveTextContent("High");
+
+    // Opening ✎ again starts from the corrected value, so saving as-is sends it again.
+    await user.click(screen.getByRole("button", { name: "Correct Urgency" }));
+    await user.click(screen.getByRole("button", { name: "Save correction" }));
+    await waitFor(() => expect(posted).toHaveLength(2));
+    expect(posted[1]!.body).toEqual({ field: "urgency", verdict: "correct", value: "medium" });
+  });
+
+  it("shows corrected intent and team by name, not by key or id", async () => {
+    const withTeam = { ...run, suggested_team_id: "tm1" };
+    mount(
+      {
+        latest: withTeam,
+        runs: [withTeam],
+        feedback: [
+          { field: "intent", verdict: "corrected", run_id: "r1", correct_value: "late_delivery" },
+          { field: "team", verdict: "corrected", run_id: "r1", correct_value: "tm2" },
+        ],
+      },
+      "available",
+      [
+        { id: "tm1", name: "Billing" },
+        { id: "tm2", name: "Shipping" },
+      ],
+    );
+    expect(await screen.findByText("Late delivery")).toBeInTheDocument();
+    expect(await screen.findByText("Shipping")).toBeInTheDocument();
+    expect(screen.queryByText("late_delivery")).not.toBeInTheDocument();
+    expect(screen.queryByText("tm2")).not.toBeInTheDocument();
+  });
+
+  it("shows the latest of two verdicts on one field", async () => {
+    mount({
+      feedback: [
+        { field: "urgency", verdict: "corrected", run_id: "r1", correct_value: "low" },
+        { field: "urgency", verdict: "accepted", run_id: "r1" },
+      ],
+    });
+    await screen.findByText("Refund request");
+    const urgency = screen.getByRole("button", { name: "Why Urgency?" }).closest("li")!;
+    expect(urgency).toHaveTextContent("Corrected");
+    expect(urgency).toHaveTextContent("Low");
+    expect(urgency).not.toHaveTextContent("Confirmed");
+  });
+
+  it("does not carry badges from an earlier run onto a new one", async () => {
+    const r2 = { ...run, id: "r2", seq: 2, trigger: "reply" as const };
+    mount({
+      latest: r2,
+      runs: [r2, run],
+      feedback: [
+        { field: "urgency", verdict: "corrected", run_id: "r1", correct_value: "low" },
+        { field: "intent", verdict: "accepted", run_id: "r1" },
+      ],
+    });
+    await screen.findByText("Refund request");
+    expect(screen.queryByText("Corrected")).not.toBeInTheDocument();
+    expect(screen.queryByText("Confirmed")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Why Urgency?" }).closest("li")).toHaveTextContent(
+      "High",
+    );
+  });
+
+  it("says what started the latest run, and when", async () => {
+    const reopened = {
+      ...run,
+      trigger: "reopen" as const,
+      created_at: new Date(Date.now() - 2 * 60_000).toISOString(),
+    };
+    mount({ latest: reopened, runs: [reopened] });
+    expect(await screen.findByText(/Reopened ·/)).toHaveTextContent("Reopened · 2m ago");
   });
 
   it("approves a proposal that is waiting", async () => {
