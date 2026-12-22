@@ -302,12 +302,21 @@ export type TriageFeedbackField =
   | "entities"
   | "no_reply_needed";
 
+/** What the request body sends. */
 export type TriageVerdict = "accept" | "reject" | "correct";
 
+/** What saved feedback carries: the past tense of `TriageVerdict`. */
+export type TriageSavedVerdict = "accepted" | "rejected" | "corrected";
+
+/** Saved feedback on GET /tickets/{id}/triage, newest first. */
 export interface TriageFeedback {
   id?: string;
   field: TriageFeedbackField;
-  verdict: TriageVerdict;
+  verdict: TriageSavedVerdict;
+  /** The run this feedback is about. */
+  run_id: string;
+  /** With `corrected`: the person's value, as the raw value (key, id, "true"/"false"). */
+  correct_value?: string | null;
   value?: unknown;
   note?: string | null;
   action_id?: string | null;
