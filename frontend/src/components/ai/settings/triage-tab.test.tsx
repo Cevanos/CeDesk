@@ -55,6 +55,9 @@ function mount(aiState = "ok") {
       HttpResponse.json({ runs: 120, applied: 80, latency_p50_ms: 2100, credits: null }),
     ),
     http.get(`${API}/triage/intents`, () => HttpResponse.json({ items: [] })),
+    http.get(`${API}/ai/triage/provider`, () =>
+      HttpResponse.json({ error: { code: "not_found", message: "Not found" } }, { status: 404 }),
+    ),
     http.get(`${API}/ai/triage/accuracy`, () =>
       HttpResponse.json({
         days: 30,
@@ -146,7 +149,9 @@ describe("Triage settings tab", () => {
 
   it("disables the mode picker and says to connect Cevanos when AI is not connected", async () => {
     mount("not_connected");
-    expect(await screen.findByText(/Connect Cevanos to use AI Triage/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Connect Cevanos to use AI Triage, or add your own AI key/),
+    ).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Observe/ })).toBeDisabled();
   });
 });

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { TriageAssistBlock, hasAssist } from "@/components/tickets/triage-assist";
 import { AiBadge, AiMark } from "@/components/ui/ai";
 import { Badge, Button, Input, Select } from "@/components/ui/primitives";
-import { useAiFeature } from "@/hooks/ai/feature";
+import { useAiBanner, useAiFeature } from "@/hooks/ai/feature";
 import {
   useRetriage,
   useTicketTriage,
@@ -17,7 +17,7 @@ import {
 import { useApproveAction, useRejectAction, useUndoAction } from "@/hooks/ai/work";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useTeams, useTicketTypes } from "@/hooks/use-workspace";
-import { aiError } from "@/lib/ai";
+import { aiError, triageRunError } from "@/lib/ai";
 import { ApiError } from "@/lib/api/client";
 import {
   TRIAGE_EMOTIONS,
@@ -493,6 +493,8 @@ function RunLine({ run }: { run: TriageRun }) {
  */
 export function AiTriageCard({ ticketId }: { ticketId: string }) {
   const feature = useAiFeature("triage");
+  // Triage usable without Cevanos means it runs on the workspace's own AI key.
+  const ownKey = useAiBanner().state === "not_connected";
   const q = useTicketTriage(ticketId, feature.usable);
   const { perms } = useCurrentUser();
   const retriage = useRetriage(ticketId);
@@ -530,7 +532,7 @@ export function AiTriageCard({ ticketId }: { ticketId: string }) {
           setNow(Date.now());
           setCoolUntil(Date.now() + COOLDOWN_MS);
         }
-        toast.error(aiError(e));
+        toast.error(triageRunError(e));
       },
     });
 
@@ -563,7 +565,7 @@ export function AiTriageCard({ ticketId }: { ticketId: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <AiMark />
         <h2 className="text-sm font-semibold">AI Triage</h2>
-        <AiBadge className="hidden sm:inline-flex">Cevanos</AiBadge>
+        <AiBadge className="hidden sm:inline-flex">{ownKey ? "Your AI key" : "Cevanos"}</AiBadge>
         {data.mode === "observe" && <Badge tone="info">Observe</Badge>}
         <div className="ml-auto">
           {(data.state === "failed" || data.state === "done" || data.state === "none") && (

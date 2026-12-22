@@ -5,6 +5,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, listOf } from "@/lib/api/client";
 import { queryKeys } from "@/lib/api/query-keys";
 import type {
+  AiProviderConfig,
+  AiProviderInput,
+  AiProviderModel,
+  AiProviderTest,
   AgentSuggestions,
   Backfill,
   BackfillEstimate,
@@ -337,5 +341,83 @@ export function useResumeBackfill() {
     mutationFn: (id: string) =>
       api.post<unknown>(`ai/triage/backfill/${encodeURIComponent(id)}/resume`),
     onSettled: settle,
+  });
+}
+
+/* ---------- Own AI key: the "AI provider" card ---------- */
+
+/**
+ * What is saved (never the key). 403: not allowed to manage AI. 404: own keys are off on this
+ * server. Both hide the card, so don't retry them.
+ */
+export function useTriageProvider(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: queryKeys.ai.triageProvider,
+    queryFn: () => api.get<AiProviderConfig>("ai/triage/provider"),
+    retry: false,
+  });
+}
+
+export function useTriageProviderModels(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: queryKeys.ai.triageProviderModels,
+    queryFn: async () =>
+      listOf<AiProviderModel>(await api.get<unknown>("ai/triage/provider/models")),
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+}
+
+/** Saving or removing a key changes what AI Triage runs on: refresh everything that shows it. */
+function useProviderSettle() {
+  const qc = useQueryClient();
+  return () => {
+    qc.invalidateQueries({ queryKey: queryKeys.ai.triageSettings });
+    qc.invalidateQueries({ queryKey: queryKeys.ai.triageBackfill });
+    qc.invalidateQueries({ queryKey: queryKeys.me });
+  };
+}
+
+/** 422: `error.message` names the wrong field. */
+export function useSaveTriageProvider() {
+  const qc = useQueryClient();
+  const settle = useProviderSettle();
+  return useMutation({
+    meta,
+    mutationFn: (v: AiProviderInput) => api.put<AiProviderConfig>("ai/triage/provider", v),
+    onSuccess: (data) => {
+      qc.setQueryData(queryKeys.ai.triageProvider, data);
+      settle();
+    },
+  });
+}
+
+export function useRemoveTriageProvider() {
+  const qc = useQueryClient();
+  const settle = useProviderSettle();
+  return useMutation({
+    meta,
+    mutationFn: () => api.delete<unknown>("ai/triage/provider"),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.ai.triageProvider });
+      settle();
+    },
+  });
+}
+
+/** Up to ~10 s. `ok: false` is a normal answer. 409: key unreadable or model gone; 503: unreachable. */
+export function useTestTriageProvider() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta,
+    mutationFn: () => api.post<AiProviderTest>("ai/triage/provider/test"),
+    onSuccess: (r) => {
+      qc.setQueryData<AiProviderConfig>(queryKeys.ai.triageProvider, (old) =>
+        old ? { ...old, test_ok: r.ok, test_message: r.message, tested_at: r.tested_at } : old,
+      );
+      qc.invalidateQueries({ queryKey: queryKeys.ai.triageProvider });
+    },
   });
 }

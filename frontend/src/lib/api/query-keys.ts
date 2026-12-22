@@ -181,6 +181,8 @@ export const queryKeys = {
     triageAccuracy: (days: number) => ["ai", "triage", "accuracy", days] as const,
     triageBackfill: ["ai", "triage", "backfill"] as const,
     ruleSuggestions: ["ai", "triage", "rule-suggestions"] as const,
+    triageProvider: ["ai", "triage", "provider"] as const,
+    triageProviderModels: ["ai", "triage", "provider-models"] as const,
   },
 
   leave: {
