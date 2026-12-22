@@ -100,3 +100,18 @@ export function isAiBlocked(e: unknown): boolean {
     ].includes(e.code)
   );
 }
+
+/**
+ * "Run triage again" / backfill failures. On an own AI key a 429 means the key's daily limit;
+ * the server says so in its message ("...daily limit for your AI key...").
+ */
+export function triageRunError(e: unknown): string {
+  if (
+    e instanceof ApiError &&
+    e.status === 429 &&
+    (e.code.includes("own_key") || /AI key/i.test(e.message))
+  ) {
+    return "Daily limit reached for your AI key; it resets at midnight UTC.";
+  }
+  return aiError(e);
+}
