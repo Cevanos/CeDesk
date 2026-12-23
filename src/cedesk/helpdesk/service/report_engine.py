@@ -43,6 +43,7 @@ BUSY_MESSAGE = "Too many reports are running. Try again in a moment."
 TAG_NOTE = "A ticket counts once in each of its tags, so the groups add up to more than the total."
 NO_LABEL = {
     "team": "No team", "assignee": "Unassigned", "type": "No type", "tag": "No tags",
+    "ai_intent": "No AI intent",
 }  # fmt: skip
 
 

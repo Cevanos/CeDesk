@@ -20,6 +20,7 @@ _FIRST_TEXT = (
 
 _COLUMNS = (
     "SELECT t.id, t.number, t.subject, t.topic, t.channel, t.fields, t.status, t.language, "
+    "t.ai_intent, "
     "t.contact_id, t.parent_id, t.team_id, t.assignee_id, a.name AS assignee_name, "
     "tm.name AS team_name, t.created_at, " + _FIRST_TEXT + " "
     "FROM hd_ticket t LEFT JOIN member a ON a.id = t.assignee_id "
@@ -71,6 +72,7 @@ async def candidates(
     result = await session.execute(
         text(
             "SELECT t.id, t.number, t.subject, t.topic, t.channel, t.fields, t.status, t.language, "
+            "t.ai_intent, "
             "t.contact_id, t.parent_id, t.team_id, t.assignee_id, a.name AS assignee_name, "
             "tm.name AS team_name, t.created_at, "
             "(SELECT left(m.body, :chars) FROM hd_message m WHERE m.ticket_id = t.id "

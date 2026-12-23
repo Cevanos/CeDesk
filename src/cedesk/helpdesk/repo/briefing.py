@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cedesk.helpdesk.domain.ai_log import Kind
+from cedesk.helpdesk.domain.ai_log import SIMILAR_LOOKUP, Kind
 from cedesk.helpdesk.domain.briefing import MAX_ITEMS
 
 _MINE = (
@@ -37,6 +37,35 @@ async def sla_tickets(
         ),
         _p(me, team, now=now),
     )  # fmt: skip
+    return result.mappings().all()
+
+
+async def escalated(s: AsyncSession, me: UUID, team: UUID | None) -> Sequence[RowMapping]:
+    """AI Triage C15: unresolved escalated tickets, oldest escalation first."""
+    result = await s.execute(
+        text(
+            "SELECT t.id, t.number, t.subject, t.escalated_at, t.escalation_reasons "
+            "FROM hd_ticket t WHERE t.escalated_at IS NOT NULL AND t.status <> 'resolved' "
+            "AND t.merged_into_id IS NULL AND " + _MINE + "ORDER BY t.escalated_at LIMIT :limit"
+        ),
+        _p(me, team),
+    )
+    return result.mappings().all()
+
+
+async def sla_at_risk(s: AsyncSession, me: UUID, team: UUID | None) -> Sequence[RowMapping]:
+    """AI Triage C20: open tickets the risk pass scored high (not yet due within the day:
+    those are already in `sla_tickets`)."""
+    result = await s.execute(
+        text(
+            "SELECT t.id, t.number, t.subject, t.sla_due_at, t.sla_risk_factors FROM hd_ticket t "  # noqa: S608
+            "WHERE t.status = 'open' AND t.merged_into_id IS NULL AND t.sla_risk = 'high' "
+            "AND t.sla_due_at >= now() + interval '1 day' AND "
+            + _MINE
+            + "ORDER BY t.sla_due_at LIMIT :limit"
+        ),
+        _p(me, team),
+    )
     return result.mappings().all()
 
 
@@ -99,7 +128,7 @@ async def numbers(s: AsyncSession, since: datetime) -> dict[str, int]:
         text(
             "SELECT "
             "(SELECT count(DISTINCT ticket_id) FROM hd_ai_action WHERE state IN "
-            " ('done', 'undone') AND finished_at >= :since) AS handled, "
+            " ('done', 'undone') AND finished_at >= :since AND kind <> :lookup) AS handled, "
             "(SELECT count(*) FROM hd_ai_action WHERE state = 'done' AND kind = 'close' "
             " AND decided_by IS NULL AND finished_at >= :since) AS solved_alone, "
             "(SELECT count(*) FROM hd_ticket WHERE source = 'cevanos' AND created_at >= :since)"
@@ -109,7 +138,7 @@ async def numbers(s: AsyncSession, since: datetime) -> dict[str, int]:
             " AND autonomy = 'automatic' AND finished_at >= :since) AS auto_actions, "
             "(SELECT count(*) FROM hd_ai_action WHERE undone_at >= :since) AS undone"
         ),
-        {"since": since},
+        {"since": since, "lookup": SIMILAR_LOOKUP},
     )
     row = result.mappings().one()
     return {k: int(v or 0) for k, v in row.items()}

@@ -69,6 +69,18 @@ async def _items(sm: Sessionmaker, caller: Caller, team: UUID | None, now: datet
                 continue
             title = f"#{t['number']} {t['subject']}"
             items.append(Item("sla", t["id"], t["id"], title, why, rank, due, (_open(t["id"]),)))
+        for t in await repo.escalated(s, me, team):
+            reasons = ", ".join(r.replace("_", " ") for r in t["escalation_reasons"] or ())
+            items.append(Item(
+                "escalation", t["id"], t["id"], f"#{t['number']} {t['subject']}",
+                f"Escalated: {reasons or 'needs a supervisor'}", Rank.sla_breached,
+                t["escalated_at"], (_open(t["id"]),),
+            ))  # fmt: skip
+        for t in await repo.sla_at_risk(s, me, team):
+            items.append(Item(
+                "sla_risk", t["id"], t["id"], f"#{t['number']} {t['subject']}",
+                "SLA likely to be missed", Rank.sla_close, t["sla_due_at"], (_open(t["id"]),),
+            ))  # fmt: skip
         for d in await repo.ready_drafts(s, me, team):
             low = float(d["confidence"]) < rules.LOW
             items.append(Item(

@@ -62,6 +62,13 @@ _FIELD_GROUP_SQL = {
     "topic": "t.topic",
     "sentiment": "t.sentiment",
     "tag": "g.tag",
+    # AI Triage C33: the ticket's AI intent, or (a backfilled, observe-only ticket) the
+    # intent of its latest stored run.
+    "ai_intent": (
+        "coalesce(t.ai_intent, (SELECT r.intent FROM hd_ai_triage r WHERE r.ticket_id = t.id "
+        "AND r.intent IS NOT NULL AND r.status IN ('applied', 'stored_only') "
+        "ORDER BY r.seq DESC LIMIT 1))"
+    ),
 }
 
 # Every filter is "parameter is NULL or matches", so one static text serves any mix.

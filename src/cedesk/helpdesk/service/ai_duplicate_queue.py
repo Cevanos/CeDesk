@@ -23,9 +23,9 @@ from uuid import UUID
 from sqlalchemy import RowMapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cedesk.helpdesk.domain import ai as ai_text
 from cedesk.helpdesk.domain import duplicates as rules
 from cedesk.helpdesk.domain.ai_features import Feature
+from cedesk.helpdesk.domain.ai_triage_signals import outbound, secrets_in
 from cedesk.helpdesk.domain.triage import language as detect
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import ai_cross_language as repo
@@ -47,8 +47,9 @@ def _body(first: RowMapping, second: RowMapping) -> dict[str, object]:
         texts = [str(row["first_text"] or "")]
         if row["last_id"] is not None and row["last_id"] != row["first_id"]:
             texts.append(str(row["last_text"] or ""))
-        side = rules.side(ai_text.clean(str(row["subject"])),
-                          [ai_text.clean(t) for t in texts], row["language"])  # fmt: skip
+        secrets = secrets_in([str(row["subject"]), *texts])
+        side = rules.side(outbound(str(row["subject"]), secrets),
+                          [outbound(t, secrets) for t in texts], row["language"])  # fmt: skip
         return side
 
     return {"a": one(first), "b": one(second)}
@@ -155,6 +156,7 @@ def facts(row: RowMapping) -> rules.Facts:
         channel=str(row["channel"]),
         orders=rules.order_numbers([row["subject"], row["first_text"]], row["fields"]),
         language=row["language"],
+        intent=row.get("ai_intent"),
     )
 
 

@@ -35,6 +35,7 @@ def field_defs(raw: Sequence[Any]) -> list[FieldDef]:
                 kind=FieldKind(f["kind"]),
                 options=tuple(str(o) for o in f.get("options") or ()),
                 required=bool(f.get("required", False)),
+                ai_fill=bool(f.get("ai_fill", False)),
             )
             for f in raw
         ]
@@ -50,6 +51,7 @@ def _stored(defs: Sequence[FieldDef]) -> list[dict[str, Any]]:
             "kind": d.kind.value,
             "options": [o.strip() for o in d.options],
             "required": d.required,
+            "ai_fill": d.ai_fill,
         }
         for d in defs
     ]

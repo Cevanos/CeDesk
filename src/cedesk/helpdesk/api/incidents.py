@@ -33,7 +33,9 @@ class IncidentOut(BaseModel):
     label: str = Field(description="INC-12")
     title: str
     state: IncidentState
-    kind: str | None = Field(description="topic or tag: what new tickets are matched by.")
+    kind: str | None = Field(
+        description="topic, tag or intent (AI Triage): what new tickets are matched by."
+    )
     value: str | None
     owner: IncidentPersonOut
     team: IncidentPersonOut
@@ -139,8 +141,8 @@ class IncidentIn(_In):
     team_id: UUID | None = None
     kind: str | None = Field(
         default=None,
-        pattern="^(topic|tag)$",
-        description="With value: new tickets with this topic or tag join.",
+        pattern="^(topic|tag|intent)$",
+        description="With value: new tickets with this topic, tag or AI intent join.",
     )
     value: Annotated[str, Field(min_length=1, max_length=60)] | None = None
 

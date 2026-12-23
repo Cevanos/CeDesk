@@ -28,8 +28,11 @@ from cedesk.helpdesk.api import ai_control as ai_control_api
 from cedesk.helpdesk.api import ai_cross_language as ai_cross_language_api
 from cedesk.helpdesk.api import ai_learning as ai_learning_api
 from cedesk.helpdesk.api import ai_log as ai_log_api
+from cedesk.helpdesk.api import ai_provider as ai_provider_api
 from cedesk.helpdesk.api import ai_simulation as ai_simulation_api
 from cedesk.helpdesk.api import ai_summary as ai_summary_api
+from cedesk.helpdesk.api import ai_triage as ai_triage_api
+from cedesk.helpdesk.api import ai_triage_phase3 as ai_triage_phase3_api
 from cedesk.helpdesk.api import api_keys as api_keys_api
 from cedesk.helpdesk.api import apps as apps_api
 from cedesk.helpdesk.api import archive as archive_api
@@ -116,6 +119,7 @@ from cedesk.helpdesk.domain import transcript as transcript_rules
 from cedesk.helpdesk.service import apps as apps_service
 from cedesk.helpdesk.service import jira as jira_service
 from cedesk.helpdesk.service import limits as limits_service
+from cedesk.helpdesk.service.ai_provider import make_own_keys
 from cedesk.helpdesk.service.errors import ServiceError, TooManyAttempts
 from cedesk.helpdesk.service.imports.framework import (
     file_limits,
@@ -232,6 +236,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.store = make_store(settings)
     # the connector (each workspace's key is in the db); chat files go to the store
     app.state.cevanos = make_cevanos(settings, store=app.state.store)
+    app.state.own_keys = make_own_keys(settings)  # own AI keys for AI Triage; None: off
     app.state.dns = DnsLookup()  # the support address DNS check (md C10)
     app.state.microsoft = make_microsoft(settings)  # Microsoft 365 connect; None when off
     app.state.stream_slots = Slots()  # open live streams per person (md C11)
@@ -524,6 +529,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(help_gaps_api.router, prefix="/api/v1")
     app.include_router(ai_learning_api.router, prefix="/api/v1")
     app.include_router(handover_insights_api.router, prefix="/api/v1")
+    app.include_router(ai_triage_api.router, prefix="/api/v1")
+    app.include_router(ai_triage_phase3_api.router, prefix="/api/v1")
+    app.include_router(ai_provider_api.router, prefix="/api/v1")
 
     @app.get("/healthz", tags=["health"], summary="The process is up")
     async def healthz() -> dict[str, str]:

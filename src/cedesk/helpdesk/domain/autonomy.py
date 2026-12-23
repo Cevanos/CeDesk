@@ -10,7 +10,9 @@ Levels, lowest first:
 
 Limits per kind (`limits`): `min_confidence` (0.8 by default for Automatic), `max_amount`
 + `currency`, `never_vip`, `never_negative`, `never_first_contact`, `max_reopens`, `teams`
-(Automatic only on these teams' tickets), `hours` (Automatic only between these UTC hours).
+(Automatic only on these teams' tickets), `hours` (Automatic only between these UTC hours),
+`only_ai_resolvable` (AI Triage C29, replies only: Automatic only when the latest triage
+found the ticket one AI can resolve; it can only lower a level, never raise one).
 The workspace's guardrails (G4) apply too. A failed limit lowers Automatic one step, to
 Ask first: a person decides (rule 4). `decide` is the only place the level is chosen, and
 it is called again at the moment of execution (rule 7).
@@ -50,7 +52,8 @@ MAX_LEVEL: dict[Kind, Level] = {k: Level.automatic for k in Kind} | {
 MIN_CONFIDENCE = 0.8
 LIMIT_KEYS = frozenset(
     {"min_confidence", "max_amount", "currency", "never_vip", "never_negative",
-     "never_first_contact", "max_reopens", "teams", "hours"}
+     "never_first_contact", "max_reopens", "teams", "hours", "never_escalated",
+     "only_ai_resolvable"}
 )  # fmt: skip
 
 
@@ -69,6 +72,11 @@ class Limits:
     max_reopens: int | None = None
     teams: tuple[UUID, ...] = ()  # empty: every team
     hours: tuple[int, int] | None = None  # [from, to) in UTC; to < from wraps midnight
+    # AI Triage C15: never act alone on an escalated ticket. None: on for replies, off for
+    # the rest (a reply is what a legal threat or a churn risk must not get from AI alone).
+    never_escalated: bool | None = None
+    # AI Triage C29: replies go out alone only on tickets the latest triage found eligible.
+    only_ai_resolvable: bool | None = None
 
 
 def parse_limits(raw: Mapping[str, Any] | None) -> Limits:
@@ -83,7 +91,8 @@ def parse_limits(raw: Mapping[str, Any] | None) -> Limits:
         if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
             raise BadAutonomy("`min_confidence`: 0 to 1.")
         found["min_confidence"] = float(value)
-    for name in ("never_vip", "never_negative", "never_first_contact"):
+    for name in ("never_vip", "never_negative", "never_first_contact", "never_escalated",
+                 "only_ai_resolvable"):  # fmt: skip
         if raw.get(name) is not None:
             if not isinstance(raw[name], bool):
                 raise BadAutonomy(f"`{name}`: true or false.")
@@ -125,7 +134,8 @@ def dump_limits(limits: Limits) -> dict[str, Any]:
         out["min_confidence"] = limits.min_confidence
     if limits.max_amount is not None:
         out["max_amount"], out["currency"] = str(limits.max_amount), limits.currency
-    for name in ("never_vip", "never_negative", "never_first_contact", "max_reopens"):
+    for name in ("never_vip", "never_negative", "never_first_contact", "max_reopens",
+                 "never_escalated", "only_ai_resolvable"):  # fmt: skip
         if getattr(limits, name) is not None:
             out[name] = getattr(limits, name)
     if limits.teams:
@@ -153,6 +163,8 @@ class Facts:
     reopen_count: int = 0
     team_id: UUID | None = None
     hour: int = 12  # now, UTC
+    escalated: bool = False  # AI Triage C15
+    ai_resolvable: bool = False  # AI Triage C29: the latest applied run found it eligible
 
 
 @dataclass(frozen=True)
@@ -213,6 +225,13 @@ def decide(
         reasons.append("team")
     if limits.hours is not None and not _in_hours(facts.hour, limits.hours):
         reasons.append("hours")
+    never_escalated = (
+        kind is Kind.reply if limits.never_escalated is None else limits.never_escalated
+    )
+    if facts.escalated and never_escalated:
+        reasons.append("escalated")
+    if kind is Kind.reply and limits.only_ai_resolvable and not facts.ai_resolvable:
+        reasons.append("not_ai_resolvable")
     if reasons:
         return Decision(Level.ask_first, stored, reasons)
     return Decision(Level.automatic, stored)

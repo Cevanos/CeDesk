@@ -50,6 +50,7 @@ class Feature(StrEnum):
     weekly_summary = "weekly_summary"  # 7: weekly report summary
     help_gaps = "help_gaps"  # 9: help-center gaps
     cross_language = "cross_language"  # 13: duplicates and merge across languages
+    triage = "triage"  # AI Triage (CEDESK_AI_TRIAGE_IMPLEMENTATION_PLAN.md, Phase 1)
 
 
 BUILT = frozenset(
@@ -73,6 +74,7 @@ BUILT = frozenset(
         Feature.help_gaps,
         Feature.learning,
         Feature.handover_insights,
+        Feature.triage,
     }
 )
 """Features that exist. Each AI-native PR adds its feature here."""
@@ -96,6 +98,9 @@ NEEDS: dict[Feature, Action] = {
     Feature.help_gaps: Action.settings,
     Feature.learning: Action.manage_ai,
     Feature.handover_insights: Action.manage_ai,
+    # Seeing a ticket's triage needs only the ticket; re-triage and feedback check
+    # `change_fields` themselves, settings and intents `manage_ai`.
+    Feature.triage: Action.read_ticket,
 }
 """The right a person needs, as the route checks it. Features not here (AI6 runs by itself
 during a handover) need none."""
@@ -154,6 +159,19 @@ _STATES: dict[AiState, tuple[FeatureState, str | None]] = {
 }
 
 
+# AI Triage on the business's own AI key (own-key plan): the same states, own words.
+OWN_KEY_UNREADABLE = (
+    "The saved AI key can't be read on this server. An Admin enters it again in Settings, "
+    "AI, Triage."
+)
+OWN_KEY_DAILY_LIMIT = (
+    "AI Triage is paused: today's limit for your AI key is reached. It starts again at "
+    "midnight (UTC)."
+)
+_OWN_KEY_REASONS = {AiState.key_unreadable: OWN_KEY_UNREADABLE,
+                    AiState.daily_cap: OWN_KEY_DAILY_LIMIT}  # fmt: skip
+
+
 @dataclass(frozen=True)
 class View:
     state: FeatureState
@@ -179,3 +197,10 @@ def view(feature: Feature, state: AiState, caller: Caller) -> View:
 
 def views(state: AiState, caller: Caller) -> dict[Feature, View]:
     return {feature: view(feature, state, caller) for feature in Feature}
+
+
+def own_key_view(state: AiState, caller: Caller) -> View:
+    """AI Triage when it runs on the business's own key (no Cevanos)."""
+    shown = view(Feature.triage, state, caller)
+    reason = _OWN_KEY_REASONS.get(state)
+    return View(shown.state, reason) if reason is not None else shown

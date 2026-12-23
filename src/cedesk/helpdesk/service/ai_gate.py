@@ -19,6 +19,11 @@ The caller's role is checked by the service before this, as for any route.
 `views` says the same thing for `GET /me`, per feature and per person, so the screens can
 show each feature available, locked, paused, off, not for this role, or not built yet.
 
+AI Triage alone may also run on the business's own AI key (own-key plan,
+`service/ai_provider.py`) when Cevanos is not connected: `triage_route` says which,
+`views` shows Triage by the key's state, and `require_triage` gates a person asking for a
+run. Every other feature stays locked without Cevanos.
+
 One exception, on purpose: AI6 (the real customer behind a Cevanos chat) runs inside the
 Cevanos handover webhook, with the connection the handover itself opened. It only happens
 when Cevanos is connected and calling us, so the lock holds there by construction; it has
@@ -39,6 +44,8 @@ from cedesk.helpdesk.domain.ai_runtime import Health
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.repo import ai as repo
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
+from cedesk.helpdesk.service import ai_provider
+from cedesk.helpdesk.service.ai_provider import OwnKey, OwnKeys
 from cedesk.helpdesk.service.cevanos import Link, key_readable, open_link
 from cedesk.helpdesk.service.errors import (
     AiCreditsExhausted,
@@ -89,7 +96,7 @@ async def _capped(s: AsyncSession, now: datetime) -> set[str]:
 
 
 async def views(
-    s: AsyncSession, cevanos: Cevanos | None, caller: Caller
+    s: AsyncSession, cevanos: Cevanos | None, caller: Caller, own_keys: OwnKeys | None = None
 ) -> tuple[AiState, dict[Feature, rules.View]]:
     now = datetime.now(UTC)
     found = await state(s, cevanos, caller.workspace_id, now)
@@ -99,7 +106,56 @@ async def views(
             feature = Feature(name)
             if shown[feature].state is rules.FeatureState.available and feature not in rules.READS:
                 shown[feature] = rules.View(rules.FeatureState.paused, rules.DAILY_CAP)
+    elif found is AiState.not_connected and own_keys is not None:
+        own, _ = await ai_provider.state(s, own_keys, caller.workspace_id, now)
+        if own is not AiState.not_connected:
+            shown[Feature.triage] = rules.own_key_view(own, caller)
     return found, shown
+
+
+ROUTE_CEVANOS = "cevanos"
+ROUTE_OWN_KEY = "own_key"
+
+
+async def triage_route(
+    s: AsyncSession, cevanos: Cevanos | None, own_keys: OwnKeys | None, workspace_id: UUID,
+    now: datetime | None = None,
+) -> tuple[str, AiState, OwnKey | None]:  # fmt: skip
+    """Where AI Triage runs: Cevanos when connected (whatever its state), else the own key
+    when one is saved, else Cevanos's "not connected". (route, state, the usable key)."""
+    now = now or datetime.now(UTC)
+    found = await state(s, cevanos, workspace_id, now)
+    if found is not AiState.not_connected or own_keys is None:
+        return ROUTE_CEVANOS, found, None
+    own, key = await ai_provider.state(s, own_keys, workspace_id, now)
+    if own is AiState.not_connected:
+        return ROUTE_CEVANOS, found, None
+    return ROUTE_OWN_KEY, own, key
+
+
+async def require_triage(
+    s: AsyncSession, cevanos: Cevanos | None, own_keys: OwnKeys | None, caller: Caller
+) -> OwnKey | None:
+    """A person asks for an AI Triage run (or turns it on): refused as `require` would,
+    by Cevanos's state or, without Cevanos, by the own key's. The own key when it is
+    what runs AI Triage; None for Cevanos."""
+    route, found, key = await triage_route(s, cevanos, own_keys, caller.workspace_id)
+    if route == ROUTE_CEVANOS:
+        await require(s, cevanos, caller, Feature.triage)
+        return None
+    if caller.api_key_id is not None and Feature.triage not in rules.FOR_API_KEYS:
+        raise Forbidden(rules.NOT_FOR_KEYS)
+    if found is AiState.key_unreadable:
+        raise CevanosNotConnected(rules.OWN_KEY_UNREADABLE)
+    if found is AiState.off:
+        raise AiOff(rules.OFF)
+    if found is AiState.daily_cap:
+        raise AiDailyCap(
+            rules.OWN_KEY_DAILY_LIMIT, retry_after=runtime.resets_in(datetime.now(UTC))
+        )
+    if key is None:  # not reached: an own route always comes with its key
+        raise CevanosNotConnected(rules.OWN_KEY_UNREADABLE)
+    return key
 
 
 async def refusal(

@@ -35,6 +35,10 @@ class FieldDefIn(Body):
     kind: FieldKind
     options: list[str] = Field(default=[], description="Select fields only.")
     required: bool = False
+    ai_fill: bool = Field(
+        default=False,
+        description="AI Triage may fill it while empty (needs Cevanos; never overwrites).",
+    )
 
 
 class FieldDefOut(BaseModel):
@@ -43,6 +47,7 @@ class FieldDefOut(BaseModel):
     kind: FieldKind
     options: list[str]
     required: bool
+    ai_fill: bool = False
 
 
 class TicketTypeIn(Body):
@@ -341,6 +346,33 @@ class TicketRowOut(BaseModel):
         "(a customer reply wakes it sooner). null: not snoozed.",
     )
     sla: SlaOut | None = None
+    # AI Triage (Phase 1): the state of the run and the values rules and filters read.
+    triage_state: str = Field(
+        default="none", description="none | pending | done | failed | held (AI Triage)."
+    )
+    ai_intent: str | None = Field(default=None, description="The intent key AI Triage found.")
+    ai_urgency: Priority | None = Field(default=None, description="AI Triage's urgency.")
+    emotion: str | None = Field(default=None, description="AI Triage's emotion.")
+    emotion_intensity: float | None = None
+    # AI Triage (Phase 2)
+    escalated_at: datetime | None = Field(default=None, description="Escalated (C15).")
+    escalation_reasons: list[str] = Field(
+        default_factory=list,
+        description="legal | churn | chargeback | safety | press | repeated_failure | abuse",
+    )
+    spam_state: str = Field(default="none", description="none | suspected | confirmed | cleared")
+    spam_kind: str | None = None
+    complexity: str | None = Field(default=None, description="simple | standard | complex")
+    sla_risk: str | None = Field(
+        default=None, description="low | medium | high: may the SLA be missed? (no AI)"
+    )
+    sla_risk_at: datetime | None = None
+    sla_risk_factors: dict[str, Any] | None = None
+    set_by: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Who last set each field: {field: {src: person|rule|ai|routing, at, by?}}"
+        " and `tags_removed` (tags a person removed). AI never changes a person's value.",
+    )
 
 
 class MessageFileOut(BaseModel):

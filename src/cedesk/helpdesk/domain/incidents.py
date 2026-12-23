@@ -5,6 +5,8 @@ become one incident, handled once, with one update to every affected customer. P
   `window` minutes are counted by triage topic (not the general one) and by tag. A group
   that reaches `threshold` tickets, and that no open or suggested incident covers yet,
   becomes a `suggested` incident with those tickets. Admins and Supervisors are told.
+  AI Triage (Phase 2, C22) adds a third key, the AI intent, counted last: tickets a topic
+  or tag group already took are not counted again, so without AI nothing changes.
   Nothing goes to customers by itself.
 - States: `suggested` (found by the worker), `open` (someone took it on), `resolved`,
   `dismissed` (not a real incident). Only suggested and open incidents take tickets; a
@@ -48,6 +50,7 @@ ACTIVE = (IncidentState.suggested.value, IncidentState.open.value)
 class Kind(StrEnum):
     topic = "topic"
     tag = "tag"
+    intent = "intent"  # AI Triage (C22)
 
 
 class IncidentError(ValueError):
@@ -66,7 +69,7 @@ class Group:
 
     @property
     def title(self) -> str:
-        what = "topic" if self.kind is Kind.topic else "tag"
+        what = {Kind.topic: "topic", Kind.tag: "tag", Kind.intent: "request"}[self.kind]
         return f"{len(self.ticket_ids)} tickets about {what} “{self.value}”"[:TITLE_MAX]
 
 
@@ -84,6 +87,7 @@ def spikes(
     taken = {(k, v.lower()) for k, v in covered}
     by_topic: dict[str, list[str]] = {}
     by_tag: dict[str, list[str]] = {}
+    by_intent: dict[str, list[str]] = {}
     for t in tickets:
         tid = str(t["id"])
         topic = t.get("topic")
@@ -93,9 +97,12 @@ def spikes(
         assert isinstance(tags, Sequence)
         for tag in dict.fromkeys(str(x) for x in tags):
             by_tag.setdefault(tag, []).append(tid)
+        intent = t.get("ai_intent")
+        if isinstance(intent, str) and intent:
+            by_intent.setdefault(intent, []).append(tid)
     found: list[Group] = []
     claimed: set[str] = set()  # a ticket starts in one incident only
-    for kind, groups in ((Kind.topic, by_topic), (Kind.tag, by_tag)):
+    for kind, groups in ((Kind.topic, by_topic), (Kind.tag, by_tag), (Kind.intent, by_intent)):
         ranked = sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0]))
         for value, all_ids in ranked:
             ids = [i for i in all_ids if i not in claimed]
@@ -112,12 +119,15 @@ def matches(
     incident_value: str | None,
     topic: str | None,
     tags: Sequence[str],
+    intent: str | None = None,
 ) -> bool:
     """A new ticket belongs to an active incident with its topic or one of its tags."""
     if not incident_kind or not incident_value:
         return False
     if incident_kind == Kind.topic.value:
         return topic == incident_value
+    if incident_kind == Kind.intent.value:
+        return intent == incident_value
     return incident_value.lower() in {t.lower() for t in tags}
 
 
