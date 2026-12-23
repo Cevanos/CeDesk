@@ -55,12 +55,15 @@ async def set_triage(
     session: AsyncSession, ticket_id: UUID, topic: str, sentiment: str, language: str | None
 ) -> None:
     """Only the triage columns; `updated_at` stays (the customer's message moves it).
-    A mood from Cevanos's AI is kept: it read the whole chat, the keywords only guess."""
+    A mood from Cevanos's AI is kept: it read the whole chat, the keywords only guess. So
+    are a topic and a language AI Triage or a person set (`set_by`, AI Triage plan 10.1)."""
     await session.execute(
         text(
-            "UPDATE hd_ticket SET topic = :topic, sentiment = CASE WHEN sentiment_by_cevanos "
+            "UPDATE hd_ticket SET topic = CASE WHEN set_by->'topic'->>'src' IN ('ai', 'person') "
+            "THEN topic ELSE :topic END, sentiment = CASE WHEN sentiment_by_cevanos "
             "THEN sentiment ELSE :sentiment END, "
-            "language = coalesce(:language, language) WHERE id = :id"
+            "language = CASE WHEN set_by->'language'->>'src' IN ('ai', 'person') "
+            "THEN language ELSE coalesce(:language, language) END WHERE id = :id"
         ),
         {"id": ticket_id, "topic": topic, "sentiment": sentiment, "language": language},
     )

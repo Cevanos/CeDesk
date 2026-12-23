@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from cedesk.helpdesk.domain.ai_triage_signals import outbound, secrets_in
 from cedesk.helpdesk.domain.apps import Order, Payment
 from cedesk.helpdesk.domain.redaction import redact
 
@@ -89,24 +90,25 @@ def clean(text: str) -> str:
     return redact(text)[0]
 
 
-def conversation(lines: Sequence[Line], *, notes: bool) -> str:
+def conversation(lines: Sequence[Line], *, notes: bool, subject: str = "") -> str:
     """The ticket as text for Cevanos: `Customer (Priya): ...` per message, oldest first.
     Only the newest messages that fit; system lines never; notes only when asked (the
     summary is for agents; a draft is for the customer, so it never sees a note)."""
+    secrets = secrets_in([subject, *(line.body for line in lines)])
     out: list[str] = []
     size = 0
     for line in reversed(lines[-MESSAGES_MAX:]):
         if line.kind not in SPEAKERS or (line.kind == "note" and not notes):
             continue
         who = SPEAKERS[line.kind] + (f" ({line.author})" if line.author else "")
-        entry = f"{who}: {line.body.strip()}"
+        entry = f"{who}: {outbound(line.body.strip(), secrets)}"
         if size + len(entry) > CONVERSATION_MAX:
             if not out:  # one long message: its end is cut, never the whole ticket
                 out.append(entry[:CONVERSATION_MAX])
             break
         out.append(entry)
         size += len(entry) + 2
-    return clean("\n\n".join(reversed(out)))
+    return clean("\n\n".join(reversed(out)))  # the authors' names too
 
 
 def _data(raw: Any) -> Any:

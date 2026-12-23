@@ -25,6 +25,7 @@ from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.tickets import FieldError, Priority, Status
+from cedesk.helpdesk.repo import ai_triage_assist as triage_assist_repo
 from cedesk.helpdesk.repo import macros as repo
 from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
@@ -336,6 +337,11 @@ async def run_macro(
         await sla.refresh(s, ticket_ids=[ticket_id])
         if resolving:
             await children.child_resolved(s, caller.workspace_id, before, who, caller.member_id)
+        if caller.ai_action_id is None:  # AI Triage C30: what people run, per intent
+            await triage_assist_repo.insert_macro_use(
+                s, caller.workspace_id, macro_id=macro_id, ticket_id=ticket_id,
+                member_id=caller.member_id,
+            )  # fmt: skip
         lines = [engine.line(str(macro["name"]), who, done), *cleared]
         lines += [routed_line] if routed_line else []
         for body in lines:

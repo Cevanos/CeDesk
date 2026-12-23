@@ -9,6 +9,8 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cedesk.helpdesk.domain.ai_log import SIMILAR_LOOKUP
+
 _COLUMNS = (
     "SELECT id, period_start, period_end, state, numbers, text, suggestion, ai_action_id, "
     "error, tried_at, regenerated_at, created_at, updated_at FROM hd_ai_summary "
@@ -125,8 +127,8 @@ async def ai_counts(session: AsyncSession, start: datetime, end: datetime) -> di
     result = await session.execute(
         text(
             "SELECT state, count(*) FROM hd_ai_action WHERE created_at >= :a AND created_at < :b "
-            "GROUP BY state"
+            "AND kind <> :lookup GROUP BY state"
         ),
-        {"a": start, "b": end},
+        {"a": start, "b": end, "lookup": SIMILAR_LOOKUP},
     )
     return {str(r[0]): int(r[1]) for r in result.all()}

@@ -24,11 +24,13 @@ from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import ai as ai_text
 from cedesk.helpdesk.domain import paging
 from cedesk.helpdesk.domain.ai_features import AiState
+from cedesk.helpdesk.domain.ai_triage_signals import outbound, secrets_in
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.repo import ai as ai_repo
 from cedesk.helpdesk.repo import ai_learning as repo
 from cedesk.helpdesk.repo import auth as auth_repo
+from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import ai_admin, ai_gate, audit
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import CevanosNotConnected, Invalid, NotFound
@@ -46,7 +48,9 @@ async def for_draft(
     if not await repo.enabled(s):
         return []
     rows = await repo.pick(s, topic, language, EXAMPLES_MAX)
-    return [{"before": str(r["before"]), "after": str(r["after"])} for r in rows]
+    return [
+        {"before": outbound(str(r["before"])), "after": outbound(str(r["after"]))} for r in rows
+    ]
 
 
 async def after_edit(
@@ -62,7 +66,12 @@ async def after_edit(
     """Rule 2, in the send's transaction: whether it was stored."""
     if not await repo.enabled(s) or not await ai_repo.has_connection(s):
         return False
-    first, last = ai_text.clean(before).strip()[:TEXT_MAX], ai_text.clean(after).strip()[:TEXT_MAX]
+    rows = await ticket_repo.messages(s, ticket_id, limit=ai_text.MESSAGES_MAX)
+    detail = await ticket_repo.ticket_detail(s, ticket_id)
+    subject = str(detail["subject"] or "") if detail is not None else ""
+    secrets = secrets_in([subject, *(str(m["body"] or "") for m in rows)])
+    first = outbound(before, secrets).strip()[:TEXT_MAX]
+    last = outbound(after, secrets).strip()[:TEXT_MAX]
     if not first or not last:
         return False
     await repo.add_example(s, workspace_id, draft_id=draft_id, ticket_id=ticket_id,

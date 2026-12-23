@@ -309,3 +309,28 @@ async def test_the_stored_draft_follows_the_workspace_guardrails(
     await customer_writes(sm, w, "Any news?")
     await run(sm, world)
     assert (await draft_of(cv, w))["draft"]["body"] == linked
+
+
+async def test_remove_it_stales_the_draft_and_refresh_writes_a_clean_one(
+    cv: AsyncClient,  # noqa: F811
+    app_sessionmaker: Sm,
+    world: FakeAi,  # noqa: F811
+) -> None:
+    sm = app_sessionmaker
+    w = await ready(cv, sm, world)
+    await customer_writes(sm, w, "I can't log in. My password is Blue-Tree-42, please check.")
+    await run(sm, world)
+    first = (await draft_of(cv, w))["draft"]
+    assert "Blue-Tree-42" not in str(sent_to_cevanos(world)[-1])  # never left, before any click
+    messages = ok(await cv.get(f"{T}/{w['ticket']}/messages", headers=w["admin"]))["messages"]
+    message = next(m for m in messages if "Blue-Tree-42" in m["body"])
+    ok(await cv.post(f"/api/v1/messages/{message['id']}/redact", headers=w["admin"],
+                     json={"kind": "password"}))  # fmt: skip
+    assert (await draft_of(cv, w))["state"] == "none"
+    row = ok(await cv.get(f"/api/v1/ai/actions/{first['ai_action_id']}", headers=w["admin"]))
+    assert row["state"] == "discarded"
+    ok(await cv.post(f"{T}/{w['ticket']}/ai-draft/refresh", headers=w["asha"]), 202)
+    await run(sm, world)
+    again = await draft_of(cv, w)
+    assert again["state"] == "ready" and again["draft"]["id"] != first["id"]
+    assert "[password removed]" in sent_to_cevanos(world)[-1]["customer_text"]

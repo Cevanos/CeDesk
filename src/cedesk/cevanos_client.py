@@ -22,6 +22,7 @@ Routes (all but `/v1/me` are what Cevanos still has to add, md 14.19 and section
 - `GET  /v1/contacts/{id}/orders`         and `.../payments`: from its stores (AI5)
 - `GET  /v1/analytics/summary?from&to`    the AI numbers (AI7, `analytics:read`)
 - `POST /v1/governance/holds/{id}/decision` `{"decision", "note", "decided_by"}` (X7)
+- `POST /v1/tickets/triage`               AI Triage contract v1 (`ai:assist`)
 
 Every success is `{"data": ...}`, maybe with `"meta": {"credits_used", "credits_remaining",
 "request_id"}` (AI-native plan C2); every refusal `{"error": {"code", "message"}}`; a 402 is
@@ -118,6 +119,14 @@ class CevanosApi(Protocol):
 
     async def send_suggestion(self, body: Mapping[str, Any], *, key: str) -> Any: ...
 
+    async def triage_ticket(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def similar_index(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def similar_tickets(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
+    async def similar_refs(self, body: Mapping[str, Any], *, key: str) -> Any: ...
+
     async def contacts(self, *, email: str) -> Any: ...
 
     async def orders(self, contact_id: str) -> Any: ...
@@ -181,8 +190,11 @@ class HttpCevanos:
         key: str | None,
         params: Mapping[str, str] | None = None,
         wait_seconds: float = TIMEOUT_SECONDS,
+        headers: Mapping[str, str] | None = None,
     ) -> Any:
+        extra = headers
         headers = dict(self._headers)
+        headers.update(extra or {})
         if key is not None:
             headers["Idempotency-Key"] = key
         try:
@@ -338,6 +350,34 @@ class HttpCevanos:
         text, kind, article_title}`) -> `{id}`. The same key gives back the same one; CeDesk
         never changes Cevanos itself."""
         return await self._ai("suggestions", body, key)
+
+    async def triage_ticket(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """AI Triage (contract v1, docs/developers/11-ai-triage-contract-v1.md): the ticket,
+        the closed lists to answer from and what to predict -> `{data: {intent, category,
+        urgency, ...}, meta}`. One call per run; the job's key on every retry, so a retry
+        is never charged twice."""
+        return await self._call(
+            "POST", f"{self._base}/v1/tickets/triage", json=body, key=key,
+            wait_seconds=AI_TIMEOUT_SECONDS, headers={"X-Contract-Version": "1"},
+        )  # fmt: skip
+
+    async def similar_index(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """AI Triage C26: `{index: [{ref, summary, intent, resolved_at}], delete: [ref]}`
+        -> `{indexed, deleted}`. Summaries only (D16), never a message."""
+        return await self._call("POST", f"{self._base}/v1/tickets/similar/index", json=body,
+                                key=key, wait_seconds=AI_TIMEOUT_SECONDS)  # fmt: skip
+
+    async def similar_tickets(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """AI Triage C26: `{ref, text, intent, limit}` -> `{similar: [{ref, score}]}`,
+        refs of this workspace's own index only."""
+        return await self._call("POST", f"{self._base}/v1/tickets/similar", json=body,
+                                key=key, wait_seconds=AI_TIMEOUT_SECONDS)  # fmt: skip
+
+    async def similar_refs(self, body: Mapping[str, Any], *, key: str) -> Any:
+        """AI Triage C26, the nightly check: `{after, limit}` -> `{refs, next}`: what the
+        index holds, page by page, so what CeDesk no longer has is deleted there too."""
+        return await self._call("POST", f"{self._base}/v1/tickets/similar/refs", json=body,
+                                key=key, wait_seconds=AI_TIMEOUT_SECONDS)  # fmt: skip
 
     async def contacts(self, *, email: str) -> Any:
         return await self._call("GET", f"{self._base}/v1/contacts", key=None,

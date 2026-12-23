@@ -46,7 +46,7 @@ async def recent_tickets(session: AsyncSession, minutes: int) -> Sequence[Row]:
     newest first."""
     result = await session.execute(
         text(
-            "SELECT t.id, t.topic, t.tags FROM hd_ticket t "
+            "SELECT t.id, t.topic, t.tags, t.ai_intent FROM hd_ticket t "
             "WHERE t.created_at >= now() - make_interval(mins => :minutes) "
             "AND t.status <> 'resolved' AND t.merged_into_id IS NULL "
             "AND NOT EXISTS (SELECT 1 FROM hd_incident_ticket i "
@@ -147,6 +147,7 @@ async def matching_new(
             "  - make_interval(mins => :minutes) "
             "AND t.status <> 'resolved' AND t.merged_into_id IS NULL "
             "AND ((:kind = 'topic' AND t.topic = :value) "
+            "  OR (:kind = 'intent' AND t.ai_intent = :value) "
             "  OR (:kind = 'tag' AND EXISTS (SELECT 1 FROM unnest(t.tags) g "
             "                                WHERE lower(g) = lower(:value)))) "
             "AND NOT EXISTS (SELECT 1 FROM hd_incident_ticket i "

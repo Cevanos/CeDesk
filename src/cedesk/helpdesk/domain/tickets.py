@@ -91,6 +91,7 @@ class FieldDef:
     kind: FieldKind
     options: tuple[str, ...] = ()
     required: bool = False
+    ai_fill: bool = False  # AI Triage may fill it when empty (C14); off unless an Admin opts in
 
 
 def check_definitions(defs: Sequence[FieldDef]) -> None:

@@ -18,9 +18,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import ai_triage as ai_triage_rules
+from cedesk.helpdesk.domain import ai_triage_signals, events, paging
 from cedesk.helpdesk.domain import bulk as bulk_rules
 from cedesk.helpdesk.domain import companies as company_rules
-from cedesk.helpdesk.domain import events, paging
 from cedesk.helpdesk.domain import resolution as receipt_rules
 from cedesk.helpdesk.domain import snooze as snooze_rules
 from cedesk.helpdesk.domain import tickets as rules
@@ -42,6 +43,7 @@ from cedesk.helpdesk.domain.tickets import (
     Sort,
     Status,
 )
+from cedesk.helpdesk.repo import ai_triage as triage_repo
 from cedesk.helpdesk.repo import catalog, outbox
 from cedesk.helpdesk.repo import companies as company_repo
 from cedesk.helpdesk.repo import contacts as contact_repo
@@ -51,6 +53,7 @@ from cedesk.helpdesk.repo import tickets as repo
 from cedesk.helpdesk.repo.tickets import Row
 from cedesk.helpdesk.service import (
     ai_draft_queue,
+    ai_triage_queue,
     audit,
     children,
     followers,
@@ -635,6 +638,12 @@ async def _create(
                 await _tell_assignee(
                     s, origin, ticket_id, pick.agent.member_id, view.ticket["number"], subject.text
                 )
+        if caller is not None:  # what the person chose is theirs (AI Triage precedence)
+            chosen = [k for k in ("team_id", "type_id", "assignee_id") if getattr(new, k)]
+            if chosen:
+                await triage_repo.merge_set_by(s, ticket_id, ai_triage_rules.marks(
+                    chosen, ai_triage_rules.Source.person, datetime.now(UTC),
+                    by=str(caller.member_id)))  # fmt: skip
         await sla.refresh(s, ticket_ids=[ticket_id])
         view = await _view(
             s, ticket_id, (scope_rules.visible_team(caller) if caller is not None else None)
@@ -645,6 +654,12 @@ async def _create(
                         events.message(first_message, "customer", None))  # fmt: skip
             if caller is None:  # from a channel: a reply draft for it (AI-native Feature 2)
                 await ai_draft_queue.after_customer_message(s, origin.workspace_id, ticket_id)
+            if not new.from_split:  # AI Triage in the background (never waits; imports and
+                # splits never get here or are skipped)
+                await ai_triage_queue.queue(
+                    s, origin.workspace_id, ticket_id, ai_triage_rules.Trigger.created,
+                    channel=new.channel.value, message_id=first_message,
+                )  # fmt: skip
         if view.ticket["assignee_id"] is not None:
             by = origin.member_id if new.assignee_id is not None else None  # None: routing
             await _emit(s, origin, view.ticket, events.Event.assignment_changed,
@@ -683,6 +698,7 @@ async def _page(
     imported: Sequence[str] | None = None,
     snoozed: bool | None = None,
     waiting: bool | None = None,
+    triage: Mapping[str, Any] | None = None,
 ) -> tuple[Sequence[Row], str | None]:
     try:
         after = rules.decode_cursor(cursor, sort) if cursor else None
@@ -706,6 +722,7 @@ async def _page(
         sort=sort.value,
         after=after,
         limit=limit + 1,
+        triage=triage,
     )
     page = rows[:limit]
     next_cursor = None
@@ -736,9 +753,13 @@ async def list_tickets(
     imported: str | None = None,
     snoozed: bool | None = None,
     waiting: bool | None = None,
+    triage: Mapping[str, Any] | None = None,
 ) -> TicketPage:
     """A page of tickets in `sort` order; pass `next_cursor` back as `cursor` for the
     next page (the same filters and sort must be sent again).
+
+    `triage`: AI Triage filters (`ai_intent`, `topic`, `ai_urgency`, `sentiment`,
+    `emotion`, `language`, `triage_state`, `type_id`), each one value or None.
 
     `imported`: only tickets brought from another help desk (M10): `any`, or one source.
     `snoozed`: True only snoozed tickets, False none of them (plan 1.1).
@@ -775,6 +796,7 @@ async def list_tickets(
             imported=f.sources,
             snoozed=f.snoozed,
             waiting=f.waiting,
+            triage=triage,
         )
         counts = await repo.counts_by_status(s, scope_rules.visible_team(caller))
         snoozed_count = await repo.snoozed_count(s, scope_rules.visible_team(caller))
@@ -1181,6 +1203,8 @@ async def change_ticket(
             await sla.refresh(s, ticket_ids=[ticket_id])
             for body in lines:
                 await _line(s, caller, ticket_id, body)
+            await _mark_sources(s, caller, ticket_id, current, new, rerouted=rerouted,
+                                language=language_changed)  # fmt: skip
         if new["status"] != current["status"]:  # followers hear of status changes (1.5)
             await followers.tell(
                 s, caller.workspace_id, ticket_id,
@@ -1242,6 +1266,52 @@ async def _tell_resolved(s: AsyncSession, caller: Caller, ticket_id: UUID, who: 
             await messages.add_chat_notice(s, caller, detail, body=body, who=who)
     except Exception:
         logger.exception("resolve message not sent", extra={"ticket_id": ticket_id})
+
+
+async def _mark_sources(
+    s: AsyncSession,
+    caller: Caller,
+    ticket_id: UUID,
+    current: Mapping[Any, Any],
+    new: Mapping[str, Any],
+    *,
+    rerouted: bool,
+    language: bool,
+) -> None:
+    """Who set each changed field (AI Triage precedence, plan 10.1): a person, or the AI
+    acting through autonomy; an assignee routing picked is `routing`. Tags a person removes
+    are remembered so AI never adds them back to this ticket."""
+    now = datetime.now(UTC)
+    src = ai_triage_rules.Source.ai if caller.ai_action_id else ai_triage_rules.Source.person
+    by = None if caller.ai_action_id else str(caller.member_id)
+    moved = [k for k in ("priority", "status", "type_id", "team_id") if new[k] != current[k]]
+    if language:
+        moved.append("language")
+    entries = ai_triage_rules.marks(moved, src, now, by=by)
+    if new["assignee_id"] != current["assignee_id"]:
+        who = ai_triage_rules.Source.routing if rerouted else src
+        entries |= ai_triage_rules.marks(["assignee_id"], who, now,
+                                         by=None if rerouted else by)  # fmt: skip
+    removed: list[str] = []
+    added: list[str] = []
+    if src is ai_triage_rules.Source.person:
+        removed = [t for t in current["tags"] if t not in new["tags"]]
+        added = [t for t in new["tags"] if t not in current["tags"]]
+    if src is ai_triage_rules.Source.person:
+        # AI Triage C25: a person changed what AI set less than a day ago: a correction.
+        for name, run_id in ai_triage_signals.edited_after(current["set_by"], moved, now):
+            column = {v: k for k, v in ai_triage_signals.FEEDBACK_NAME.items()}[name]
+            await triage_repo.insert_feedback(
+                s, caller.workspace_id, ticket_id=ticket_id,
+                run_id=UUID(run_id) if run_id else None, field=name, verdict="edited_after",
+                ai_value=_short(current[column]), correct_value=_short(new[column]), note=None,
+                member_id=caller.member_id,
+            )  # fmt: skip
+    await triage_repo.merge_set_by(s, ticket_id, entries, removed=removed, added=added)
+
+
+def _short(value: Any) -> str | None:
+    return None if value is None else str(value)[:200]
 
 
 NOT_WAITING = "This ticket isn't waiting to be accepted."

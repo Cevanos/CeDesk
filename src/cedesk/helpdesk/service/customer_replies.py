@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cedesk.db import workspace_session
 from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import snooze as snooze_rules
+from cedesk.helpdesk.domain.ai_triage import Trigger
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.domain.reports import IMPORT_SOURCES
@@ -39,7 +40,14 @@ from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import outbox
 from cedesk.helpdesk.repo import sla as sla_repo
 from cedesk.helpdesk.repo import tickets as repo
-from cedesk.helpdesk.service import ai_draft_queue, followers, routing, sla, triage
+from cedesk.helpdesk.service import (
+    ai_draft_queue,
+    ai_triage_queue,
+    followers,
+    routing,
+    sla,
+    triage,
+)
 from cedesk.helpdesk.service import automation as runs
 from cedesk.helpdesk.service import rules as automation
 from cedesk.helpdesk.service.attachments import IncomingFiles, save_incoming
@@ -167,6 +175,16 @@ async def customer_reply(
             if detail["source"] in IMPORT_SOURCES and detail["sla_started_at"] is None:
                 await sla_repo.start_clock(s, ticket_id)
                 await sla.refresh(s, ticket_ids=[ticket_id])
+            # AI Triage again for the new message, after a short wait so several messages
+            # in a row make one run (not for a thank-you on a resolved ticket: it stays so,
+            # and never for an imported ticket).
+            # A reply that reopens a resolved ticket is its own trigger (C18).
+            if detail["source"] not in IMPORT_SOURCES:
+                reopens = before["status"] == Status.resolved.value
+                await ai_triage_queue.queue(
+                    s, workspace_id, ticket_id, Trigger.reopen if reopens else Trigger.reply,
+                    channel=str(detail["channel"]), message_id=message_id,
+                )  # fmt: skip
         # Topic and language from all they wrote; the mood from this message (I4).
         await triage.retriage(s, ticket_id, newest=body, cfg=cfg)
         await save_incoming(

@@ -33,9 +33,11 @@ from cedesk.helpdesk.domain import autonomy as autonomy_rules
 from cedesk.helpdesk.domain import guardrails
 from cedesk.helpdesk.domain.ai_features import Feature
 from cedesk.helpdesk.domain.ai_log import Kind
+from cedesk.helpdesk.domain.ai_triage_signals import outbound, secrets_in
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import ai as repo
+from cedesk.helpdesk.repo import ai_triage_signals as triage_signals_repo
 from cedesk.helpdesk.repo import articles as article_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import (
@@ -82,17 +84,21 @@ async def _ticket_view(sm: Sessionmaker, workspace_id: UUID, ticket_id: UUID) ->
                 s, query, status="published", category_id=None, limit=rules.CANDIDATES
             )
         candidates = [_candidate(a) for a in found]
-        return {
-            "detail": detail,
-            "message_id": last["id"],
-            "body": {
-                "customer_text": ai_text.clean(str(last["body"] or "")),
-                "conversation": ai_text.conversation(lines, notes=False),
-                "language": detail["language"],
-                "candidates": candidates,
-                "examples": await ai_learning.for_draft(s, detail["topic"], detail["language"]),
-            },
+        subject = str(detail["subject"] or "")
+        secrets = secrets_in([subject, *(line.body for line in lines)])
+        body: dict[str, Any] = {
+            "customer_text": outbound(str(last["body"] or ""), secrets),
+            "conversation": ai_text.conversation(lines, notes=False, subject=subject),
+            "language": detail["language"],
+            "candidates": candidates,
+            "examples": await ai_learning.for_draft(s, detail["topic"], detail["language"]),
         }
+        # AI Triage's checklist (C17): what to ask the customer for. Sent only when there
+        # is something to ask (a Cevanos without it gets the request it always got).
+        ask_for = await triage_signals_repo.ask_for(s, ticket_id)
+        if ask_for:
+            body["ask_for"] = ask_for
+        return {"detail": detail, "message_id": last["id"], "body": body}
 
 
 async def handle_job(sm: Sessionmaker, job: ai_jobs.Job) -> Any:

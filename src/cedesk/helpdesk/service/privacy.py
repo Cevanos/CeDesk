@@ -38,6 +38,7 @@ from cedesk.helpdesk.domain.exports import ExportFile, archived_export, export_t
 from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import agent as agent_repo
 from cedesk.helpdesk.repo import ai as ai_repo
+from cedesk.helpdesk.repo import ai_triage as triage_repo
 from cedesk.helpdesk.repo import archive as archive_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import automation as automation_repo
@@ -45,8 +46,9 @@ from cedesk.helpdesk.repo import contact_fields as field_repo
 from cedesk.helpdesk.repo import contacts as contact_repo
 from cedesk.helpdesk.repo import limits as limits_repo
 from cedesk.helpdesk.repo import privacy as repo
+from cedesk.helpdesk.repo import similar_tickets as similar_repo
 from cedesk.helpdesk.repo.privacy import ERASED, ERASED_NAME
-from cedesk.helpdesk.service import audit, campaigns
+from cedesk.helpdesk.service import audit, campaigns, similar_tickets
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
@@ -271,6 +273,7 @@ async def erase(
             await store.delete(key)
         counts = await repo.erase_tickets(s, ids)
         counts["ai_actions"] = await ai_repo.erase_actions(s, contact_id, ids)  # Feature A6
+        counts["ai_triage"] = await triage_repo.erase_for_tickets(s, ids)  # AI Triage 13.3
         counts |= await repo.erase_messages(s, copies)
         counts["archived_tickets"] = await archive_repo.erase_for_contact(
             s, contact_id, erased=ERASED, name=ERASED_NAME
@@ -296,6 +299,10 @@ async def erase(
         for r in retained:
             await limits_repo.forget_export(s, r["id"])
         counts["retention_exports"] = len(retained)
+        # AI Triage C26: their tickets leave Cevanos's similar-ticket index as soon as a
+        # job can run (the customer is marked erased above, so the sync finds them).
+        if await similar_repo.to_remove(s, 1, everything=False):
+            await similar_tickets.queue_sync(s, caller.workspace_id)
         await repo.insert_request(
             s, caller.workspace_id, request_id=request_id, kind="erase",
             contact_id=contact_id, requested_by=caller.member_id, counts=counts,

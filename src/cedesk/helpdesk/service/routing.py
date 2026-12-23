@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import ai_triage as triage_rules
 from cedesk.helpdesk.domain import audit as audit_rules
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
@@ -22,6 +23,8 @@ from cedesk.helpdesk.domain.routing import (
     pick_agent,
 )
 from cedesk.helpdesk.domain.triage import SKILL_FOR_LANGUAGE
+from cedesk.helpdesk.repo import ai_triage as triage_repo
+from cedesk.helpdesk.repo import ai_triage_signals as triage_signals_repo
 from cedesk.helpdesk.repo import catalog
 from cedesk.helpdesk.repo import leave as leave_repo
 from cedesk.helpdesk.repo import routing as repo
@@ -90,12 +93,30 @@ async def route(
         ),
         [_agent(r) for r in await repo.team_agents(s, team_id, ticket_id)],
         channel=channel,
-        required_skill=ticket_type["required_skill"] if ticket_type else None,
-        language_skill=SKILL_FOR_LANGUAGE.get(str(await repo.ticket_language(s, ticket_id))),
+        required_skill=(
+            ticket_type["required_skill"]
+            if ticket_type and ticket_type["required_skill"]
+            else await triage_signals_repo.ai_skill(s, ticket_id, await ai_skill_at(s))
+        ),
+        language_skill=await _language_skill(s, ticket_id),
     )
     if pick.agent is not None:
         await repo.move_pointer(s, team_id, pick.agent.member_id)
     return pick
+
+
+async def ai_skill_at(s: AsyncSession) -> float:
+    """AI Triage C19: how sure the AI must be of a skill before it is preferred."""
+    cfg = triage_rules.parse_settings(await triage_repo.settings(s))
+    return cfg.threshold("required_skills")
+
+
+async def _language_skill(s: AsyncSession, ticket_id: UUID) -> str | None:
+    """The workspace's language-to-skill map (AI Triage settings, BE-18), else md W6's."""
+    language = str(await repo.ticket_language(s, ticket_id) or "")
+    mapping = await triage_signals_repo.language_skills(s)
+    found = mapping if mapping is not None else SKILL_FOR_LANGUAGE
+    return found.get(language) or found.get(language.split("-")[0])
 
 
 # Agent routing state
