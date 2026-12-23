@@ -38,3 +38,11 @@ fe539cbff22f7b5c021b2f158ea5841f9c71b5f3:tests/db/test_import_failures.py:generi
 396082e92c59055178c25c21cd773381c30c9ae0:tests/unit/test_email_providers.py:aws-access-token:80
 c9c315de9e7ddc32fcf0b3ac4d40adcda541ae6b:src/app/api/[...path]/route.test.ts:generic-api-key:443
 c9c315de9e7ddc32fcf0b3ac4d40adcda541ae6b:src/components/auth/sso-callback.test.tsx:generic-api-key:21
+
+# Same entries as above, with the commit IDs from after the history rewrite of 23 Dec 2026.
+4f7cf356e3ddc8eb5702d3fb4cc5ca5b143242d0:tests/db/test_email_providers.py:aws-access-token:128
+4f7cf356e3ddc8eb5702d3fb4cc5ca5b143242d0:tests/db/test_rule_import.py:generic-api-key:146
+4f7cf356e3ddc8eb5702d3fb4cc5ca5b143242d0:tests/unit/test_email_providers.py:aws-access-token:141
+4f7cf356e3ddc8eb5702d3fb4cc5ca5b143242d0:tests/unit/test_email_providers.py:aws-access-token:80
+93c025d3949eda458f84ab32c1d5d1ea060b3da6:src/app/api/[...path]/route.test.ts:generic-api-key:443
+93c025d3949eda458f84ab32c1d5d1ea060b3da6:src/components/auth/sso-callback.test.tsx:generic-api-key:21

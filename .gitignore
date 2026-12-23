@@ -20,3 +20,7 @@ mail-outbox/
 
 # Built help center (scripts/build_docs.py).
 /docs/_site/
+
+# secrets
+.env.*
+!.env.example
