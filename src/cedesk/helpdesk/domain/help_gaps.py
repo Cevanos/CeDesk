@@ -18,7 +18,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
-from cedesk.helpdesk.domain.ai import clean as redact
+from cedesk.helpdesk.domain.ai_triage_signals import outbound as redact
 
 MISS_KEEP = timedelta(days=90)
 MISS_REPEAT = timedelta(hours=1)

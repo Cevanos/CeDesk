@@ -57,6 +57,7 @@ METRICS: dict[str, MetricSpec] = {
 TIME_GROUPS = ("day", "week", "month")
 FIELD_GROUPS = (
     "team", "assignee", "priority", "type", "channel", "tag", "topic", "sentiment",
+    "ai_intent",  # AI Triage C33: backfilled (observe-only) runs count too
 )  # fmt: skip
 GROUP_BYS = ("none", *TIME_GROUPS, *FIELD_GROUPS)
 

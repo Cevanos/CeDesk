@@ -317,3 +317,15 @@ async def test_erasing_the_customer_blanks_proposals(
             text("SELECT body FROM hd_ai_proposal WHERE ticket_id = :t"), {"t": UUID(t["id"])}
         )
     assert "Priya" not in str(body)
+
+
+async def test_an_agent_never_reads_a_password(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    w = await desk(client, app_sessionmaker)
+    bot = await agent_key(client, w)
+    t = await ticket(
+        client, w, "My password is Blue-Tree-42", description="It is Blue-Tree-42, I checked."
+    )
+    found = ok(await client.get(f"{A}/tickets/{t['id']}", headers=bot))
+    assert "Blue-Tree-42" not in str(found)
+    listed = ok(await client.get(f"{A}/tickets", headers=bot))
+    assert "Blue-Tree-42" not in str(listed)

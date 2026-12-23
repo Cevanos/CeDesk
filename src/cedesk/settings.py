@@ -416,6 +416,21 @@ class Settings(BaseSettings):
         default=False,
         description="Offer the Gorgias export importer (uploaded Gorgias ticket export CSVs).",
     )
+    # AI Triage (Phase 1): whether a workspace may choose the Automatic mode. Off until the
+    # release gates are met (CEDESK_AI_TRIAGE_IMPLEMENTATION_PLAN.md 15.6: measured accuracy on
+    # the golden set, credits over HTTP); while off, Automatic is refused and Observe/Suggest
+    # work as usual.
+    ai_triage_automatic: bool = Field(
+        default=False,
+        description="Let workspaces turn AI Triage to Automatic (off until the release gates).",
+    )
+    # AI Triage with the business's own AI key (own-key plan): offered in open-source CeDesk.
+    # A deployment that brings its own AI (Cevanos's built-in help desk) turns it off; then
+    # the own-key settings answer 404 and AI Triage needs Cevanos as before.
+    ai_own_key: bool = Field(
+        default=True,
+        description="Let workspaces use their own AI provider key for AI Triage.",
+    )
     # Help Scout import connect (remaining importers plan): CeDesk's own OAuth app at Help Scout,
     # Your Profile > My apps; its redirect URL is
     # <CEDESK_API_URL>/api/v1/imports/oauth/helpscout/callback. Both empty: an Admin connects

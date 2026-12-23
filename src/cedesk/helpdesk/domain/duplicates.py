@@ -6,6 +6,9 @@ are probably about the same thing, and the rules for undoing a merge. Pure rules
   one), a similar subject +2, the same order number +3, another channel +1. Only a score
   of 3 or more is suggested, at most 5, best first. A topic alone is never enough, and
   nothing is ever merged by itself.
+- AI Triage (Phase 2, C21): the same AI intent on both tickets +2. Two tickets with the same
+  intent but different order numbers (both have one, none shared) are probably two orders:
+  -2. Without AI Triage the intent is unknown and scoring is as before.
 - Subject similarity is the trigram similarity `pg_trgm` uses (words padded, chunks of
   three letters, shared / all), computed here: a customer has a handful of open tickets,
   so the database needs no extension or index for it.
@@ -42,6 +45,8 @@ SAME_TOPIC = 2
 SIMILAR = 2
 SAME_ORDER = 3
 OTHER_CHANNEL = 1
+SAME_INTENT = 2
+OTHER_ORDER = -2
 SAME_PROBLEM_AI = 3
 AI_SHOW_AT = 0.75  # decision D18
 AI_CANDIDATES_MAX = 10
@@ -108,6 +113,7 @@ class Facts:
     channel: str
     orders: frozenset[str]
     language: str | None = None
+    intent: str | None = None  # AI Triage's (C21); None without it
 
 
 @dataclass(frozen=True)
@@ -136,6 +142,12 @@ def score(ticket: Facts, other: Facts) -> Match:
     if ticket.channel != other.channel:
         points += OTHER_CHANNEL
         reasons.append(f"also wrote by {other.channel}")
+    if ticket.intent and ticket.intent == other.intent:
+        points += SAME_INTENT
+        reasons.append(f"same request: {ticket.intent}")
+        if ticket.orders and other.orders and not same_orders:
+            points += OTHER_ORDER
+            reasons.append("different order numbers")
     return Match(other.id, points, tuple(reasons))
 
 

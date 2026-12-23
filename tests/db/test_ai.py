@@ -167,6 +167,18 @@ class FakeAiApi:
     async def send_suggestion(self, body: dict[str, Any], *, key: str) -> Any:
         return self._ai("send_suggestion", dict(body), key)
 
+    async def triage_ticket(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("triage_ticket", dict(body), key)
+
+    async def similar_index(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("similar_index", dict(body), key)
+
+    async def similar_tickets(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("similar_tickets", dict(body), key)
+
+    async def similar_refs(self, body: dict[str, Any], *, key: str) -> Any:
+        return self._ai("similar_refs", dict(body), key)
+
     async def compare_duplicates(self, body: dict[str, Any], *, key: str) -> Any:
         return self._ai("compare_duplicates", dict(body), key)
 
@@ -252,6 +264,7 @@ EXISTING = {
     "help_gaps",
     "learning",
     "handover_insights",
+    "triage",
 }  # AI-native features are added as they are built
 
 

@@ -25,7 +25,10 @@ _COLUMNS = """
            t.first_reply_at, t.resolved_at, t.reopen_count, t.created_at, t.updated_at,
            t.accepted, t.conversation_id, t.handover, t.topic, t.sentiment, t.language,
            t.source, t.source_id, t.parent_id, t.merged_into_id, t.snoozed_until,
-           t.waiting_since, t.sla_started_at,
+           t.waiting_since, t.sla_started_at, t.triage_state, t.ai_intent, t.ai_urgency,
+           t.emotion, t.emotion_intensity, t.set_by, t.escalated_at, t.escalation_reasons,
+           t.spam_state, t.spam_kind, t.complexity, t.sla_risk, t.sla_risk_at,
+           t.sla_risk_factors,
            (SELECT count(*) FROM hd_ticket ch WHERE ch.parent_id = t.id) AS child_count,
            ARRAY(SELECT j.issue_key FROM hd_jira_issue j WHERE j.ticket_id = t.id
                  ORDER BY j.workspace_id, j.ticket_id, j.issue_key) AS jira_keys
@@ -114,6 +117,9 @@ SORT_KEYS: dict[str, tuple[tuple[tuple[str, str], ...], bool]] = {
 # built from request data. `q_like` is already escaped with '!' by the caller. Search
 # (T8) reads `search_text` (subject, field values and tags, kept by a trigger) and the
 # contact's name and email.
+TRIAGE_FILTERS = ("ai_intent", "topic", "ai_urgency", "sentiment", "emotion", "language",
+                  "triage_state", "type_id", "escalated", "spam_state", "sla_risk",
+                  "complexity")  # fmt: skip
 _FILTERS = """
     WHERE (CAST(:status AS text) IS NULL OR t.status = CAST(:status AS text))
       AND (CAST(:priority AS text) IS NULL OR t.priority = CAST(:priority AS text))
@@ -122,6 +128,21 @@ _FILTERS = """
       AND (CAST(:contact AS uuid) IS NULL OR t.contact_id = CAST(:contact AS uuid))
       AND (CAST(:company AS uuid) IS NULL OR c.company_id = CAST(:company AS uuid))
       AND (CAST(:imported AS text[]) IS NULL OR t.source = ANY(CAST(:imported AS text[])))
+      AND (CAST(:ai_intent AS text) IS NULL OR t.ai_intent = CAST(:ai_intent AS text))
+      AND (CAST(:topic AS text) IS NULL OR t.topic = CAST(:topic AS text))
+      AND (CAST(:ai_urgency AS text) IS NULL OR t.ai_urgency = CAST(:ai_urgency AS text))
+      AND (CAST(:sentiment AS text) IS NULL OR t.sentiment = CAST(:sentiment AS text))
+      AND (CAST(:emotion AS text) IS NULL OR t.emotion = CAST(:emotion AS text))
+      AND (CAST(:language AS text) IS NULL OR t.language = CAST(:language AS text))
+      AND (CAST(:triage_state AS text) IS NULL
+           OR t.triage_state = CAST(:triage_state AS text))
+      AND (CAST(:type_id AS uuid) IS NULL OR t.type_id = CAST(:type_id AS uuid))
+      AND (CAST(:escalated AS boolean) IS NULL
+           OR (t.escalated_at IS NOT NULL) = CAST(:escalated AS boolean))
+      AND ((CAST(:spam_state AS text) IS NULL AND t.spam_state <> 'confirmed')
+           OR t.spam_state = CAST(:spam_state AS text))
+      AND (CAST(:sla_risk AS text) IS NULL OR t.sla_risk = CAST(:sla_risk AS text))
+      AND (CAST(:complexity AS text) IS NULL OR t.complexity = CAST(:complexity AS text))
       AND (CAST(:snoozed AS boolean) IS NULL
            OR (t.snoozed_until IS NOT NULL) = CAST(:snoozed AS boolean))
       AND (CAST(:waiting AS boolean) IS NULL
@@ -253,7 +274,8 @@ async def lock_ticket(session: AsyncSession, ticket_id: UUID) -> Row | None:
         text(
             "SELECT id, number, subject, status, priority, channel, type_id, team_id, "
             "assignee_id, fields, tags, resolved_at, reopen_count, updated_at, parent_id, "
-            "merged_into_id, snoozed_until, language FROM hd_ticket WHERE id = :id FOR UPDATE"
+            "merged_into_id, snoozed_until, language, set_by FROM hd_ticket WHERE id = :id "
+            "FOR UPDATE"
         ),
         {"id": ticket_id},
     )
@@ -337,8 +359,10 @@ async def list_tickets(
     sort: str,
     after: Sequence[int | str] | None,
     limit: int,
+    triage: Mapping[str, Any] | None = None,
 ) -> Sequence[Row]:
-    """Rows carry their sort keys k1..kN; the caller builds the next cursor from them."""
+    """Rows carry their sort keys k1..kN; the caller builds the next cursor from them.
+    `triage`: the AI Triage filters (TRIAGE_FILTERS), each None or one value."""
     keys, _ = SORT_KEYS[sort]
     cursor = list(after) if after else [None] * len(keys)
     result = await session.execute(
@@ -359,6 +383,7 @@ async def list_tickets(
             "q_like": q_like,
             "q_number": q_number,
             "limit": limit,
+            **{k: (triage or {}).get(k) for k in TRIAGE_FILTERS},
         },
     )
     return result.mappings().all()

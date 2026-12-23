@@ -3179,6 +3179,246 @@
             "description": "true: only unresolved tickets whose customer wrote last (\"customer waiting on us\"); false: leave them out. Not sent: both."
           },
           {
+            "name": "ai_intent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9_]{2,40}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AI Triage intent key.",
+              "title": "Ai Intent"
+            },
+            "description": "AI Triage intent key."
+          },
+          {
+            "name": "topic",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Topic (any source).",
+              "title": "Topic"
+            },
+            "description": "Topic (any source)."
+          },
+          {
+            "name": "ai_urgency",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Priority"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AI Triage urgency.",
+              "title": "Ai Urgency"
+            },
+            "description": "AI Triage urgency."
+          },
+          {
+            "name": "sentiment",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sentiment"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sentiment"
+            }
+          },
+          {
+            "name": "emotion",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AI Triage emotion.",
+              "title": "Emotion"
+            },
+            "description": "AI Triage emotion."
+          },
+          {
+            "name": "language",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 20
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "e.g. en, es",
+              "title": "Language"
+            },
+            "description": "e.g. en, es"
+          },
+          {
+            "name": "triage_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "none",
+                    "pending",
+                    "done",
+                    "failed",
+                    "held"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AI Triage state.",
+              "title": "Triage State"
+            },
+            "description": "AI Triage state."
+          },
+          {
+            "name": "type_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type Id"
+            }
+          },
+          {
+            "name": "escalated",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "true: only escalated tickets (AI Triage).",
+              "title": "Escalated"
+            },
+            "description": "true: only escalated tickets (AI Triage)."
+          },
+          {
+            "name": "spam_state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "none",
+                    "suspected",
+                    "confirmed",
+                    "cleared"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Not sent: every ticket except confirmed spam.",
+              "title": "Spam State"
+            },
+            "description": "Not sent: every ticket except confirmed spam."
+          },
+          {
+            "name": "sla_risk",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "SLA breach risk.",
+              "title": "Sla Risk"
+            },
+            "description": "SLA breach risk."
+          },
+          {
+            "name": "complexity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "simple",
+                    "standard",
+                    "complex"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "AI Triage.",
+              "title": "Complexity"
+            },
+            "description": "AI Triage."
+          },
+          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -15039,7 +15279,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ProviderOut"
+                    "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderOut"
                   },
                   "type": "array",
                   "title": "Response List Providers Api V1 Email Providers Get"
@@ -15065,7 +15305,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProviderIn"
+                "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderIn"
               }
             }
           },
@@ -15077,7 +15317,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProviderOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderOut"
                 }
               }
             }
@@ -15130,7 +15370,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProviderOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderOut"
                 }
               }
             }
@@ -15187,7 +15427,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProviderOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderOut"
                 }
               }
             }
@@ -15286,7 +15526,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TestOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__TestOut"
                 }
               }
             }
@@ -18986,7 +19226,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TriageSettingsOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__triage__TriageSettingsOut"
                 }
               }
             }
@@ -19024,7 +19264,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TriageSettingsOut"
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__triage__TriageSettingsOut"
                 }
               }
             }
@@ -27802,6 +28042,1599 @@
         }
       }
     },
+    "/api/v1/ai/triage/settings": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Settings",
+        "description": "Needs the AI right (`manage_ai`).",
+        "operationId": "get_settings_api_v1_ai_triage_settings_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_triage__TriageSettingsOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Put Settings",
+        "description": "Only the keys given change. Audited.",
+        "operationId": "put_settings_api_v1_ai_triage_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object",
+                "title": "Body"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_triage__TriageSettingsOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Turning it on needs a working Cevanos connection"
+          },
+          "422": {
+            "description": "A value out of range, or Automatic on a server without it"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/triage/stats": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Stats",
+        "description": "Measured numbers: runs by status, Cevanos latency p50/p95, credits, and the time\nfrom a ticket's creation to its first stored triage. `null` when there is no data.",
+        "operationId": "get_stats_api_v1_ai_triage_stats_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 90,
+              "minimum": 1,
+              "default": 7,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Stats Api V1 Ai Triage Stats Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/triage/intents": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "List Intents",
+        "operationId": "list_intents_api_v1_triage_intents_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntentsOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Create Intent",
+        "operationId": "create_intent_api_v1_triage_intents_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntentIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntentOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Key taken, or 100 intents already"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/triage/intents/{intent_id}": {
+      "patch": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Change Intent",
+        "operationId": "change_intent_api_v1_triage_intents__intent_id__patch",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "intent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Intent Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntentPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntentOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Delete Intent",
+        "description": "A used intent is made inactive instead (`deleted: false`).",
+        "operationId": "delete_intent_api_v1_triage_intents__intent_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "intent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Intent Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Delete Intent Api V1 Triage Intents  Intent Id  Delete"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/triage": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Ticket Triage",
+        "operationId": "get_ticket_triage_api_v1_tickets__ticket_id__triage_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketTriageOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Retriage",
+        "description": "Queues a new run now; the card updates when it lands (live update).",
+        "operationId": "retriage_api_v1_tickets__ticket_id__triage_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetriageOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Not connected, AI off, AI Triage off, or a run already waits"
+          },
+          "429": {
+            "description": "One manual re-triage a minute per ticket"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/triage/feedback": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Triage Feedback",
+        "description": "Accept, reject or correct one prediction. Changing the ticket needs the same rights\nas editing it; the value is then the person's, and AI won't change it again.",
+        "operationId": "triage_feedback_api_v1_tickets__ticket_id__triage_feedback_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Triage Feedback Api V1 Tickets  Ticket Id  Triage Feedback Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/escalation/clear": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Clear Escalation",
+        "description": "A Supervisor, an Admin, or someone who may assign others. AI does not raise the\ncleared reasons again on this ticket. Works without Cevanos (it is a person's act).",
+        "operationId": "clear_escalation_api_v1_tickets__ticket_id__escalation_clear_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Not escalated"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/spam": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Mark Spam",
+        "description": "Resolved silently (no CSAT, no email, no rules), hidden from the usual lists, never\ndeleted. \"Not spam\" puts it back exactly.",
+        "operationId": "mark_spam_api_v1_tickets__ticket_id__spam_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Already marked, or not marked"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Not Spam",
+        "description": "Status, team and assignee as before; AI never suggests spam for it again.",
+        "operationId": "not_spam_api_v1_tickets__ticket_id__spam_delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Already marked, or not marked"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/messages/{message_id}/redact": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Redact Message",
+        "description": "C24: on request only, never automatic. The removed value is not logged anywhere.",
+        "operationId": "redact_message_api_v1_messages__message_id__redact_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Message Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedactIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Redact Message Api V1 Messages  Message Id  Redact Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Nothing of that kind found"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/triage/accuracy": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Accuracy",
+        "description": "C25: per field, AI values people accepted, rejected, corrected or changed soon after.",
+        "operationId": "get_accuracy_api_v1_ai_triage_accuracy_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 180,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Accuracy Api V1 Ai Triage Accuracy Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/triage/undo-bulk": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Undo Bulk",
+        "description": "BE-21: preview first, then `confirm: true`. Each item uses the action log's own\nUndo; an item a person changed since is skipped with the reason.",
+        "operationId": "undo_bulk_api_v1_ai_triage_undo_bulk_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UndoBulkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Undo Bulk Api V1 Ai Triage Undo Bulk Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "A window longer than 7 days"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/similar": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Similar",
+        "description": "C26. The index is used only when an Admin turned `similar_index` on.",
+        "operationId": "get_similar_api_v1_tickets__ticket_id__similar_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimilarOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/agent-suggestions": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Agent Suggestions",
+        "description": "C27 (the right to assign others). Worked out by CeDesk; no AI ranks people and\nnothing about agents is sent to Cevanos. Suggest-only.",
+        "operationId": "get_agent_suggestions_api_v1_tickets__ticket_id__agent_suggestions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentSuggestionsOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/tickets/{ticket_id}/macro-suggestions": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Macro Suggestions",
+        "description": "C30. Running one is the usual POST /tickets/{id}/macros/{macro_id}.",
+        "operationId": "get_macro_suggestions_api_v1_tickets__ticket_id__macro_suggestions_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "ticket_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Ticket Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MacroSuggestionsOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/suggestions": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Get Rule Suggestions",
+        "description": "Mined weekly from what people set after AI Triage (no AI). Each has `rule`, ready\nfor POST /rules/replay to see what it would have done.",
+        "operationId": "get_rule_suggestions_api_v1_rules_suggestions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response Get Rule Suggestions Api V1 Rules Suggestions Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/rules/suggestions/{suggestion_id}/accept": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Accept Rule Suggestion",
+        "description": "Creates the rule (audited). Returns {rule_id, name, enabled}.",
+        "operationId": "accept_rule_suggestion_api_v1_rules_suggestions__suggestion_id__accept_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Suggestion Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AcceptIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Accept Rule Suggestion Api V1 Rules Suggestions  Suggestion Id  Accept Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Already accepted or dismissed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rules/suggestions/{suggestion_id}/dismiss": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Dismiss Rule Suggestion",
+        "description": "Never offered again.",
+        "operationId": "dismiss_rule_suggestion_api_v1_rules_suggestions__suggestion_id__dismiss_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Suggestion Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Already accepted or dismissed"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/triage/backfill/estimate": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Estimate Backfill",
+        "description": "Nothing is queued: {tickets, engine (cevanos | own_key), credits (Cevanos; an\nestimate, null without live runs yet), per_ticket, tokens and tokens_per_ticket (own\nkey; null until the key has made calls), days (own key: days its daily limit needs),\nbasis_runs, hours, is_estimate, too_many}.",
+        "operationId": "estimate_backfill_api_v1_ai_triage_backfill_estimate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackfillIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Estimate Backfill Api V1 Ai Triage Backfill Estimate Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/triage/backfill": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "List Backfills",
+        "description": "The last 20, newest first, with how far each got (queued, runs, stored).",
+        "operationId": "list_backfills_api_v1_ai_triage_backfill_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "title": "Response List Backfills Api V1 Ai Triage Backfill Get"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Start Backfill",
+        "description": "Observe-only runs for old tickets, a fifth of the AI capacity an hour at most and\nonly when no live triage waits. Audited.",
+        "operationId": "start_backfill_api_v1_ai_triage_backfill_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BackfillIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Start Backfill Api V1 Ai Triage Backfill Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "One is running, or AI Triage is off"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/triage/backfill/{backfill_id}": {
+      "delete": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Stop Backfill",
+        "description": "Stops it; what is still queued is cancelled. It can be resumed.",
+        "operationId": "stop_backfill_api_v1_ai_triage_backfill__backfill_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "backfill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Backfill Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Stop Backfill Api V1 Ai Triage Backfill  Backfill Id  Delete"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Not running"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/triage/backfill/{backfill_id}/resume": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Resume Backfill",
+        "operationId": "resume_backfill_api_v1_ai_triage_backfill__backfill_id__resume_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "backfill_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Backfill Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Resume Backfill Api V1 Ai Triage Backfill  Backfill Id  Resume Post"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The role can't do this"
+          },
+          "404": {
+            "description": "No such ticket, or another team's"
+          },
+          "409": {
+            "description": "Not stopped, or another one runs"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/ai/triage/provider/models": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Providers and models for an own AI key (Admin)",
+        "operationId": "list_models_api_v1_ai_triage_provider_models_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelsOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/triage/provider": {
+      "get": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "The own AI key for AI Triage (Admin)",
+        "operationId": "get_provider_api_v1_ai_triage_provider_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__ProviderOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Choose the AI provider and model, and enter the key (Admin)",
+        "description": "The key is stored encrypted and never returned.",
+        "operationId": "save_provider_api_v1_ai_triage_provider_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__ProviderIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__ProviderOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Forget the own AI key (Admin)",
+        "operationId": "remove_provider_api_v1_ai_triage_provider_delete",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/ai/triage/provider/test": {
+      "post": {
+        "tags": [
+          "ai triage"
+        ],
+        "summary": "Test the saved key with the provider (Admin)",
+        "description": "Asks the provider whether the key can use the model. No ticket text is sent and nothing is charged. 503 when the provider can't be reached.",
+        "operationId": "test_provider_api_v1_ai_triage_provider_test_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__TestOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
     "/healthz": {
       "get": {
         "tags": [
@@ -27852,6 +29685,18 @@
   },
   "components": {
     "schemas": {
+      "AcceptIn": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Turn the new rule on now (off by default)",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "AcceptIn"
+      },
       "AccessOut": {
         "properties": {
           "role": {
@@ -28465,6 +30310,30 @@
           "offline"
         ],
         "title": "AgentStatus"
+      },
+      "AgentSuggestionsOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "False: the setting `agent_suggestions` is off, AI Triage is off, or Cevanos is not connected"
+          },
+          "recommended": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Recommended",
+            "description": "Up to 3, best first: member_id, name, score (0-1), reasons. Never someone deactivated, a light agent, on leave or outside the ticket's team"
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "recommended"
+        ],
+        "title": "AgentSuggestionsOut"
       },
       "AgentTicketOut": {
         "properties": {
@@ -32326,7 +34195,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Limits",
-            "description": "min_confidence (0-1, default 0.8), max_amount + currency, never_vip, never_negative, never_first_contact, max_reopens, teams (ids), hours ([from, to] UTC)."
+            "description": "min_confidence (0-1, default 0.8), max_amount + currency, never_vip, never_negative, never_first_contact, max_reopens, teams (ids), hours ([from, to] UTC), never_escalated, only_ai_resolvable (replies: Automatic only on tickets AI Triage found AI can resolve; it only ever lowers a level)."
           }
         },
         "type": "object",
@@ -32416,6 +34285,37 @@
           "kinds"
         ],
         "title": "AutonomyOut"
+      },
+      "BackfillIn": {
+        "properties": {
+          "start": {
+            "type": "string",
+            "title": "Start",
+            "description": "ISO date-time with a time zone: tickets created from"
+          },
+          "end": {
+            "type": "string",
+            "title": "End",
+            "description": "ISO date-time with a time zone: up to (not included)"
+          },
+          "include_imported": {
+            "type": "boolean",
+            "title": "Include Imported",
+            "default": false
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "POST /ai/triage/backfill only: true, after the estimate",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "BackfillIn"
       },
       "BacklogDayOut": {
         "properties": {
@@ -38601,6 +40501,56 @@
         ],
         "title": "FeatureState"
       },
+      "FeedbackIn": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field",
+            "description": "intent, category, urgency, sentiment, emotion, language, priority, type, team, tags, summary, entities, no_reply_needed"
+          },
+          "verdict": {
+            "type": "string",
+            "title": "Verdict",
+            "description": "accept | reject | correct"
+          },
+          "value": {
+            "title": "Value",
+            "description": "The right value, for `correct`"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "action_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Id",
+            "description": "The AI proposal (action log) this decides, when there is one"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "verdict"
+        ],
+        "title": "FeedbackIn"
+      },
       "FieldDefIn": {
         "properties": {
           "key": {
@@ -38627,6 +40577,12 @@
           "required": {
             "type": "boolean",
             "title": "Required",
+            "default": false
+          },
+          "ai_fill": {
+            "type": "boolean",
+            "title": "Ai Fill",
+            "description": "AI Triage may fill it while empty (needs Cevanos; never overwrites).",
             "default": false
           }
         },
@@ -38662,6 +40618,11 @@
           "required": {
             "type": "boolean",
             "title": "Required"
+          },
+          "ai_fill": {
+            "type": "boolean",
+            "title": "Ai Fill",
+            "default": false
           }
         },
         "type": "object",
@@ -40740,7 +42701,7 @@
               }
             ],
             "title": "Kind",
-            "description": "topic or tag: what new tickets are matched by."
+            "description": "topic, tag or intent (AI Triage): what new tickets are matched by."
           },
           "value": {
             "anyOf": [
@@ -40912,14 +42873,14 @@
             "anyOf": [
               {
                 "type": "string",
-                "pattern": "^(topic|tag)$"
+                "pattern": "^(topic|tag|intent)$"
               },
               {
                 "type": "null"
               }
             ],
             "title": "Kind",
-            "description": "With value: new tickets with this topic or tag join."
+            "description": "With value: new tickets with this topic, tag or AI intent join."
           },
           "value": {
             "anyOf": [
@@ -40971,7 +42932,7 @@
               }
             ],
             "title": "Kind",
-            "description": "topic or tag: what new tickets are matched by."
+            "description": "topic, tag or intent (AI Triage): what new tickets are matched by."
           },
           "value": {
             "anyOf": [
@@ -41562,6 +43523,263 @@
         "additionalProperties": false,
         "type": "object",
         "title": "InstallIn"
+      },
+      "IntentIn": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9_]{2,40}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Description",
+            "default": ""
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active",
+            "default": true
+          },
+          "position": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Position",
+            "default": 0
+          },
+          "required_info": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 10,
+            "title": "Required Info",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "IntentIn"
+      },
+      "IntentOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "required_info": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Required Info",
+            "description": "C17: items the intent needs",
+            "default": []
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "label",
+          "description",
+          "category",
+          "team_id",
+          "active",
+          "position",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "IntentOut"
+      },
+      "IntentPatch": {
+        "properties": {
+          "key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z0-9_]{2,40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 60,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 80
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position"
+          },
+          "required_info": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Info"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "IntentPatch"
+      },
+      "IntentsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/IntentOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "IntentsOut"
       },
       "IssueMessageOut": {
         "properties": {
@@ -42678,6 +44896,24 @@
         "type": "object",
         "title": "MacroPatch"
       },
+      "MacroSuggestionsOut": {
+        "properties": {
+          "macros": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Macros",
+            "description": "Up to 3: macro_id, name, source (history: what people ran for this intent in 90 days | ai | both), uses, confidence"
+          }
+        },
+        "type": "object",
+        "required": [
+          "macros"
+        ],
+        "title": "MacroSuggestionsOut"
+      },
       "MeOut": {
         "properties": {
           "member": {
@@ -43682,6 +45918,57 @@
           "accepted"
         ],
         "title": "MobileReplyOut"
+      },
+      "ModelOut": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "bedrock",
+              "openai",
+              "google",
+              "anthropic"
+            ],
+            "title": "Provider"
+          },
+          "provider_name": {
+            "type": "string",
+            "title": "Provider Name"
+          },
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Send this as `model`."
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "provider_name",
+          "id",
+          "name"
+        ],
+        "title": "ModelOut"
+      },
+      "ModelsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ModelOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "ModelsOut"
       },
       "NewIssueIn": {
         "properties": {
@@ -46143,313 +48430,6 @@
         ],
         "title": "ProposalOut"
       },
-      "ProviderIn": {
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "smtp",
-              "ses",
-              "zoho",
-              "sendgrid",
-              "mailgun",
-              "postmark"
-            ],
-            "title": "Kind",
-            "description": "ses: Amazon SES (its API). zoho: Zoho Mail. sendgrid: SendGrid (its SMTP relay). mailgun: Mailgun (its API). postmark: Postmark (its SMTP, our Message-ID kept). smtp: any other SMTP server."
-          },
-          "name": {
-            "type": "string",
-            "maxLength": 80,
-            "minLength": 1,
-            "title": "Name",
-            "description": "For Admins, e.g. 'Amazon SES Mumbai'."
-          },
-          "config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Config",
-            "description": "smtp: host, port (465, 587 or 2525), security (ssl or starttls), username. ses: region, auth (role or keys), role_arn (role) or access_key_id (keys), configuration_set (optional: SES sends delivery events through it). zoho: mailbox, account (personal or organization), data_centre (com, eu, in, ...), host (optional: Zoho's SMTP name from its settings), port (465 or 587). sendgrid: port (587, 465 or 2525). mailgun: domain, region (us or eu). postmark: message_stream (outbound), port (587 or 2525)."
-          },
-          "secret": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 4096,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Secret",
-            "description": "smtp: the password (an app password for Gmail). ses with keys: the secret access key. zoho: the mailbox's password (an app-specific one with two-factor sign-in). sendgrid: an API key with Mail Send access. mailgun: an API key (or the domain's sending key). postmark: the Server API token. Never returned."
-          },
-          "inbound_mode": {
-            "type": "string",
-            "enum": [
-              "forward",
-              "imap",
-              "webhook",
-              "none"
-            ],
-            "title": "Inbound Mode",
-            "description": "How email to the addresses reaches CeDesk. forward: the address forwards to CeDesk (as before). imap (smtp, zoho): CeDesk reads the mailbox. webhook: the provider posts it (ses: a receipt rule stores it in S3 and notifies an SNS topic; sendgrid: Inbound Parse, raw and signed; mailgun: a Route forwarding to the `mime` address; postmark: its inbound webhook, with raw email content). none: send only.",
-            "default": "forward"
-          },
-          "inbound_config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Inbound Config",
-            "description": "imap (smtp): host, port (993), username, folder (INBOX); zoho needs none. ses: topic_arn (the receipt rule's SNS topic) and events_topic_arn (the configuration set's, optional). sendgrid: parse_key (the Inbound Parse security policy's public key; needed for webhook) and events_key (the Event Webhook's verification key, optional)."
-          },
-          "inbound_secret": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 4096,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Inbound Secret",
-            "description": "imap (smtp): the mailbox password. mailgun: the HTTP webhook signing key (needed for webhook, and for delivery events). postmark: a password you choose (at least 16 characters) for its webhook addresses (https://postmark:PASSWORD@...). Never returned."
-          },
-          "is_default": {
-            "type": "boolean",
-            "title": "Is Default",
-            "description": "Every support address without its own provider sends through it.",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "kind",
-          "name",
-          "config"
-        ],
-        "title": "ProviderIn"
-      },
-      "ProviderOut": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Id"
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "smtp",
-              "ses",
-              "zoho",
-              "sendgrid",
-              "mailgun",
-              "postmark"
-            ],
-            "title": "Kind"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "is_default": {
-            "type": "boolean",
-            "title": "Is Default"
-          },
-          "enabled": {
-            "type": "boolean",
-            "title": "Enabled"
-          },
-          "config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Config",
-            "description": "What was entered, without secrets."
-          },
-          "secret_hint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Secret Hint",
-            "description": "The secret's last 4 characters, if saved."
-          },
-          "inbound_mode": {
-            "type": "string",
-            "enum": [
-              "forward",
-              "imap",
-              "webhook",
-              "none"
-            ],
-            "title": "Inbound Mode"
-          },
-          "inbound_config": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Inbound Config"
-          },
-          "inbound_secret_hint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Inbound Secret Hint"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "unverified",
-              "active",
-              "error"
-            ],
-            "title": "Status",
-            "description": "unverified: not tested since it last changed. error: see status_message."
-          },
-          "status_code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status Code"
-          },
-          "status_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status Message",
-            "description": "What to do, in plain words."
-          },
-          "capabilities": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Capabilities",
-            "description": "What the last test learned: an SES account's sandbox, quota and each sender domain's verification and DKIM; for SMTP, whether IMAP signed in."
-          },
-          "webhook_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Webhook Url",
-            "description": "Where the provider posts email in. ses: subscribe the SNS topics to it. sendgrid: the Inbound Parse URL. mailgun: the Route's forward() URL (it ends in mime). postmark: the inbound webhook URL, with the password added (https://postmark:PASSWORD@host/...)."
-          },
-          "events_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Events Url",
-            "description": "sendgrid, mailgun and postmark: where the provider posts delivery events (postmark: with the password added, as for webhook_url)."
-          },
-          "address_count": {
-            "type": "integer",
-            "title": "Address Count",
-            "description": "Support addresses that chose it."
-          },
-          "last_tested_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Tested At"
-          },
-          "last_sent_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Sent At"
-          },
-          "last_received_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Received At"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Created At"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "kind",
-          "name",
-          "is_default",
-          "enabled",
-          "config",
-          "secret_hint",
-          "inbound_mode",
-          "inbound_config",
-          "inbound_secret_hint",
-          "status",
-          "status_code",
-          "status_message",
-          "capabilities",
-          "webhook_url",
-          "events_url",
-          "address_count",
-          "last_tested_at",
-          "last_sent_at",
-          "last_received_at",
-          "created_at",
-          "updated_at"
-        ],
-        "title": "ProviderOut"
-      },
       "ProviderPatch": {
         "properties": {
           "name": {
@@ -47566,6 +49546,34 @@
           "recovery_codes"
         ],
         "title": "RecoveryCodesOut"
+      },
+      "RedactIn": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "description": "password | government_id | bank_account | health | other"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text",
+            "description": "The exact words to remove. Without it, CeDesk's own matches of `kind`."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "RedactIn"
       },
       "RefreshOut": {
         "properties": {
@@ -48749,6 +50757,27 @@
         ],
         "title": "RetentionOut"
       },
+      "RetriageOut": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "RetriageOut"
+      },
       "RetriedOut": {
         "properties": {
           "count": {
@@ -49183,10 +51212,11 @@
               "customer_replied",
               "sla_breached",
               "snooze_ended",
-              "time_passed"
+              "time_passed",
+              "ai_triaged"
             ],
             "title": "Event",
-            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
+            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). ai_triaged: AI Triage stored a fresh result (with Cevanos; never in Observe, and in Suggest only when the workspace allows it); the ai_* conditions are for this one. Agent edits never run rules."
           },
           "conditions": {
             "items": {
@@ -49427,10 +51457,11 @@
               "customer_replied",
               "sla_breached",
               "snooze_ended",
-              "time_passed"
+              "time_passed",
+              "ai_triaged"
             ],
             "title": "Event",
-            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
+            "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). ai_triaged: AI Triage stored a fresh result (with Cevanos; never in Observe, and in Suggest only when the workspace allows it); the ai_* conditions are for this one. Agent edits never run rules."
           },
           "conditions": {
             "items": {
@@ -49657,9 +51688,10 @@
                   "customer_replied",
                   "sla_breached",
                   "snooze_ended",
-                  "time_passed"
+                  "time_passed",
+                  "ai_triaged"
                 ],
-                "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). Agent edits never run rules."
+                "description": "created: a new ticket. customer_replied: the customer wrote on an Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the worker reopened it. time_passed: the rule's `timer` ran out (checked once a minute; once per moment it counts from, as soon as the conditions match). ai_triaged: AI Triage stored a fresh result (with Cevanos; never in Observe, and in Suggest only when the workspace allows it); the ai_* conditions are for this one. Agent edits never run rules."
               },
               {
                 "type": "null"
@@ -50062,7 +52094,7 @@
               }
             ],
             "title": "Definition",
-            "description": "`metric` (created, resolved, avg_first_response, avg_resolution, csat_average, csat_count, reopen_rate, time_logged, open_now, backlog), `group_by` (none, day, week, month, team, assignee, priority, type, channel, tag, topic, sentiment), `filters` (team, assignee, priority, type, channel, tag, topic, sentiment, imported) and `range` (`{preset}`: last_7d, last_30d, last_90d, last_365d, this_month, last_month; or `{from, to}` with a time zone). Anything else is 422."
+            "description": "`metric` (created, resolved, avg_first_response, avg_resolution, csat_average, csat_count, reopen_rate, time_logged, open_now, backlog), `group_by` (none, day, week, month, team, assignee, priority, type, channel, tag, topic, sentiment, ai_intent), `filters` (team, assignee, priority, type, channel, tag, topic, sentiment, imported) and `range` (`{preset}`: last_7d, last_30d, last_90d, last_365d, this_month, last_month; or `{from, to}` with a time zone). Anything else is 422."
           },
           "range": {
             "anyOf": [
@@ -50260,7 +52292,7 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Definition",
-            "description": "`metric` (created, resolved, avg_first_response, avg_resolution, csat_average, csat_count, reopen_rate, time_logged, open_now, backlog), `group_by` (none, day, week, month, team, assignee, priority, type, channel, tag, topic, sentiment), `filters` (team, assignee, priority, type, channel, tag, topic, sentiment, imported) and `range` (`{preset}`: last_7d, last_30d, last_90d, last_365d, this_month, last_month; or `{from, to}` with a time zone). Anything else is 422. A saved report's range must be a preset, so it stays current."
+            "description": "`metric` (created, resolved, avg_first_response, avg_resolution, csat_average, csat_count, reopen_rate, time_logged, open_now, backlog), `group_by` (none, day, week, month, team, assignee, priority, type, channel, tag, topic, sentiment, ai_intent), `filters` (team, assignee, priority, type, channel, tag, topic, sentiment, imported) and `range` (`{preset}`: last_7d, last_30d, last_90d, last_365d, this_month, last_month; or `{from, to}` with a time zone). Anything else is 422. A saved report's range must be a preset, so it stays current."
           },
           "shared": {
             "type": "boolean",
@@ -52072,6 +54104,30 @@
           "code"
         ],
         "title": "SignupVerifyBody"
+      },
+      "SimilarOut": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source",
+            "description": "index (Cevanos's similar-ticket index), fallback (same AI intent and a shared entity, last 30 days, no AI) or none"
+          },
+          "tickets": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Tickets",
+            "description": "ticket_id, number, subject, status, resolved_at, score (index only, 0.7 or more); only tickets that still exist and that you may see"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source",
+          "tickets"
+        ],
+        "title": "SimilarOut"
       },
       "SimulateIn": {
         "properties": {
@@ -54374,47 +56430,6 @@
         ],
         "title": "TestIpOut"
       },
-      "TestOut": {
-        "properties": {
-          "ok": {
-            "type": "boolean",
-            "title": "Ok"
-          },
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code"
-          },
-          "message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Message"
-          },
-          "provider": {
-            "$ref": "#/components/schemas/ProviderOut"
-          }
-        },
-        "type": "object",
-        "required": [
-          "ok",
-          "code",
-          "message",
-          "provider"
-        ],
-        "title": "TestOut"
-      },
       "TextOut": {
         "properties": {
           "text": {
@@ -54879,6 +56894,150 @@
                 "type": "null"
               }
             ]
+          },
+          "triage_state": {
+            "type": "string",
+            "title": "Triage State",
+            "description": "none | pending | done | failed | held (AI Triage).",
+            "default": "none"
+          },
+          "ai_intent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Intent",
+            "description": "The intent key AI Triage found."
+          },
+          "ai_urgency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "AI Triage's urgency."
+          },
+          "emotion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion",
+            "description": "AI Triage's emotion."
+          },
+          "emotion_intensity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion Intensity"
+          },
+          "escalated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalated At",
+            "description": "Escalated (C15)."
+          },
+          "escalation_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Escalation Reasons",
+            "description": "legal | churn | chargeback | safety | press | repeated_failure | abuse"
+          },
+          "spam_state": {
+            "type": "string",
+            "title": "Spam State",
+            "description": "none | suspected | confirmed | cleared",
+            "default": "none"
+          },
+          "spam_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spam Kind"
+          },
+          "complexity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complexity",
+            "description": "simple | standard | complex"
+          },
+          "sla_risk": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk",
+            "description": "low | medium | high: may the SLA be missed? (no AI)"
+          },
+          "sla_risk_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk At"
+          },
+          "sla_risk_factors": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk Factors"
+          },
+          "set_by": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Set By",
+            "description": "Who last set each field: {field: {src: person|rule|ai|routing, at, by?}} and `tags_removed` (tags a person removed). AI never changes a person's value."
           },
           "company": {
             "anyOf": [
@@ -55465,6 +57624,150 @@
                 "type": "null"
               }
             ]
+          },
+          "triage_state": {
+            "type": "string",
+            "title": "Triage State",
+            "description": "none | pending | done | failed | held (AI Triage).",
+            "default": "none"
+          },
+          "ai_intent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ai Intent",
+            "description": "The intent key AI Triage found."
+          },
+          "ai_urgency": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Priority"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "AI Triage's urgency."
+          },
+          "emotion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion",
+            "description": "AI Triage's emotion."
+          },
+          "emotion_intensity": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emotion Intensity"
+          },
+          "escalated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Escalated At",
+            "description": "Escalated (C15)."
+          },
+          "escalation_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Escalation Reasons",
+            "description": "legal | churn | chargeback | safety | press | repeated_failure | abuse"
+          },
+          "spam_state": {
+            "type": "string",
+            "title": "Spam State",
+            "description": "none | suspected | confirmed | cleared",
+            "default": "none"
+          },
+          "spam_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Spam Kind"
+          },
+          "complexity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complexity",
+            "description": "simple | standard | complex"
+          },
+          "sla_risk": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk",
+            "description": "low | medium | high: may the SLA be missed? (no AI)"
+          },
+          "sla_risk_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk At"
+          },
+          "sla_risk_factors": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sla Risk Factors"
+          },
+          "set_by": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Set By",
+            "description": "Who last set each field: {field: {src: person|rule|ai|routing, at, by?}} and `tags_removed` (tags a person removed). AI never changes a person's value."
           }
         },
         "type": "object",
@@ -55558,6 +57861,90 @@
           "created_at"
         ],
         "title": "TicketShareOut"
+      },
+      "TicketTriageOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State",
+            "description": "none | pending | done | failed | held"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode",
+            "description": "off | observe | suggest | automatic (as it applies now)"
+          },
+          "visible": {
+            "type": "boolean",
+            "title": "Visible",
+            "description": "False: Observe, and this person may not see it"
+          },
+          "feature": {
+            "type": "string",
+            "title": "Feature",
+            "description": "The AI gate for this person: available, locked, ..."
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest"
+          },
+          "runs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Runs"
+          },
+          "proposals": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Proposals"
+          },
+          "feedback": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Feedback"
+          },
+          "set_by": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Set By"
+          },
+          "assist": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Assist",
+            "description": "Phase 3, checked when read: next_action (shown at its threshold; its macro must still exist), macros [{macro_id, name, source: history|ai|both, uses, confidence}], articles [{article_id, title, slug, confidence}] (published only), ai_resolvable {value, blockers, confidence, eligible}"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "mode",
+          "visible",
+          "feature",
+          "latest",
+          "runs",
+          "proposals",
+          "feedback",
+          "set_by"
+        ],
+        "title": "TicketTriageOut"
       },
       "TicketTypeIn": {
         "properties": {
@@ -56312,69 +58699,6 @@
         ],
         "title": "TriageSettingsIn"
       },
-      "TriageSettingsOut": {
-        "properties": {
-          "topics": {
-            "items": {
-              "$ref": "#/components/schemas/TopicOut"
-            },
-            "type": "array",
-            "title": "Topics",
-            "description": "In tie order: on a tie the first one wins."
-          },
-          "general_topic": {
-            "type": "string",
-            "title": "General Topic",
-            "description": "The topic when no keyword matches."
-          },
-          "keywords_are_default": {
-            "type": "boolean",
-            "title": "Keywords Are Default"
-          },
-          "redact_cards": {
-            "type": "boolean",
-            "title": "Redact Cards"
-          },
-          "duplicate_window_days": {
-            "type": "integer",
-            "title": "Duplicate Window Days"
-          },
-          "updated_at": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "date-time"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated At"
-          },
-          "updated_by_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Updated By Name"
-          }
-        },
-        "type": "object",
-        "required": [
-          "topics",
-          "general_topic",
-          "keywords_are_default",
-          "redact_cards",
-          "duplicate_window_days",
-          "updated_at",
-          "updated_by_name"
-        ],
-        "title": "TriageSettingsOut"
-      },
       "TriedOut": {
         "properties": {
           "sample": {
@@ -56410,6 +58734,54 @@
           "same"
         ],
         "title": "TriedOut"
+      },
+      "UndoBulkIn": {
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Until"
+          },
+          "kinds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Kinds",
+            "description": "Action kinds; empty: all",
+            "default": []
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm",
+            "description": "False: only the preview",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "since",
+          "until"
+        ],
+        "title": "UndoBulkIn"
       },
       "UnsubscribePageOut": {
         "properties": {
@@ -57766,6 +60138,355 @@
         "type": "object",
         "title": "RejectIn"
       },
+      "cedesk__helpdesk__api__ai_provider__ProviderIn": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "bedrock",
+              "openai",
+              "google",
+              "anthropic"
+            ],
+            "title": "Provider"
+          },
+          "model": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Model",
+            "description": "An `id` from /models."
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 30
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region",
+            "description": "Amazon Bedrock only, e.g. us-east-1."
+          },
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key",
+            "description": "OpenAI, Gemini, Anthropic. Leave out to keep the saved one (required the first time and when the provider changes)."
+          },
+          "access_key_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Key Id",
+            "description": "Bedrock: AKIA..."
+          },
+          "secret_access_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "password",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Access Key",
+            "description": "Bedrock."
+          },
+          "daily_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Limit",
+            "description": "1 to 100000; default 500."
+          }
+        },
+        "type": "object",
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "ProviderIn"
+      },
+      "cedesk__helpdesk__api__ai_provider__ProviderOut": {
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "title": "Configured",
+            "description": "false: no own key saved."
+          },
+          "readable": {
+            "type": "boolean",
+            "title": "Readable",
+            "description": "false: the server's secret key changed since the key was saved; enter it again."
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "bedrock",
+                  "openai",
+                  "google",
+                  "anthropic"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name",
+            "description": "null: the saved model is no longer offered."
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region",
+            "description": "Amazon Bedrock only."
+          },
+          "key_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Hint",
+            "description": "Last 4 characters of the API key (Bedrock: of the access key ID)."
+          },
+          "daily_limit": {
+            "type": "integer",
+            "title": "Daily Limit",
+            "description": "At most this many own-key triage calls a day (UTC); then triage waits for midnight."
+          },
+          "tested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tested At"
+          },
+          "test_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Ok",
+            "description": "null: not tested since the last change."
+          },
+          "test_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Test Message"
+          },
+          "updated_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By Name"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "cevanos_connected": {
+            "type": "boolean",
+            "title": "Cevanos Connected"
+          },
+          "in_use": {
+            "type": "string",
+            "enum": [
+              "cevanos",
+              "own_key",
+              "none"
+            ],
+            "title": "In Use",
+            "description": "What AI Triage uses: Cevanos when connected, else the own key."
+          },
+          "usage_today": {
+            "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__UsageOut",
+            "description": "Own-key calls today (UTC)."
+          },
+          "usage_30_days": {
+            "$ref": "#/components/schemas/cedesk__helpdesk__api__ai_provider__UsageOut",
+            "description": "Own-key calls in the last 30 days."
+          }
+        },
+        "type": "object",
+        "required": [
+          "configured",
+          "readable",
+          "provider",
+          "provider_name",
+          "model",
+          "model_name",
+          "region",
+          "key_hint",
+          "daily_limit",
+          "tested_at",
+          "test_ok",
+          "test_message",
+          "updated_by_name",
+          "updated_at",
+          "cevanos_connected",
+          "in_use",
+          "usage_today",
+          "usage_30_days"
+        ],
+        "title": "ProviderOut"
+      },
+      "cedesk__helpdesk__api__ai_provider__TestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "tested_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tested At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "message",
+          "tested_at"
+        ],
+        "title": "TestOut"
+      },
+      "cedesk__helpdesk__api__ai_provider__UsageOut": {
+        "properties": {
+          "calls": {
+            "type": "integer",
+            "title": "Calls",
+            "description": "Triage calls made with the key (counted for the daily limit)."
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed",
+            "description": "Of those, calls that failed."
+          },
+          "input_tokens": {
+            "type": "integer",
+            "title": "Input Tokens",
+            "description": "As the provider reported them."
+          },
+          "output_tokens": {
+            "type": "integer",
+            "title": "Output Tokens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "calls",
+          "failed",
+          "input_tokens",
+          "output_tokens"
+        ],
+        "title": "UsageOut"
+      },
       "cedesk__helpdesk__api__ai_summary__SettingIn": {
         "properties": {
           "day": {
@@ -57891,6 +60612,56 @@
           "updated_at"
         ],
         "title": "SummaryOut"
+      },
+      "cedesk__helpdesk__api__ai_triage__TriageSettingsOut": {
+        "properties": {
+          "settings": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Settings",
+            "description": "mode (off|observe|suggest|automatic), capabilities, thresholds, channels, send_history, store_summary, retention_days, debounce_seconds, max_runs_per_ticket_day, retriage_on_reply, rules_in_suggest, observe_visible_to_agents; Phase 2: retriage_on_reopen, escalation_notify, escalation_keywords {reason: [words]}, language_skills {code: skill}, auto_translate, learn_from_corrections; Phase 3: similar_index (off: ticket summaries go to Cevanos's similar-ticket index only when on), agent_suggestions (off)"
+          },
+          "automatic_allowed": {
+            "type": "boolean",
+            "title": "Automatic Allowed",
+            "description": "Whether this server lets a workspace choose Automatic (off until the AI Triage release checks are met)"
+          },
+          "ai_state": {
+            "type": "string",
+            "title": "Ai State",
+            "description": "not_connected, key_unreadable, off, ok, ... (of Cevanos, or of the own AI key when `engine` is own_key; daily_cap there means the key's daily limit)"
+          },
+          "engine": {
+            "type": "string",
+            "enum": [
+              "cevanos",
+              "own_key"
+            ],
+            "title": "Engine",
+            "description": "What runs AI Triage: Cevanos when connected, else the workspace's own AI key when one is saved (Settings, AI, Triage, AI provider)."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "settings",
+          "automatic_allowed",
+          "ai_state",
+          "engine",
+          "updated_at"
+        ],
+        "title": "TriageSettingsOut"
       },
       "cedesk__helpdesk__api__archive__SettingIn": {
         "properties": {
@@ -58340,6 +61111,354 @@
           "webhook_events"
         ],
         "title": "ConnectionOut"
+      },
+      "cedesk__helpdesk__api__email_providers__ProviderIn": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "smtp",
+              "ses",
+              "zoho",
+              "sendgrid",
+              "mailgun",
+              "postmark"
+            ],
+            "title": "Kind",
+            "description": "ses: Amazon SES (its API). zoho: Zoho Mail. sendgrid: SendGrid (its SMTP relay). mailgun: Mailgun (its API). postmark: Postmark (its SMTP, our Message-ID kept). smtp: any other SMTP server."
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "description": "For Admins, e.g. 'Amazon SES Mumbai'."
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config",
+            "description": "smtp: host, port (465, 587 or 2525), security (ssl or starttls), username. ses: region, auth (role or keys), role_arn (role) or access_key_id (keys), configuration_set (optional: SES sends delivery events through it). zoho: mailbox, account (personal or organization), data_centre (com, eu, in, ...), host (optional: Zoho's SMTP name from its settings), port (465 or 587). sendgrid: port (587, 465 or 2525). mailgun: domain, region (us or eu). postmark: message_stream (outbound), port (587 or 2525)."
+          },
+          "secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret",
+            "description": "smtp: the password (an app password for Gmail). ses with keys: the secret access key. zoho: the mailbox's password (an app-specific one with two-factor sign-in). sendgrid: an API key with Mail Send access. mailgun: an API key (or the domain's sending key). postmark: the Server API token. Never returned."
+          },
+          "inbound_mode": {
+            "type": "string",
+            "enum": [
+              "forward",
+              "imap",
+              "webhook",
+              "none"
+            ],
+            "title": "Inbound Mode",
+            "description": "How email to the addresses reaches CeDesk. forward: the address forwards to CeDesk (as before). imap (smtp, zoho): CeDesk reads the mailbox. webhook: the provider posts it (ses: a receipt rule stores it in S3 and notifies an SNS topic; sendgrid: Inbound Parse, raw and signed; mailgun: a Route forwarding to the `mime` address; postmark: its inbound webhook, with raw email content). none: send only.",
+            "default": "forward"
+          },
+          "inbound_config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inbound Config",
+            "description": "imap (smtp): host, port (993), username, folder (INBOX); zoho needs none. ses: topic_arn (the receipt rule's SNS topic) and events_topic_arn (the configuration set's, optional). sendgrid: parse_key (the Inbound Parse security policy's public key; needed for webhook) and events_key (the Event Webhook's verification key, optional)."
+          },
+          "inbound_secret": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbound Secret",
+            "description": "imap (smtp): the mailbox password. mailgun: the HTTP webhook signing key (needed for webhook, and for delivery events). postmark: a password you choose (at least 16 characters) for its webhook addresses (https://postmark:PASSWORD@...). Never returned."
+          },
+          "is_default": {
+            "type": "boolean",
+            "title": "Is Default",
+            "description": "Every support address without its own provider sends through it.",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "config"
+        ],
+        "title": "ProviderIn"
+      },
+      "cedesk__helpdesk__api__email_providers__ProviderOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "smtp",
+              "ses",
+              "zoho",
+              "sendgrid",
+              "mailgun",
+              "postmark"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "is_default": {
+            "type": "boolean",
+            "title": "Is Default"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Config",
+            "description": "What was entered, without secrets."
+          },
+          "secret_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Hint",
+            "description": "The secret's last 4 characters, if saved."
+          },
+          "inbound_mode": {
+            "type": "string",
+            "enum": [
+              "forward",
+              "imap",
+              "webhook",
+              "none"
+            ],
+            "title": "Inbound Mode"
+          },
+          "inbound_config": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inbound Config"
+          },
+          "inbound_secret_hint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbound Secret Hint"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "active",
+              "error"
+            ],
+            "title": "Status",
+            "description": "unverified: not tested since it last changed. error: see status_message."
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "status_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Message",
+            "description": "What to do, in plain words."
+          },
+          "capabilities": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Capabilities",
+            "description": "What the last test learned: an SES account's sandbox, quota and each sender domain's verification and DKIM; for SMTP, whether IMAP signed in."
+          },
+          "webhook_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Url",
+            "description": "Where the provider posts email in. ses: subscribe the SNS topics to it. sendgrid: the Inbound Parse URL. mailgun: the Route's forward() URL (it ends in mime). postmark: the inbound webhook URL, with the password added (https://postmark:PASSWORD@host/...)."
+          },
+          "events_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events Url",
+            "description": "sendgrid, mailgun and postmark: where the provider posts delivery events (postmark: with the password added, as for webhook_url)."
+          },
+          "address_count": {
+            "type": "integer",
+            "title": "Address Count",
+            "description": "Support addresses that chose it."
+          },
+          "last_tested_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Tested At"
+          },
+          "last_sent_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sent At"
+          },
+          "last_received_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Received At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "is_default",
+          "enabled",
+          "config",
+          "secret_hint",
+          "inbound_mode",
+          "inbound_config",
+          "inbound_secret_hint",
+          "status",
+          "status_code",
+          "status_message",
+          "capabilities",
+          "webhook_url",
+          "events_url",
+          "address_count",
+          "last_tested_at",
+          "last_sent_at",
+          "last_received_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ProviderOut"
+      },
+      "cedesk__helpdesk__api__email_providers__TestOut": {
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "title": "Ok"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/cedesk__helpdesk__api__email_providers__ProviderOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ok",
+          "code",
+          "message",
+          "provider"
+        ],
+        "title": "TestOut"
       },
       "cedesk__helpdesk__api__flows__RunOut": {
         "properties": {
@@ -59668,6 +62787,69 @@
           "minutes_left"
         ],
         "title": "SlaClockOut"
+      },
+      "cedesk__helpdesk__api__triage__TriageSettingsOut": {
+        "properties": {
+          "topics": {
+            "items": {
+              "$ref": "#/components/schemas/TopicOut"
+            },
+            "type": "array",
+            "title": "Topics",
+            "description": "In tie order: on a tie the first one wins."
+          },
+          "general_topic": {
+            "type": "string",
+            "title": "General Topic",
+            "description": "The topic when no keyword matches."
+          },
+          "keywords_are_default": {
+            "type": "boolean",
+            "title": "Keywords Are Default"
+          },
+          "redact_cards": {
+            "type": "boolean",
+            "title": "Redact Cards"
+          },
+          "duplicate_window_days": {
+            "type": "integer",
+            "title": "Duplicate Window Days"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "updated_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "topics",
+          "general_topic",
+          "keywords_are_default",
+          "redact_cards",
+          "duplicate_window_days",
+          "updated_at",
+          "updated_by_name"
+        ],
+        "title": "TriageSettingsOut"
       },
       "cedesk__helpdesk__api__two_factor__CodeBody": {
         "properties": {

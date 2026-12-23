@@ -51,14 +51,23 @@ class SavedReplyOut(BaseModel):
 
 RuleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 RuleEvent = Annotated[
-    Literal["created", "customer_replied", "sla_breached", "snooze_ended", "time_passed"],
+    Literal[
+        "created",
+        "customer_replied",
+        "sla_breached",
+        "snooze_ended",
+        "time_passed",
+        "ai_triaged",
+    ],
     Field(
         description="created: a new ticket. customer_replied: the customer wrote on an "
         "Open or Pending ticket. sla_breached: an open ticket's SLA clock ran out (checked "
         "once a minute; once per clock). snooze_ended: a snoozed ticket's time came and the "
         "worker reopened it. time_passed: the rule's `timer` ran out (checked once a "
-        "minute; once per moment it counts from, as soon as the conditions match). Agent "
-        "edits never run rules."
+        "minute; once per moment it counts from, as soon as the conditions match). "
+        "ai_triaged: AI Triage stored a fresh result (with Cevanos; never in Observe, and in "
+        "Suggest only when the workspace allows it); the ai_* conditions are for this one. "
+        "Agent edits never run rules."
     ),
 ]
 

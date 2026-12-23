@@ -3,6 +3,29 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-22: AI Triage fixes (behaviour change)
+
+No migration and no API shape change.
+
+- Passwords, government IDs and bank accounts CeDesk detects are removed from ticket text
+  before it goes to AI (drafts, summaries, triage, duplicates, translation, learning
+  examples). `GET agent/tickets` and `agent/tickets/{id}` return them removed too, in the
+  subject and messages. What is stored on the ticket does not change.
+- `POST messages/{id}/redact` marks the ticket's ready draft stale, and a stale draft no
+  longer stops a new one being written.
+- `GET tickets/{id}/agent-suggestions` lists available agents first, and an unavailable
+  agent's first reason says why.
+- Assignment and agent suggestions use the workspace's "required skills" threshold.
+
+## 2026-12-21: Similar-ticket searches are not AI actions (behaviour change)
+
+No migration and no API shape change.
+
+- Opening a ticket's similar tickets no longer adds an entry to `GET ai/actions` or its CSV
+  export, a proposal on `GET tickets/{id}/triage`, an item in `POST ai/triage/undo-bulk`, or a
+  count in the briefing and the weekly summary. Earlier searches are hidden too. The call is
+  still recorded and counted as AI usage.
+
 ## 2026-12-20: Suggest a reply names its agent
 
 - `POST /tickets/{id}/draft` takes an optional body `{"agent_id": "<uuid>"}`: the Cevanos
@@ -28,6 +51,28 @@ are imported as the contact's other addresses, so mail from one of them lands on
 customer. One that belongs to another contact is left there and counted as an alias conflict.
 Customers already imported are not updated.
 Zendesk is not changed: its API documents no bulk way to read a user's other addresses.
+
+## 2026-12-18: AI Triage, Phase 1 (additive)
+
+Migration `0132_ai_triage`: tables `hd_ai_triage` (one row per run), `hd_triage_intent`,
+`hd_triage_feedback`; new columns on `hd_triage_settings`, `hd_ticket` (`triage_state`,
+`ai_intent`, `ai_urgency`, `emotion`, `emotion_intensity`, `set_by`, ...) and `hd_ai_job`
+(`payload`). Off by default; needs a Cevanos connection. Contract:
+`docs/developers/11-ai-triage-contract-v1.md`.
+
+- New: `GET/PUT /ai/triage/settings`, `GET /ai/triage/stats` (Manage AI); `GET/POST /triage/intents`,
+  `PATCH/DELETE /triage/intents/{intent_id}`; `GET/POST /tickets/{ticket_id}/triage`,
+  `POST /tickets/{ticket_id}/triage/feedback`.
+- `GET /tickets` rows add `triage_state` (default `none`), `ai_intent`, `ai_urgency`, `emotion`,
+  `emotion_intensity`, `set_by`; new list filters `ai_intent`, `topic`, `ai_urgency`,
+  `sentiment`, `emotion`, `language`, `triage_state`, `type_id`.
+- Rules: new event `ai_triaged` and conditions `ai_intent_in`, `ai_category_in`,
+  `ai_urgency_in`, `ai_emotion_in`, `ai_confidence`, `ai_no_reply_needed`, `topic_in`,
+  `language_in`, `priority_in`, `type_in`, `team_in`, `tag_in`. AI conditions are refused on
+  `created`. `ai_triaged` is not a workflow trigger.
+- AI features (`/me` `ai_features`): new key `triage`.
+- Server setting `CEDESK_AI_TRIAGE_AUTOMATIC` (default false): whether a workspace may pick
+  Automatic.
 
 ## 2026-12-18: A bad attachment link is the Admin's choice, not a crash
 
