@@ -220,7 +220,9 @@ class AutonomyIn(BaseModel):
     limits: dict[str, Any] = Field(
         default_factory=dict,
         description="min_confidence (0-1, default 0.8), max_amount + currency, never_vip, "
-        "never_negative, never_first_contact, max_reopens, teams (ids), hours ([from, to] UTC).",
+        "never_negative, never_first_contact, max_reopens, teams (ids), hours ([from, to] UTC), "
+        "never_escalated, only_ai_resolvable (replies: Automatic only on tickets AI Triage "
+        "found AI can resolve; it only ever lowers a level).",
     )
 
 

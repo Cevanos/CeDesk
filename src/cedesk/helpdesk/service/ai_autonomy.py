@@ -246,7 +246,8 @@ async def _facts(s: AsyncSession, ticket_id: UUID, now: datetime) -> rules.Facts
     return rules.Facts(
         vip=bool(row["vip"]), sentiment=row["sentiment"],
         first_contact=bool(row["first_contact"]), reopen_count=int(row["reopen_count"]),
-        team_id=row["team_id"], hour=now.hour,
+        team_id=row["team_id"], hour=now.hour, escalated=bool(row["escalated"]),
+        ai_resolvable=bool(row["ai_resolvable"]),
     )  # fmt: skip
 
 
@@ -271,10 +272,13 @@ async def propose(
     currency: str | None = None,
     member_id: UUID | None = None,
     now: datetime | None = None,
+    cap: str | None = None,
 ) -> Proposed:
     """`proposed`: `{"text": ...}` for a reply or note, `{"changes": {...}}` for a ticket
     change (as PATCH /tickets takes it), `{"into_id": ...}` for a merge, `{"amount",
-    "currency"}` for a refund."""
+    "currency"}` for a refund. `cap` (a level name): the highest level this one proposal
+    may get, whatever the kind's level (AI Triage: its mode, its confidence, a person's
+    value nearby); the stricter wins, never the other way."""
     now = now or datetime.now(UTC)
     body = dict(proposed)
     async with workspace_session(sm, workspace_id) as s:
@@ -304,6 +308,10 @@ async def propose(
             kind, stored, limits, rails, facts,
             rules.Proposal(confidence=confidence, amount=amount, currency=currency),
         )  # fmt: skip
+        if cap is not None and decision.level > rules.Level[cap]:
+            decision = rules.Decision(
+                rules.Level[cap], decision.stored, [*decision.reasons, "capped"]
+            )
         state = {
             rules.Level.suggest: "suggested",
             rules.Level.ask_first: "awaiting_approval",

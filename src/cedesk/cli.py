@@ -70,6 +70,7 @@ SWEEP_EVERY_SECONDS = 600  # expired idempotency keys
 SLA_ALERT_EVERY_SECONDS = 60  # SLA breach alerts (md W14)
 # New tickets join active incidents, then spikes become suggested incidents (plan #6).
 INCIDENTS_EVERY_SECONDS = 120
+SLA_RISK_EVERY_SECONDS = 300  # SLA breach risk (AI Triage C20; no AI call)
 AI_PROBE_EVERY_SECONDS = 60  # a paused Cevanos is checked once a minute
 AI_JOBS_EVERY_SECONDS = 10  # background AI work: each pass looks at every workspace
 RETENTION_EVERY_SECONDS = 24 * 3600  # deleting old resolved tickets (md O2): at start, then daily
@@ -345,6 +346,8 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.ai_state import probe_due as probe_cevanos
     from cedesk.helpdesk.service.ai_summary import HANDLERS as summary_handlers
     from cedesk.helpdesk.service.ai_summary import run_due as run_summaries
+    from cedesk.helpdesk.service.ai_triage import HANDLERS as triage_handlers
+    from cedesk.helpdesk.service.ai_triage import prune_everywhere as prune_triage_runs
     from cedesk.helpdesk.service.apps import slack_bound
     from cedesk.helpdesk.service.archive import run_archive
     from cedesk.helpdesk.service.ask import prune_everywhere as prune_asks
@@ -392,6 +395,7 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.replay import prune_everywhere as prune_replays
     from cedesk.helpdesk.service.replay import run_due as run_replays
     from cedesk.helpdesk.service.report_schedules import run_scheduled_reports
+    from cedesk.helpdesk.service.rule_suggestions import mine_everywhere as mine_rule_suggestions
     from cedesk.helpdesk.service.scanning import scan_due
     from cedesk.helpdesk.service.scheduled_replies import (
         prune_everywhere as prune_scheduled_replies,
@@ -399,14 +403,18 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.scheduled_replies import run_everywhere as run_scheduled_replies
     from cedesk.helpdesk.service.security_alerts import SecurityAlertHandler
     from cedesk.helpdesk.service.signup_mail import run_lane
+    from cedesk.helpdesk.service.similar_tickets import HANDLERS as similar_handlers
+    from cedesk.helpdesk.service.similar_tickets import plan_everywhere as plan_similar_index
     from cedesk.helpdesk.service.sla import refresh_everywhere
     from cedesk.helpdesk.service.sla_alerts import alert_everywhere
     from cedesk.helpdesk.service.sla_outcomes import record_everywhere as record_sla
+    from cedesk.helpdesk.service.sla_risk import score_everywhere as score_sla_risk
     from cedesk.helpdesk.service.slack_alerts import SlackAlertHandler
     from cedesk.helpdesk.service.snooze import wake_everywhere
     from cedesk.helpdesk.service.stream import prune_everywhere as prune_stream
     from cedesk.helpdesk.service.task_alerts import alert_everywhere as alert_tasks
     from cedesk.helpdesk.service.timers import run_everywhere as run_timer_rules
+    from cedesk.helpdesk.service.triage_backfill import run_everywhere as run_triage_backfills
     from cedesk.helpdesk.service.webhooks import WebhookFanout
     from cedesk.helpdesk.service.webhooks import prune_everywhere as prune_webhooks
     from cedesk.helpdesk.service.webhooks import send_due as send_webhooks
@@ -480,6 +488,10 @@ def _worker(once: bool) -> int:
             WebhookFanout(sm),  # queues one delivery per webhook; send_webhooks sends them
         ]
         sealer = Sealer(settings.secret_key.get_secret_value())
+        # AI Triage on a workspace's own AI key (own-key plan); None: CEDESK_AI_OWN_KEY off.
+        from cedesk.helpdesk.service.ai_provider import make_own_keys
+
+        own_keys = make_own_keys(settings)
         # A workspace's own email providers (email provider plan): off, emails queued for a
         # provider wait and then fail; they never go another way.
         from cedesk.helpdesk.service import email_providers as providers_service
@@ -513,6 +525,7 @@ def _worker(once: bool) -> int:
         swept_at = 0.0
         alerted_at = 0.0
         detected_at = 0.0
+        risk_scored_at = 0.0
         probed_at = 0.0
         ai_jobs_at = 0.0
         ai_handlers: dict[str, AiHandler] = {
@@ -522,6 +535,8 @@ def _worker(once: bool) -> int:
             **cross_language_handlers,
             **gap_handlers,
             **handover_handlers,
+            **triage_handlers,
+            **similar_handlers,
         }  # one per AI work kind
         retained_at = -float(RETENTION_EVERY_SECONDS)  # due at the first pass
         logger.info("worker started", extra={"event": settings.mail_backend.value})
@@ -806,6 +821,27 @@ def _worker(once: bool) -> int:
                     if suggested:
                         logger.info(f"Incidents suggested: {suggested}",
                                     extra={"event": "incidents"})  # fmt: skip
+                if time.monotonic() - risk_scored_at > SLA_RISK_EVERY_SECONDS:
+                    try:
+                        await score_sla_risk(sm)
+                    except Exception:
+                        logger.exception("SLA risk pass failed")
+                    # AI Triage Phase 3, every 5 minutes too: old tickets for a confirmed
+                    # backfill (C33), the similar-ticket index (C26), suggested rules (C32,
+                    # each workspace once a week). Each checks what is due itself.
+                    try:
+                        await run_triage_backfills(sm, cevanos, own_keys=own_keys)
+                    except Exception:
+                        logger.exception("AI Triage backfill pass failed")
+                    try:
+                        await plan_similar_index(sm)
+                    except Exception:
+                        logger.exception("AI Triage similar-ticket index pass failed")
+                    try:
+                        await mine_rule_suggestions(sm)
+                    except Exception:
+                        logger.exception("AI Triage suggested rules pass failed")
+                    risk_scored_at = time.monotonic()
                     try:  # AI agents' proposals nobody decided in 24 hours (plan #8)
                         expired = await expire_proposals(sm)
                     except Exception:
@@ -874,6 +910,10 @@ def _worker(once: bool) -> int:
                         await prune_ai_jobs(sm)
                     except Exception:
                         logger.exception("Pruning old AI jobs failed")
+                    try:  # AI Triage runs past each workspace's retention (plan 13.3)
+                        await prune_triage_runs(sm)
+                    except Exception:
+                        logger.exception("Pruning old AI Triage runs failed")
                     try:  # AI suggestions nobody acted on within 24 hours (plan G6)
                         await expire_ai_suggestions(sm)
                     except Exception:
@@ -943,7 +983,7 @@ def _worker(once: bool) -> int:
                     except Exception:
                         logger.exception("Help-center gaps failed")
                     try:  # background AI work (AI-native plan 3.2); waits while AI is paused
-                        ran = await run_ai_jobs(sm, cevanos, ai_handlers)
+                        ran = await run_ai_jobs(sm, cevanos, ai_handlers, own_keys=own_keys)
                         if ran:
                             logger.info(f"AI jobs: {ran}", extra={"event": "ai_job"})
                     except Exception:

@@ -25,6 +25,11 @@ LABEL = "Sent by AI"
 LABEL_MAX = 60
 
 
+SIMILAR_LOOKUP = "similar"
+"""The row of a similar-ticket search, made each time a ticket is opened: kept as a record
+of the call, but not an action to list, undo or count."""
+
+
 class Kind(StrEnum):
     """What the AI may do (autonomy kinds, plan 4.2)."""
 

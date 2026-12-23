@@ -25,14 +25,16 @@ comes due.
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import ai_triage as triage_rules
 from cedesk.helpdesk.domain import automation as guard
 from cedesk.helpdesk.domain import events
 from cedesk.helpdesk.domain import flows as flow_rules
@@ -43,10 +45,13 @@ from cedesk.helpdesk.domain.automation import RunState
 from cedesk.helpdesk.domain.permissions import Action, Scope
 from cedesk.helpdesk.domain.seeds import DEMO_SOURCE
 from cedesk.helpdesk.domain.tickets import Channel, Priority, Sentiment, Status, carry_over
+from cedesk.helpdesk.repo import ai_triage as triage_repo
+from cedesk.helpdesk.repo import ai_triage_signals as signal_repo
 from cedesk.helpdesk.repo import auth as auth_repo
 from cedesk.helpdesk.repo import automation as repo
 from cedesk.helpdesk.repo import catalog, outbox
 from cedesk.helpdesk.repo import contacts as contact_repo
+from cedesk.helpdesk.repo import messages as message_repo
 from cedesk.helpdesk.repo import rules as rule_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo import webhooks as webhook_repo
@@ -337,6 +342,14 @@ async def build_facts(
         if named and anchor_at is not None
         else frozenset()
     )
+    confidences: dict[str, float] = {}
+    no_reply: bool | None = None
+    signals = None
+    if any(isinstance(c, engine.AI_CONDITIONS) for c in conditions):
+        confidences, no_reply = await triage_repo.latest_facts(s, ticket_id)
+        signals = await triage_repo.latest_signals(s, ticket_id)
+    set_by = detail.get("set_by") or {}
+    intensity = detail.get("emotion_intensity")
     return engine.Facts(
         text=text or "",
         channel=Channel(detail["channel"]),
@@ -359,7 +372,48 @@ async def build_facts(
         anchor_at=anchor_at,
         last_reply_by=last_reply_by,
         rules_ran=rules_ran,
+        topic=detail.get("topic"),
+        topic_by_ai=triage_rules.source_of(set_by, "topic") == triage_rules.Source.ai.value,
+        language=detail.get("language"),
+        ai_intent=detail.get("ai_intent"),
+        ai_urgency=detail.get("ai_urgency"),
+        emotion=detail.get("emotion"),
+        emotion_intensity=float(intensity) if intensity is not None else None,
+        ai_confidences=confidences,
+        ai_no_reply_needed=no_reply,
+        escalation_reasons=frozenset(detail.get("escalation_reasons") or ()),
+        escalated=detail.get("escalated_at") is not None,
+        spam_state=str(detail.get("spam_state") or "none"),
+        complexity=detail.get("complexity"),
+        sla_risk=detail.get("sla_risk"),
+        ai_missing_info=bool(signals["missing"]) if signals else False,
+        ai_sensitive=bool(signals["sensitive"]) if signals else False,
+        ai_changed=frozenset(signals["changed"] or ()) if signals else frozenset(),
+        ai_trigger=str(signals["trigger"]) if signals else None,
+        ai_resolvable=bool(signals["resolvable"]) if signals else False,
     )
+
+
+def protect_people(
+    before: Mapping[Any, Any], set_by: Mapping[str, Any] | None, state: engine.State
+) -> tuple[engine.State, list[str]]:
+    """AI Triage (plan 8.5): an "AI Triage finished" rule never changes a field a person
+    set, and never adds back a tag a person removed. The rule's other actions still run."""
+    kept: list[str] = []
+    changes: dict[str, Any] = {}
+    names = {"priority": "priority", "team_id": "team", "type_id": "type", "status": "status"}
+    for column, name in names.items():
+        now = getattr(state, column)
+        was = before[column]
+        if triage_rules.person_set(set_by, column) and getattr(now, "value", now) != was:
+            changes[column] = type(now)(was) if isinstance(now, StrEnum) else was
+            kept.append(f"Kept the person's {name} (an AI Triage rule wanted another)")
+    removed = triage_rules.removed_tags(set_by)
+    re_added = [t for t in state.tags if t in removed and t not in before["tags"]]
+    if re_added:
+        changes["tags"] = tuple(t for t in state.tags if t not in re_added)
+        kept += [f"Tag {t} not added: a person removed it" for t in re_added]
+    return (replace(state, **changes) if changes else state), kept
 
 
 def reply_by(found: tuple[str, bool] | None) -> engine.ReplyBy | None:
@@ -580,6 +634,9 @@ async def run_event(
 
     if checks:  # before the early return: "no rule ran" is the case worth keeping most
         await repo.insert_check(s, workspace_id, ticket_id, event.value, checks)
+    if event is engine.Event.ai_triaged and pending.lines:
+        state, kept = protect_people(before, detail.get("set_by"), state)
+        pending.lines += kept
     if not pending.lines:
         return None
     return await save(s, workspace_id, before, detail, state, pending, now)
@@ -701,6 +758,11 @@ async def save(
             resolving = False
 
     await ticket_repo.update_ticket(s, ticket_id, after)
+    moved = [k for k in ("priority", "team_id", "type_id", "status") if after[k] != before[k]]
+    if moved:  # AI Triage precedence (plan 10.1): a rule's value, until a person changes it
+        await triage_repo.merge_set_by(
+            s, ticket_id, triage_rules.marks(moved, triage_rules.Source.rule, now)
+        )
     if resolving:
         await children.child_resolved(s, workspace_id, before, "a rule", None)
     for body in lines:
@@ -740,6 +802,51 @@ async def carry_out(
                 await repo.add_run_email(s, who.run_id, message_id)
         elif isinstance(effect, engine.CallWebhook) and not demo:
             await _queue_webhook(s, workspace_id, detail, effect.webhook_id, who, now)
+        elif isinstance(effect, engine.NotifySupervisors):
+            await _notify_supervisors(s, workspace_id, detail, effect.note, now)
+        elif isinstance(effect, engine.MarkEscalated):
+            await _mark_escalated(s, workspace_id, ticket_id, effect.reason, now)
+
+
+async def _mark_escalated(
+    s: AsyncSession, workspace_id: UUID, ticket_id: UUID, reason: str, now: datetime
+) -> None:
+    """The same path as AI Triage's escalation: idempotent, notified once per reason a
+    day, and a reason a person cleared is not raised again."""
+    # Imported here: AI Triage's services import the ticket services, which import this.
+    from cedesk.helpdesk.service import ai_triage_signals as signals
+
+    ticket = await triage_repo.ticket(s, ticket_id)
+    if ticket is None:
+        return
+    cfg = triage_rules.parse_settings(await triage_repo.settings(s))
+    await signals.escalate(s, workspace_id, ticket, {reason: "a rule"}, cfg, now, by="a rule")
+
+
+NOTIFY_EVERY = timedelta(days=1)
+
+
+async def _notify_supervisors(
+    s: AsyncSession, workspace_id: UUID, detail: Mapping[Any, Any], note: str, now: datetime
+) -> None:
+    """At most once a day per ticket (the cap lives on the ticket, so repeated rule runs,
+    retries and loops tell nobody twice)."""
+    notified = await signal_repo.notified(s, detail["id"])
+    last = notified.get("rule")
+    try:
+        if last is not None and now - datetime.fromisoformat(last) < NOTIFY_EVERY:
+            return
+    except (TypeError, ValueError):
+        pass
+    told = await signal_repo.supervisors_or_admins(s, detail["team_id"])
+    if not told:
+        return
+    text = f"#{detail['number']} needs a supervisor" + (f": {note}" if note else "")
+    await message_repo.notify(
+        s, workspace_id=workspace_id, member_ids=told, ticket_id=detail["id"],
+        kind="escalation", body=text[:300],
+    )  # fmt: skip
+    await signal_repo.mark_notified(s, detail["id"], "rule", now)
 
 
 async def _send_email(
@@ -841,11 +948,19 @@ async def _queue_webhook(
     )
 
 
-async def settle(s: AsyncSession, workspace_id: UUID, ticket_id: UUID, run: RuleRun) -> None:
-    """After a run the caller did not set off itself (a wake-up, a resumed flow): routes
-    the ticket again if its team changed, refreshes its SLA and writes the events."""
+async def settle(
+    s: AsyncSession, workspace_id: UUID, ticket_id: UUID, run: RuleRun, *, reroute: bool = True
+) -> None:
+    """After a run the caller did not set off itself (a wake-up, a resumed flow, AI
+    Triage): routes the ticket again if its team changed (not with `reroute` False: a
+    person chose the assignee), refreshes its SLA and writes the events."""
     after = run.after
-    if run.team_changed and after["team_id"] is not None and after["status"] != "resolved":
+    if (
+        reroute
+        and run.team_changed
+        and after["team_id"] is not None
+        and after["status"] != "resolved"
+    ):
         pick = await routing.route(
             s,
             ticket_id=ticket_id,

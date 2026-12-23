@@ -37,6 +37,7 @@ from cedesk.helpdesk.domain.permissions import Action
 from cedesk.helpdesk.repo import cevanos as cevanos_repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service import ai_actions, ai_gate, scope
+from cedesk.helpdesk.service.ai_provider import OwnKeys
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.cevanos import Link
 from cedesk.helpdesk.service.errors import (
@@ -56,12 +57,14 @@ TICKET_NOT_FOUND = "Ticket not found."
 
 
 async def features(
-    sm: Sessionmaker, caller: Caller, cevanos: Cevanos | None = None
-) -> tuple[AiState, dict[Feature, ai_features.View]]:
+    sm: Sessionmaker, caller: Caller, cevanos: Cevanos | None = None,
+    own_keys: OwnKeys | None = None,
+) -> tuple[AiState, dict[Feature, ai_features.View]]:  # fmt: skip
     """The workspace's AI state and each AI feature's for this person (`GET /me`): the
-    screens show a locked feature with "Available with Cevanos" instead of hiding it."""
+    screens show a locked feature with "Available with Cevanos" instead of hiding it.
+    Without Cevanos, AI Triage follows the workspace's own AI key, when one is saved."""
     async with workspace_session(sm, caller.workspace_id) as s:
-        return await ai_gate.views(s, cevanos, caller)
+        return await ai_gate.views(s, cevanos, caller, own_keys)
 
 
 def failed(exc: CevanosError, needs: str) -> ServiceError:
@@ -142,7 +145,7 @@ async def _ticket_text(
         rules.Line(kind=str(m["kind"]), author=m["author_name"], body=str(m["body"] or ""))
         for m in reversed(rows)
     ]
-    text = rules.conversation(lines, notes=notes)
+    text = rules.conversation(lines, notes=notes, subject=str(detail["subject"] or ""))
     if not text:
         raise Invalid("This ticket has no messages to work from yet.")
     return text, detail

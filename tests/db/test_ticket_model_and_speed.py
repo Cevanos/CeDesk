@@ -12,7 +12,7 @@ from cedesk.db import workspace_session
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Role
 from cedesk.helpdesk.domain.tickets import Sentiment
-from cedesk.helpdesk.repo.tickets import _LIST
+from cedesk.helpdesk.repo.tickets import _LIST, TRIAGE_FILTERS
 from cedesk.helpdesk.service import tickets
 from cedesk.helpdesk.service.errors import Conflict, Invalid
 from cedesk.helpdesk.service.tickets import NewTicket
@@ -174,6 +174,7 @@ async def test_each_sort_is_served_by_its_index(
         "contact": None, "company": None, "imported": None, "vt": None,
         "scope": "everyone", "q_like": None,
         "q_number": None, "snoozed": None, "waiting": None, "limit": 51,
+        **dict.fromkeys(TRIAGE_FILTERS),  # AI Triage filters, unset: must not cost the index
     }  # fmt: skip
     after = {
         "priority": [0, 1, "1700000000.5", 7],

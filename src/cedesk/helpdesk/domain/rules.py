@@ -74,6 +74,7 @@ from uuid import UUID
 
 from cedesk.helpdesk.domain.sla import RULE_SLA_STATES, SlaState
 from cedesk.helpdesk.domain.tickets import (
+    LANGUAGE,
     MAX_TAGS,
     TAG,
     Channel,
@@ -89,6 +90,7 @@ MAX_WORDS = 50
 MAX_WORD = 100
 NAME_MAX = 80
 EMAIL_MAX = 5000  # an automatic email's text
+NOTE_MAX = 200  # notify_supervisors' note
 MAX_MINUTES = 525_600  # a year: snooze and time_since
 MAX_SEGMENTS = 10  # in one contact_in_segment condition
 VALUE_MAX = 500  # a contact_field condition's value as text
@@ -124,9 +126,10 @@ class Event(StrEnum):
     sla_breached = "sla_breached"
     snooze_ended = "snooze_ended"
     time_passed = "time_passed"
+    ai_triaged = "ai_triaged"  # AI Triage stored a fresh result (never in Observe)
 
 
-EVENTS_TEXT = "created, customer_replied, sla_breached, snooze_ended or time_passed"
+EVENTS_TEXT = "created, customer_replied, sla_breached, snooze_ended, time_passed or ai_triaged"
 
 
 # Timers (time_passed rules)
@@ -406,6 +409,162 @@ class RuleRan:
     negate: bool = False
 
 
+# AI Triage (Phase 1). The `ai_*` conditions read what AI Triage stored on the ticket (only
+# with Cevanos); the six ticket conditions after them work in every workspace.
+
+AI_FIELDS = ("intent", "category", "urgency", "sentiment", "emotion", "language", "type",
+             "team", "tags")  # fmt: skip
+CONFIDENCE_MAX_TEXT = "between 0 and 1"
+MAX_VALUES = 50
+
+
+@dataclass(frozen=True)
+class AiIntentIn:
+    keys: frozenset[str]
+    negate: bool = False
+    min_confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class AiCategoryIn:
+    """The topic, when AI Triage set it."""
+
+    topics: frozenset[str]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class AiUrgencyIn:
+    urgencies: frozenset[Priority]
+    min_confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class AiEmotionIn:
+    emotions: frozenset[str]
+    min_intensity: float | None = None
+
+
+@dataclass(frozen=True)
+class AiConfidence:
+    field: str  # one of AI_FIELDS
+    op: Compare
+    value: float
+
+
+@dataclass(frozen=True)
+class AiNoReplyNeeded:
+    value: bool
+
+
+@dataclass(frozen=True)
+class TopicIn:
+    topics: frozenset[str]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class LanguageIn:
+    codes: frozenset[str]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class PriorityIn:
+    priorities: frozenset[Priority]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class TypeIn:
+    type_ids: frozenset[UUID]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class TeamIn:
+    team_ids: frozenset[UUID]
+    negate: bool = False
+
+
+@dataclass(frozen=True)
+class TagIn:
+    tags: frozenset[str]
+    all: bool = False  # every tag, not any one
+
+
+# AI Triage (Phase 2, plan C15-C24). `sla_risk_in` needs no AI (CeDesk works it out).
+ESCALATION_REASONS = (
+    "legal", "churn", "chargeback", "safety", "press", "repeated_failure", "abuse",
+)  # fmt: skip
+COMPLEXITY = ("simple", "standard", "complex")
+SLA_RISKS = ("low", "medium", "high")
+CHANGED_FIELDS = ("intent", "category", "urgency", "sentiment", "emotion", "language",
+                  "type_id", "suggested_team_id", "complexity")  # fmt: skip
+
+
+@dataclass(frozen=True)
+class AiEscalation:
+    """Escalated (any reason, or one of `reasons`)."""
+
+    reasons: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class AiSpam:
+    """AI Triage suspects spam (not yet decided by a person)."""
+
+    value: bool = True
+
+
+@dataclass(frozen=True)
+class AiMissingInfo:
+    """The checklist has items the customer has not given."""
+
+    value: bool = True
+
+
+@dataclass(frozen=True)
+class AiComplexityIn:
+    values: frozenset[str]
+
+
+@dataclass(frozen=True)
+class AiSensitiveData:
+    value: bool = True
+
+
+@dataclass(frozen=True)
+class AiTriageChanged:
+    """The latest run changed one of these (any, when empty)."""
+
+    fields: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True)
+class AiReopened:
+    """The latest run was for the customer reopening the ticket."""
+
+    value: bool = True
+
+
+@dataclass(frozen=True)
+class AiResolvable:
+    """C29: the latest run found a ticket AI can resolve (sure enough, nothing in the way)."""
+
+    value: bool = True
+
+
+@dataclass(frozen=True)
+class SlaRiskIn:
+    risks: frozenset[str]
+
+
+AI_CONDITIONS = (AiIntentIn, AiCategoryIn, AiUrgencyIn, AiEmotionIn, AiConfidence,
+                 AiNoReplyNeeded, AiEscalation, AiSpam, AiMissingInfo, AiComplexityIn,
+                 AiSensitiveData, AiTriageChanged, AiReopened, AiResolvable)  # fmt: skip
+
+
 Condition = (
     TextContainsAny
     | ChannelIn
@@ -421,6 +580,27 @@ Condition = (
     | HasFollowers
     | LastReplyBy
     | RuleRan
+    | AiIntentIn
+    | AiCategoryIn
+    | AiUrgencyIn
+    | AiEmotionIn
+    | AiConfidence
+    | AiNoReplyNeeded
+    | AiEscalation
+    | AiSpam
+    | AiMissingInfo
+    | AiComplexityIn
+    | AiSensitiveData
+    | AiTriageChanged
+    | AiReopened
+    | AiResolvable
+    | SlaRiskIn
+    | TopicIn
+    | LanguageIn
+    | PriorityIn
+    | TypeIn
+    | TeamIn
+    | TagIn
 )
 
 
@@ -478,11 +658,27 @@ class CallWebhook:
     webhook_id: UUID
 
 
-Action = Change | Snooze | AddFollower | SendEmail | CallWebhook
+@dataclass(frozen=True)
+class NotifySupervisors:
+    """AI Triage, Phase 2 (C15): the team's Supervisors (else the Admins) get a
+    notification; at most once per ticket a day, however often the rule matches."""
+
+    note: str = ""
+
+
+@dataclass(frozen=True)
+class MarkEscalated:
+    """AI Triage, Phase 2 (C15, plan 7.x): a rule sets the escalation flag, with the same
+    once-a-day notification as AI Triage's. A reason a person cleared stays cleared."""
+
+    reason: str
+
+
+Action = Change | Snooze | AddFollower | SendEmail | CallWebhook | NotifySupervisors | MarkEscalated
 REPEATABLE = (AddTag, AddFollower)  # may appear more than once in a rule
 
 # What an action asks the service to do besides changing the ticket's fields.
-Effect = Snooze | AddFollower | SendEmail | CallWebhook
+Effect = Snooze | AddFollower | SendEmail | CallWebhook | NotifySupervisors | MarkEscalated
 OUTWARD = (SendEmail, Snooze)  # can make the next event (a customer's answer, a wake-up)
 
 
@@ -519,6 +715,28 @@ class Facts:
     anchor_at: datetime | None = None
     last_reply_by: ReplyBy | None = None
     rules_ran: frozenset[UUID] = frozenset()
+    # AI Triage: the ticket's topic and language (any source), and what AI Triage stored
+    # (only when a fresh result was applied; None otherwise).
+    topic: str | None = None
+    topic_by_ai: bool = False
+    language: str | None = None
+    ai_intent: str | None = None
+    ai_urgency: str | None = None
+    emotion: str | None = None
+    emotion_intensity: float | None = None
+    ai_confidences: Mapping[str, float] = field(default_factory=dict)
+    ai_no_reply_needed: bool | None = None
+    # AI Triage, Phase 2 (the ticket's columns and its latest applied run)
+    escalation_reasons: frozenset[str] = frozenset()
+    escalated: bool = False
+    spam_state: str = "none"
+    complexity: str | None = None
+    sla_risk: str | None = None
+    ai_missing_info: bool = False
+    ai_sensitive: bool = False
+    ai_changed: frozenset[str] = frozenset()
+    ai_trigger: str | None = None
+    ai_resolvable: bool = False  # Phase 3 (C29)
 
 
 @dataclass(frozen=True)
@@ -654,17 +872,124 @@ def parse_condition(raw: Mapping[str, Any]) -> Condition:
         return LastReplyBy(_enums(raw, "by", ReplyBy))
     if kind == "rule_ran":
         return RuleRan(_uuid(raw.get("rule_id"), "rule_id"), _flag(raw, "negate"))
+    found = _parse_triage(kind, raw)
+    if found is not None:
+        return found
     raise RuleError(f"A condition kind is one of: {', '.join(CONDITION_KINDS)}.")
 
 
 CONDITION_KINDS = (
     "text_contains_any", "channel_in", "to_address_contains", "status_in", "sentiment_in",
     "sla_in", "contact_field", "contact_vip", "contact_in_segment", "time_since", "snoozed",
-    "has_followers", "last_reply_by", "rule_ran",
+    "has_followers", "last_reply_by", "rule_ran", "ai_intent_in", "ai_category_in",
+    "ai_urgency_in", "ai_emotion_in", "ai_confidence", "ai_no_reply_needed", "topic_in",
+    "language_in", "priority_in", "type_in", "team_in", "tag_in", "ai_escalation", "ai_spam",
+    "ai_missing_info", "ai_complexity_in", "ai_sensitive_data", "ai_triage_changed",
+    "ai_reopened", "sla_risk_in", "ai_resolvable",
 )  # fmt: skip
+
+
+def _keys(raw: Mapping[str, Any], key: str, what: str, max_len: int = 80) -> frozenset[str]:
+    values = _list(raw, key)
+    if len(values) > MAX_VALUES:
+        raise RuleError(f"At most {MAX_VALUES} values in one condition.")
+    out: set[str] = set()
+    for v in values:
+        if not isinstance(v, str) or not v.strip() or len(v.strip()) > max_len:
+            raise RuleError(f"Each {what} is text of 1-{max_len} characters.")
+        out.add(v.strip())
+    return frozenset(out)
+
+
+def _share(raw: Mapping[str, Any], key: str) -> float | None:
+    value = raw.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+        raise RuleError(f"`{key}` is a number {CONFIDENCE_MAX_TEXT}.")
+    return float(value)
+
+
+def _parse_triage(kind: object, raw: Mapping[str, Any]) -> Condition | None:
+    if kind == "ai_intent_in":
+        return AiIntentIn(_keys(raw, "intents", "intent key", 40), _flag(raw, "negate"),
+                          _share(raw, "min_confidence"))  # fmt: skip
+    if kind == "ai_category_in":
+        return AiCategoryIn(_keys(raw, "topics", "topic"), _flag(raw, "negate"))
+    if kind == "ai_urgency_in":
+        return AiUrgencyIn(_enums(raw, "urgencies", Priority), _share(raw, "min_confidence"))
+    if kind == "ai_emotion_in":
+        return AiEmotionIn(_keys(raw, "emotions", "emotion", 40), _share(raw, "min_intensity"))
+    if kind == "ai_confidence":
+        name = raw.get("field")
+        if name not in AI_FIELDS:
+            raise RuleError(f"`field` is one of: {', '.join(AI_FIELDS)}.")
+        try:
+            op = Compare(str(raw.get("op")))
+        except ValueError as exc:
+            raise RuleError("`op` is more_than or less_than.") from exc
+        value = _share(raw, "value")
+        if value is None:
+            raise RuleError(f"`value` is a number {CONFIDENCE_MAX_TEXT}.")
+        return AiConfidence(str(name), op, value)
+    if kind == "ai_no_reply_needed":
+        return AiNoReplyNeeded(_bool(raw, "value"))
+    if kind == "ai_escalation":
+        reasons = _keys(raw, "reasons", "reason", 40) if raw.get("reasons") else frozenset()
+        if not reasons <= set(ESCALATION_REASONS):
+            raise RuleError(f"`reasons`: any of {', '.join(ESCALATION_REASONS)}.")
+        return AiEscalation(reasons)
+    if kind == "ai_spam":
+        return AiSpam(_bool_or(raw, "value", True))
+    if kind == "ai_missing_info":
+        return AiMissingInfo(_bool_or(raw, "value", True))
+    if kind == "ai_sensitive_data":
+        return AiSensitiveData(_bool_or(raw, "value", True))
+    if kind == "ai_reopened":
+        return AiReopened(_bool_or(raw, "value", True))
+    if kind == "ai_resolvable":
+        return AiResolvable(_bool_or(raw, "value", True))
+    if kind == "ai_complexity_in":
+        values = _keys(raw, "values", "complexity", 20)
+        if not values or not values <= set(COMPLEXITY):
+            raise RuleError(f"`values`: any of {', '.join(COMPLEXITY)}.")
+        return AiComplexityIn(values)
+    if kind == "ai_triage_changed":
+        fields = _keys(raw, "fields", "field", 40) if raw.get("fields") else frozenset()
+        if not fields <= set(CHANGED_FIELDS):
+            raise RuleError(f"`fields`: any of {', '.join(CHANGED_FIELDS)}.")
+        return AiTriageChanged(fields)
+    if kind == "sla_risk_in":
+        risks = _keys(raw, "risks", "risk", 10)
+        if not risks or not risks <= set(SLA_RISKS):
+            raise RuleError(f"`risks`: any of {', '.join(SLA_RISKS)}.")
+        return SlaRiskIn(risks)
+    if kind == "topic_in":
+        return TopicIn(_keys(raw, "topics", "topic"), _flag(raw, "negate"))
+    if kind == "language_in":
+        codes = _keys(raw, "languages", "language code", 20)
+        if not all(LANGUAGE.match(c) for c in codes):
+            raise RuleError("Each language is a code such as en, es or pt-BR.")
+        return LanguageIn(frozenset(c.lower() for c in codes), _flag(raw, "negate"))
+    if kind == "priority_in":
+        return PriorityIn(_enums(raw, "priorities", Priority), _flag(raw, "negate"))
+    if kind == "type_in":
+        ids = _list(raw, "type_ids")
+        return TypeIn(frozenset(_uuid(v, "Each type id") for v in ids[:MAX_VALUES]),
+                      _flag(raw, "negate"))  # fmt: skip
+    if kind == "team_in":
+        ids = _list(raw, "team_ids")
+        return TeamIn(frozenset(_uuid(v, "Each team id") for v in ids[:MAX_VALUES]),
+                      _flag(raw, "negate"))  # fmt: skip
+    if kind == "tag_in":
+        tags = _keys(raw, "tags", "tag", 50)
+        return TagIn(frozenset(t.lower() for t in tags), _flag(raw, "all"))
+    return None
+
+
 ACTION_KINDS = (
     "set_type", "set_team", "set_priority", "set_status", "add_tag", "snooze", "add_follower",
-    "send_email", "call_webhook",
+    "send_email", "call_webhook", "notify_supervisors", "mark_escalated",
 )  # fmt: skip
 
 
@@ -673,6 +998,10 @@ def _bool(raw: Mapping[str, Any], key: str) -> bool:
     if not isinstance(value, bool):
         raise RuleError(f"`{key}` is true or false.")
     return value
+
+
+def _bool_or(raw: Mapping[str, Any], key: str, default: bool) -> bool:
+    return default if raw.get(key) is None else _bool(raw, key)
 
 
 def _minutes(raw: Mapping[str, Any]) -> int:
@@ -744,6 +1073,16 @@ def parse_action(raw: Mapping[str, Any]) -> Action:
         return SendEmail(body.strip())
     if kind == "call_webhook":
         return CallWebhook(_uuid(raw.get("webhook_id"), "webhook_id"))
+    if kind == "notify_supervisors":
+        note = raw.get("note") or ""
+        if not isinstance(note, str) or len(note.strip()) > NOTE_MAX:
+            raise RuleError(f"`note` is text of at most {NOTE_MAX} characters.")
+        return NotifySupervisors(note.strip())
+    if kind == "mark_escalated":
+        reason = raw.get("reason")
+        if reason not in ESCALATION_REASONS:
+            raise RuleError(f"`reason`: one of {', '.join(ESCALATION_REASONS)}.")
+        return MarkEscalated(str(reason))
     raise RuleError(f"An action kind is one of: {', '.join(ACTION_KINDS)}.")
 
 
@@ -784,6 +1123,9 @@ def check_conditions(when: Event, conditions: Sequence[Condition]) -> None:
     if when is Event.created and any(isinstance(c, SlaIn) for c in conditions):
         raise RuleError("A new ticket's SLA has only just started: use sla_in on a reply "
                         "or on sla_breached.")  # fmt: skip
+    if when is Event.created and any(isinstance(c, AI_CONDITIONS) for c in conditions):
+        raise RuleError("AI Triage runs after a ticket is created: use the AI conditions "
+                        "on ai_triaged (When AI Triage finishes).")  # fmt: skip
     if when is not Event.time_passed and any(isinstance(c, RuleRan) for c in conditions):
         raise RuleError("rule_ran is only for time_passed rules (it asks about the same "
                         "moment the timer counts from).")  # fmt: skip
@@ -841,7 +1183,70 @@ def stored_condition(c: Condition) -> dict[str, Any]:
         return {"kind": "last_reply_by", "by": sorted(x.value for x in c.by)}
     if isinstance(c, RuleRan):
         return {"kind": "rule_ran", "rule_id": str(c.rule_id), "negate": c.negate}
-    return {"kind": "sentiment_in", "sentiments": sorted(x.value for x in c.sentiments)}
+    if isinstance(c, SentimentIn):
+        return {"kind": "sentiment_in", "sentiments": sorted(x.value for x in c.sentiments)}
+    found = _stored_triage(c)
+    assert found is not None
+    return found
+
+
+def _stored_triage(c: Condition) -> dict[str, Any] | None:
+    if isinstance(c, AiIntentIn):
+        out: dict[str, Any] = {"kind": "ai_intent_in", "intents": sorted(c.keys),
+                               "negate": c.negate}  # fmt: skip
+        if c.min_confidence is not None:
+            out["min_confidence"] = c.min_confidence
+        return out
+    if isinstance(c, AiCategoryIn):
+        return {"kind": "ai_category_in", "topics": sorted(c.topics), "negate": c.negate}
+    if isinstance(c, AiUrgencyIn):
+        out = {"kind": "ai_urgency_in", "urgencies": sorted(x.value for x in c.urgencies)}
+        if c.min_confidence is not None:
+            out["min_confidence"] = c.min_confidence
+        return out
+    if isinstance(c, AiEmotionIn):
+        out = {"kind": "ai_emotion_in", "emotions": sorted(c.emotions)}
+        if c.min_intensity is not None:
+            out["min_intensity"] = c.min_intensity
+        return out
+    if isinstance(c, AiConfidence):
+        return {"kind": "ai_confidence", "field": c.field, "op": c.op.value, "value": c.value}
+    if isinstance(c, AiNoReplyNeeded):
+        return {"kind": "ai_no_reply_needed", "value": c.value}
+    if isinstance(c, AiEscalation):
+        return {"kind": "ai_escalation", "reasons": sorted(c.reasons)}
+    if isinstance(c, AiSpam):
+        return {"kind": "ai_spam", "value": c.value}
+    if isinstance(c, AiMissingInfo):
+        return {"kind": "ai_missing_info", "value": c.value}
+    if isinstance(c, AiSensitiveData):
+        return {"kind": "ai_sensitive_data", "value": c.value}
+    if isinstance(c, AiReopened):
+        return {"kind": "ai_reopened", "value": c.value}
+    if isinstance(c, AiResolvable):
+        return {"kind": "ai_resolvable", "value": c.value}
+    if isinstance(c, AiComplexityIn):
+        return {"kind": "ai_complexity_in", "values": sorted(c.values)}
+    if isinstance(c, AiTriageChanged):
+        return {"kind": "ai_triage_changed", "fields": sorted(c.fields)}
+    if isinstance(c, SlaRiskIn):
+        return {"kind": "sla_risk_in", "risks": sorted(c.risks)}
+    if isinstance(c, TopicIn):
+        return {"kind": "topic_in", "topics": sorted(c.topics), "negate": c.negate}
+    if isinstance(c, LanguageIn):
+        return {"kind": "language_in", "languages": sorted(c.codes), "negate": c.negate}
+    if isinstance(c, PriorityIn):
+        return {"kind": "priority_in", "priorities": sorted(x.value for x in c.priorities),
+                "negate": c.negate}  # fmt: skip
+    if isinstance(c, TypeIn):
+        return {"kind": "type_in", "type_ids": sorted(str(x) for x in c.type_ids),
+                "negate": c.negate}  # fmt: skip
+    if isinstance(c, TeamIn):
+        return {"kind": "team_in", "team_ids": sorted(str(x) for x in c.team_ids),
+                "negate": c.negate}  # fmt: skip
+    if isinstance(c, TagIn):
+        return {"kind": "tag_in", "tags": sorted(c.tags), "all": c.all}
+    return None
 
 
 def stored_action(a: Action) -> dict[str, Any]:
@@ -861,6 +1266,10 @@ def stored_action(a: Action) -> dict[str, Any]:
         return {"kind": "send_email", "body": a.body}
     if isinstance(a, CallWebhook):
         return {"kind": "call_webhook", "webhook_id": str(a.webhook_id)}
+    if isinstance(a, NotifySupervisors):
+        return {"kind": "notify_supervisors", "note": a.note}
+    if isinstance(a, MarkEscalated):
+        return {"kind": "mark_escalated", "reason": a.reason}
     return {"kind": "add_tag", "tag": a.tag}
 
 
@@ -896,7 +1305,96 @@ def matches(condition: Condition, facts: Facts, state: State) -> bool:
         return facts.last_reply_by is not None and facts.last_reply_by in condition.by
     if isinstance(condition, RuleRan):
         return (condition.rule_id in facts.rules_ran) is not condition.negate
-    return facts.sentiment is not None and facts.sentiment in condition.sentiments
+    if isinstance(condition, SentimentIn):
+        return facts.sentiment is not None and facts.sentiment in condition.sentiments
+    found = _matches_triage(condition, facts, state)
+    assert found is not None
+    return found
+
+
+def _confident(facts: Facts, name: str, at_least: float | None) -> bool:
+    if at_least is None:
+        return True
+    value = facts.ai_confidences.get(name)
+    return value is not None and value >= at_least
+
+
+def _matches_triage(condition: Condition, facts: Facts, state: State) -> bool | None:
+    """None: not an AI Triage or ticket condition."""
+    if isinstance(condition, AiIntentIn):
+        if facts.ai_intent is None:
+            return False  # no AI result: neither in nor "not in" matches
+        inside = facts.ai_intent in condition.keys
+        return inside is not condition.negate and _confident(
+            facts, "intent", condition.min_confidence
+        )
+    if isinstance(condition, AiCategoryIn):
+        if not facts.topic_by_ai or facts.topic is None:
+            return False
+        return (facts.topic in condition.topics) is not condition.negate
+    if isinstance(condition, AiUrgencyIn):
+        return (
+            facts.ai_urgency is not None
+            and Priority(facts.ai_urgency) in condition.urgencies
+            and _confident(facts, "urgency", condition.min_confidence)
+        )
+    if isinstance(condition, AiEmotionIn):
+        if facts.emotion is None or facts.emotion not in condition.emotions:
+            return False
+        if condition.min_intensity is None:
+            return True
+        return facts.emotion_intensity is not None and (
+            facts.emotion_intensity >= condition.min_intensity
+        )
+    if isinstance(condition, AiConfidence):
+        value = facts.ai_confidences.get(condition.field)
+        if value is None:
+            return False
+        if condition.op is Compare.more_than:
+            return value > condition.value
+        return value < condition.value
+    if isinstance(condition, AiNoReplyNeeded):
+        return facts.ai_no_reply_needed is not None and (
+            facts.ai_no_reply_needed is condition.value
+        )
+    if isinstance(condition, AiEscalation):
+        if not facts.escalated:
+            return False
+        return not condition.reasons or bool(condition.reasons & facts.escalation_reasons)
+    if isinstance(condition, AiSpam):
+        return (facts.spam_state == "suspected") is condition.value
+    if isinstance(condition, AiMissingInfo):
+        return facts.ai_missing_info is condition.value
+    if isinstance(condition, AiSensitiveData):
+        return facts.ai_sensitive is condition.value
+    if isinstance(condition, AiReopened):
+        return (facts.ai_trigger == "reopen") is condition.value
+    if isinstance(condition, AiResolvable):
+        return facts.ai_resolvable is condition.value
+    if isinstance(condition, AiComplexityIn):
+        return facts.complexity in condition.values
+    if isinstance(condition, AiTriageChanged):
+        if not facts.ai_changed:
+            return False
+        return not condition.fields or bool(condition.fields & facts.ai_changed)
+    if isinstance(condition, SlaRiskIn):
+        return facts.sla_risk in condition.risks
+    if isinstance(condition, TopicIn):
+        return (facts.topic in condition.topics) is not condition.negate
+    if isinstance(condition, LanguageIn):
+        code = (facts.language or "").lower()
+        inside = code in condition.codes or code.split("-")[0] in condition.codes
+        return inside is not condition.negate
+    if isinstance(condition, PriorityIn):
+        return (state.priority in condition.priorities) is not condition.negate
+    if isinstance(condition, TypeIn):
+        return (state.type_id in condition.type_ids) is not condition.negate
+    if isinstance(condition, TeamIn):
+        return (state.team_id in condition.team_ids) is not condition.negate
+    if isinstance(condition, TagIn):
+        have = {t.lower() for t in state.tags}
+        return condition.tags <= have if condition.all else bool(condition.tags & have)
+    return None
 
 
 def _number(value: object) -> float | None:
@@ -964,7 +1462,9 @@ def act(
     """The new state and what to say about it; None when the action could not run or
     changed nothing (the ticket already had that value). The plan 5.1 actions add an
     effect for the service to carry out."""
-    if isinstance(action, Snooze | AddFollower | SendEmail | CallWebhook):
+    if isinstance(
+        action, Snooze | AddFollower | SendEmail | CallWebhook | NotifySupervisors | MarkEscalated
+    ):
         return _effect(action, state, targets or Targets())
     if isinstance(action, SetType):
         if action.type_id not in types or action.type_id == state.type_id:
@@ -1006,7 +1506,9 @@ def minutes_text(minutes: int) -> str:
 
 
 def _effect(
-    action: Snooze | AddFollower | SendEmail | CallWebhook, state: State, targets: Targets
+    action: Snooze | AddFollower | SendEmail | CallWebhook | NotifySupervisors | MarkEscalated,
+    state: State,
+    targets: Targets,
 ) -> tuple[State, str | None]:
     if isinstance(action, Snooze):
         if state.status is Status.resolved:
@@ -1029,6 +1531,10 @@ def _effect(
         return changed, f"Follower {member.name}"
     if isinstance(action, SendEmail):
         return replace(state, effects=(*state.effects, action)), "Email to the customer"
+    if isinstance(action, NotifySupervisors):
+        return replace(state, effects=(*state.effects, action)), "Supervisors notified"
+    if isinstance(action, MarkEscalated):
+        return replace(state, effects=(*state.effects, action)), f"Escalated ({action.reason})"
     label = targets.webhooks.get(action.webhook_id)
     if label is None:
         return state, None  # deleted or turned off
@@ -1120,8 +1626,80 @@ def why(condition: Condition, facts: Facts, state: State) -> str:
         if condition.rule_id in facts.rules_ran:
             return "that rule already ran for this moment"
         return "that rule has not run for this moment"
-    shown = _name(facts.sentiment) if facts.sentiment is not None else "unknown"
-    return f"the sentiment is {shown}"
+    if isinstance(condition, SentimentIn):
+        shown = _name(facts.sentiment) if facts.sentiment is not None else "unknown"
+        return f"the sentiment is {shown}"
+    found = _why_triage(condition, facts, state)
+    assert found is not None
+    return found
+
+
+def _pct(value: float | None) -> str:
+    return "unknown" if value is None else f"{round(value * 100)}%"
+
+
+def _why_triage(condition: Condition, facts: Facts, state: State) -> str | None:
+    if isinstance(condition, AiIntentIn):
+        if facts.ai_intent is None:
+            return "no AI Triage result yet for this ticket"
+        return (f"AI Triage says the intent is {facts.ai_intent} "
+                f"({_pct(facts.ai_confidences.get('intent'))} sure)")  # fmt: skip
+    if isinstance(condition, AiCategoryIn):
+        if not facts.topic_by_ai:
+            return "AI Triage has not set the topic"
+        return f"AI Triage set the topic to {facts.topic}"
+    if isinstance(condition, AiUrgencyIn):
+        if facts.ai_urgency is None:
+            return "no AI urgency for this ticket"
+        return (f"AI Triage says the urgency is {facts.ai_urgency} "
+                f"({_pct(facts.ai_confidences.get('urgency'))} sure)")  # fmt: skip
+    if isinstance(condition, AiEmotionIn):
+        if facts.emotion is None:
+            return "no AI emotion for this ticket"
+        return f"AI Triage says the customer is {facts.emotion}"
+    if isinstance(condition, AiConfidence):
+        return (f"the AI is {_pct(facts.ai_confidences.get(condition.field))} sure of the "
+                f"{condition.field}")  # fmt: skip
+    if isinstance(condition, AiEscalation):
+        return (f"escalated: {', '.join(sorted(facts.escalation_reasons)) or 'yes'}"
+                if facts.escalated else "not escalated")  # fmt: skip
+    if isinstance(condition, AiSpam):
+        return f"spam: {facts.spam_state}"
+    if isinstance(condition, AiMissingInfo):
+        return "information is missing" if facts.ai_missing_info else "nothing is missing"
+    if isinstance(condition, AiSensitiveData):
+        return "sensitive data found" if facts.ai_sensitive else "no sensitive data found"
+    if isinstance(condition, AiReopened):
+        return f"the last AI Triage run was for: {facts.ai_trigger or 'none'}"
+    if isinstance(condition, AiResolvable):
+        return "AI can resolve it" if facts.ai_resolvable else "AI can't resolve it alone"
+    if isinstance(condition, AiComplexityIn):
+        return f"the complexity is {facts.complexity or 'not set'}"
+    if isinstance(condition, AiTriageChanged):
+        return f"AI Triage changed: {', '.join(sorted(facts.ai_changed)) or 'nothing'}"
+    if isinstance(condition, SlaRiskIn):
+        return f"the SLA risk is {facts.sla_risk or 'not worked out'}"
+    if isinstance(condition, AiNoReplyNeeded):
+        if facts.ai_no_reply_needed is None:
+            return "AI Triage did not say whether a reply is needed"
+        return (
+            "AI Triage says no reply is needed"
+            if facts.ai_no_reply_needed
+            else "AI Triage says a reply is needed"
+        )
+    if isinstance(condition, TopicIn):
+        return f"the topic is {facts.topic or 'not set'}"
+    if isinstance(condition, LanguageIn):
+        return f"the language is {facts.language or 'unknown'}"
+    if isinstance(condition, PriorityIn):
+        return f"the priority is {_name(state.priority)}"
+    if isinstance(condition, TypeIn):
+        return "the ticket has a type" if state.type_id else "the ticket has no type"
+    if isinstance(condition, TeamIn):
+        return "the ticket has a team" if state.team_id else "the ticket has no team"
+    if isinstance(condition, TagIn):
+        return f"the ticket's tags are {', '.join(state.tags) or 'none'}"
+    return None
 
 
 def explain(rule: Rule, facts: Facts, state: State, targets: Targets) -> Explained:

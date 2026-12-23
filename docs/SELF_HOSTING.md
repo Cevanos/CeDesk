@@ -202,6 +202,10 @@ there, for the four events listed with it (`conversation.escalated`, `conversati
 that webhook no AI handover reaches CeDesk. `CEDESK_CEVANOS_URL` and `CEDESK_CEVANOS_APP_URL` only change if Cevanos gives you
 other addresses.
 
+Without Cevanos, AI Triage can still run on a workspace's own AI provider key (OpenAI,
+Anthropic, Google Gemini or Amazon Bedrock): see the user guide, *AI Triage with your own
+AI key*. `CEDESK_AI_OWN_KEY=false` turns that off for the whole server.
+
 ## Single sign-on
 
 An Admin turns it on in the single sign-on settings (SAML, `PUT /api/v1/sso-settings`;

@@ -100,7 +100,10 @@ async def sign_out(caller: CallerDep, sm: SessionmakerDep) -> None:
 @router.get("/me", response_model=MeOut, summary="The signed-in member and their workspace")
 async def me(caller: CallerDep, sm: SessionmakerDep, request: Request) -> MeOut:
     member, workspace = await members.me(sm, caller)
-    ai_state, ai_views = await ai.features(sm, caller, getattr(request.app.state, "cevanos", None))
+    ai_state, ai_views = await ai.features(
+        sm, caller, getattr(request.app.state, "cevanos", None),
+        getattr(request.app.state, "own_keys", None),
+    )  # fmt: skip
     return MeOut(
         member=MemberOut.model_validate(dict(member)),
         workspace=WorkspaceOut.model_validate(dict(workspace)),

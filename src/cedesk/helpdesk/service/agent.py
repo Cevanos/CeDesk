@@ -32,11 +32,11 @@ from cedesk.helpdesk.domain import agent as rules
 from cedesk.helpdesk.domain import events, paging
 from cedesk.helpdesk.domain import ticket_tools as tool_rules
 from cedesk.helpdesk.domain.agent import AgentError, ProposalKind, State
+from cedesk.helpdesk.domain.ai_triage_signals import outbound, secrets_in
 from cedesk.helpdesk.domain.api_keys import KeyAccess
 from cedesk.helpdesk.domain.audit import Area
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import Action
-from cedesk.helpdesk.domain.redaction import redact
 from cedesk.helpdesk.domain.ticket_tools import ToolError
 from cedesk.helpdesk.domain.tickets import Status, label
 from cedesk.helpdesk.repo import agent as repo
@@ -104,7 +104,7 @@ async def _agent_ticket(s: AsyncSession, caller: Caller, ticket_id: UUID) -> Row
 
 @dataclass(frozen=True)
 class TicketPage:
-    tickets: Sequence[Row]
+    tickets: Sequence[Mapping[str, Any]]
     next_cursor: str | None
 
 
@@ -138,13 +138,17 @@ async def agent_tickets(
         rows = rows[:limit]
         await _audit(s, caller, "listed", f"{len(rows)} tickets", None, {"count": len(rows)})
     nxt = paging.encode_time(CURSOR_KIND, rows[-1]["created_at"], rows[-1]["id"]) if more else None
-    return TicketPage(rows, nxt)
+    return TicketPage([_scrubbed(r) for r in rows], nxt)
+
+
+def _scrubbed(ticket: Row, secrets: Sequence[tuple[str, str]] = ()) -> dict[str, Any]:
+    return {**ticket, "subject": outbound(str(ticket["subject"] or ""), secrets)}
 
 
 @dataclass(frozen=True)
 class AgentTicket:
-    ticket: Row
-    messages: list[dict[str, Any]]  # oldest first, card numbers taken out
+    ticket: Mapping[str, Any]
+    messages: list[dict[str, Any]]  # oldest first, sensitive values taken out
     customer: Row | None
 
 
@@ -155,18 +159,19 @@ async def agent_ticket(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> Age
         rows = await repo.conversation(s, ticket_id, rules.MESSAGES_SHOWN)
         card = await repo.customer_card(s, detail["contact_id"])
         await _audit(s, caller, "read", label(int(detail["number"])), ticket_id)
+    secrets = secrets_in([str(detail["subject"] or ""), *(str(m["body"] or "") for m in rows)])
     lines = [
         {
             "id": m["id"],
             "kind": m["kind"],
             "author_name": m["author_name"],
-            "body": redact(str(m["body"] or ""))[0],
+            "body": outbound(str(m["body"] or ""), secrets),
             "created_at": m["created_at"],
         }
         for m in reversed(rows)
     ]
     erased = card is not None and card["erased_at"] is not None
-    return AgentTicket(detail, lines, None if erased else card)
+    return AgentTicket(_scrubbed(detail, secrets), lines, None if erased else card)
 
 
 async def propose(

@@ -11,6 +11,7 @@ from uuid import UUID
 from sqlalchemy import RowMapping, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cedesk.helpdesk.domain.ai_log import SIMILAR_LOOKUP
 from cedesk.helpdesk.domain.ai_runtime import CLAIM_FOR, MAX_ATTEMPTS, Health, HealthRow
 
 Row = RowMapping
@@ -364,15 +365,24 @@ async def release_stale(session: AsyncSession, now: datetime) -> int:
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
-async def claim(session: AsyncSession, now: datetime, limit: int) -> Sequence[Row]:
+async def claim(
+    session: AsyncSession, now: datetime, limit: int, *, kinds: Sequence[str] | None = None
+) -> Sequence[Row]:
+    """Up to `limit` due jobs, oldest first; only these `kinds` when given."""
+    only = "AND kind = ANY(:kinds) " if kinds is not None else ""
     result = await session.execute(
         text(
             "UPDATE hd_ai_job SET state = 'running', attempts = attempts + 1, "  # noqa: S608 (fixed column list)
             "claimed_until = :until WHERE id IN (SELECT id FROM hd_ai_job "
-            "WHERE state = 'queued' AND run_after <= :now ORDER BY run_after, created_at "
+            f"WHERE state = 'queued' AND run_after <= :now {only}ORDER BY run_after, created_at "
             f"LIMIT :limit FOR UPDATE SKIP LOCKED) RETURNING {_JOB}"
         ),
-        {"now": now, "until": now + CLAIM_FOR, "limit": limit},
+        {
+            "now": now,
+            "until": now + CLAIM_FOR,
+            "limit": limit,
+            **({"kinds": list(kinds)} if kinds is not None else {}),
+        },
     )
     return sorted(result.mappings().all(), key=lambda r: (r["run_after"], r["created_at"]))
 
@@ -433,25 +443,34 @@ async def retry_job(
     )
 
 
-async def end_waiting(session: AsyncSession, *, state: str, error: str, now: datetime) -> int:
-    """Every queued job of the workspace ends (`cancelled` or `skipped`), with why."""
+async def end_waiting(
+    session: AsyncSession, *, state: str, error: str, now: datetime,
+    except_kinds: Sequence[str] = (),
+) -> int:  # fmt: skip
+    """Every queued job of the workspace ends (`cancelled` or `skipped`), with why; jobs of
+    `except_kinds` stay queued."""
     result = await session.execute(
         text(
             "UPDATE hd_ai_job SET state = :state, finished_at = :now, last_error = :error "
-            "WHERE state = 'queued'"
+            "WHERE state = 'queued' AND NOT (kind = ANY(:keep))"
         ),
-        {"state": state, "now": now, "error": error},
+        {"state": state, "now": now, "error": error, "keep": list(except_kinds)},
     )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
-async def delay_waiting(session: AsyncSession, *, until: datetime) -> int:
-    """Queued jobs wait until Cevanos is checked again (it is down)."""
+async def delay_waiting(
+    session: AsyncSession, *, until: datetime, kinds: Sequence[str] | None = None
+) -> int:
+    """Queued jobs (only these `kinds` when given) wait until `until` (Cevanos is checked
+    again, or the daily limit resets)."""
+    only = " AND kind = ANY(:kinds)" if kinds is not None else ""
     result = await session.execute(
         text(
-            "UPDATE hd_ai_job SET run_after = :until WHERE state = 'queued' AND run_after < :until"
+            "UPDATE hd_ai_job SET run_after = :until "  # noqa: S608 (fixed text)
+            f"WHERE state = 'queued' AND run_after < :until{only}"
         ),
-        {"until": until},
+        {"until": until, **({"kinds": list(kinds)} if kinds is not None else {})},
     )
     return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
@@ -584,8 +603,8 @@ async def log_page(
     before: tuple[datetime, UUID] | None,
     limit: int,
 ) -> Sequence[Row]:
-    where = ["true"]
-    p: dict[str, Any] = {"limit": limit}
+    where = ["a.kind <> :lookup"]
+    p: dict[str, Any] = {"limit": limit, "lookup": SIMILAR_LOOKUP}
     if ticket_id is not None:
         where.append("a.ticket_id = :ticket")
         p["ticket"] = ticket_id
@@ -841,6 +860,9 @@ async def ticket_facts(session: AsyncSession, ticket_id: UUID) -> Row | None:
     result = await session.execute(
         text(
             "SELECT t.team_id, t.sentiment, t.reopen_count, coalesce(c.vip, false) AS vip, "
+            "t.escalated_at IS NOT NULL AS escalated, "
+            "coalesce((SELECT (r.ai_resolvable->>'eligible')::boolean FROM hd_ai_triage r "
+            "WHERE r.id = t.ai_triage_id AND r.status = 'applied'), false) AS ai_resolvable, "
             "NOT EXISTS (SELECT 1 FROM hd_ticket o WHERE o.contact_id = t.contact_id "
             "AND o.id <> t.id AND o.created_at < t.created_at) AS first_contact "
             "FROM hd_ticket t LEFT JOIN hd_contact c ON c.id = t.contact_id WHERE t.id = :id"
@@ -884,7 +906,8 @@ async def draft(session: AsyncSession, draft_id: UUID, *, lock: bool = False) ->
 
 async def drafted_for(session: AsyncSession, message_id: UUID) -> bool:
     result = await session.execute(
-        text("SELECT 1 FROM hd_ai_draft WHERE for_message_id = :m LIMIT 1"), {"m": message_id}
+        text("SELECT 1 FROM hd_ai_draft WHERE for_message_id = :m AND state <> 'stale' LIMIT 1"),
+        {"m": message_id},
     )
     return result.first() is not None
 

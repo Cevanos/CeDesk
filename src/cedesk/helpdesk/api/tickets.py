@@ -39,7 +39,7 @@ from cedesk.helpdesk.api.workflow_schemas import CustomerReplyBody
 from cedesk.helpdesk.domain.auth import Caller
 from cedesk.helpdesk.domain.permissions import view_only_reason
 from cedesk.helpdesk.domain.sla import Clock, TicketSla
-from cedesk.helpdesk.domain.tickets import Priority, Sort, Status, etag, label
+from cedesk.helpdesk.domain.tickets import Priority, Sentiment, Sort, Status, etag, label
 from cedesk.helpdesk.service import customer_replies, tickets
 from cedesk.helpdesk.service.tickets import NewTicket, TicketView
 
@@ -232,9 +232,43 @@ async def list_tickets(
             'waiting on us"); false: leave them out. Not sent: both.'
         ),
     ] = None,
+    ai_intent: Annotated[
+        str | None, Query(pattern=r"^[a-z0-9_]{2,40}$", description="AI Triage intent key.")
+    ] = None,
+    topic: Annotated[str | None, Query(max_length=80, description="Topic (any source).")] = None,
+    ai_urgency: Annotated[Priority | None, Query(description="AI Triage urgency.")] = None,
+    sentiment: Sentiment | None = None,
+    emotion: Annotated[str | None, Query(max_length=40, description="AI Triage emotion.")] = None,
+    language: Annotated[str | None, Query(max_length=20, description="e.g. en, es")] = None,
+    triage_state: Annotated[
+        Literal["none", "pending", "done", "failed", "held"] | None,
+        Query(description="AI Triage state."),
+    ] = None,
+    type_id: UUID | None = None,
+    escalated: Annotated[
+        bool | None, Query(description="true: only escalated tickets (AI Triage).")
+    ] = None,
+    spam_state: Annotated[
+        Literal["none", "suspected", "confirmed", "cleared"] | None,
+        Query(description="Not sent: every ticket except confirmed spam."),
+    ] = None,
+    sla_risk: Annotated[
+        Literal["low", "medium", "high"] | None, Query(description="SLA breach risk.")
+    ] = None,
+    complexity: Annotated[
+        Literal["simple", "standard", "complex"] | None, Query(description="AI Triage.")
+    ] = None,
     cursor: Cursor = None,
     limit: Limit = 50,
 ) -> TicketListOut:
+    triage = {
+        "ai_intent": ai_intent, "topic": topic,
+        "ai_urgency": ai_urgency.value if ai_urgency else None,
+        "sentiment": sentiment.value if sentiment else None, "emotion": emotion,
+        "language": language, "triage_state": triage_state, "type_id": type_id,
+        "escalated": escalated, "spam_state": spam_state, "sla_risk": sla_risk,
+        "complexity": complexity,
+    }  # fmt: skip
     page = await tickets.list_tickets(
         sm,
         caller,
@@ -250,6 +284,7 @@ async def list_tickets(
         imported=imported,
         snoozed=snoozed,
         waiting=waiting,
+        triage=triage,
     )
     return TicketListOut(
         tickets=[TicketRowOut.model_validate(_row(r, page.sla.get(r["id"]))) for r in page.tickets],

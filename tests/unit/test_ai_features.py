@@ -33,6 +33,7 @@ EXISTING = {
     "help_gaps",
     "learning",
     "handover_insights",
+    "triage",
 }  # AI-native features are added as they are built
 
 
