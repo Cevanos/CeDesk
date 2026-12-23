@@ -1,0 +1,24 @@
+name: Integrity
+
+# Runs on every push to every branch, not only main and pull requests, so a
+# tampered branch is flagged even when nobody opens a pull request for it.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  integrity:
+    name: Repository integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      # Reads files only; never installs or runs project code.
+      - run: node scripts/check-integrity.mjs

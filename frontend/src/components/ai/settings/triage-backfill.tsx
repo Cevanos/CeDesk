@@ -13,9 +13,9 @@ import {
   useStartBackfill,
   useStopBackfill,
 } from "@/hooks/ai/triage";
-import { aiError } from "@/lib/ai";
+import { aiError, triageRunError } from "@/lib/ai";
 import { ApiError } from "@/lib/api/client";
-import type { Backfill, BackfillEstimate, TriageMode } from "@/lib/api/triage-types";
+import type { Backfill, BackfillEstimate, TriageEngine, TriageMode } from "@/lib/api/triage-types";
 
 const DAY_MS = 86_400_000;
 export const BACKFILL_MAX_DAYS = 365;
@@ -40,9 +40,27 @@ const iso = (day: string) => new Date(`${day}T00:00:00`).toISOString();
 
 const n = (v: number) => v.toLocaleString("en-US");
 
-/** "1,240 tickets · about 310 credits · about 3.4 hours". Always an estimate. */
+/**
+ * "1,240 tickets · about 310 credits · about 3.4 hours". Always an estimate.
+ * Own key: "1,000 tickets · about 1,500,000 tokens (≈1,500 a ticket) · about 3 days".
+ */
 export function estimateText(e: BackfillEstimate): string {
   const parts = [`${n(e.tickets)} ticket${e.tickets === 1 ? "" : "s"}`];
+  if (e.engine === "own_key") {
+    if (e.tokens == null) {
+      parts.push("No estimate yet: let AI Triage run on a few new tickets first");
+    } else {
+      const per =
+        typeof e.tokens_per_ticket === "number"
+          ? ` (≈${n(Math.round(e.tokens_per_ticket))} a ticket)`
+          : "";
+      parts.push(`about ${n(Math.round(e.tokens))} tokens${per}`);
+    }
+    if (typeof e.days === "number") {
+      parts.push(`about ${n(e.days)} day${e.days === 1 ? "" : "s"} at your daily limit`);
+    }
+    return parts.join(" · ");
+  }
   parts.push(
     e.credits == null ? "Cost not known yet" : `about ${n(Math.round(e.credits))} credits`,
   );
@@ -107,6 +125,9 @@ function BackfillRow({ b, canEdit }: { b: Backfill; canEdit: boolean }) {
       </div>
       <p className="mt-1 text-xs text-muted-foreground">
         {n(b.runs)} of {n(b.total)} triaged ({pct}%)
+        {b.engine === "own_key" && typeof b.estimate_tokens === "number"
+          ? ` · about ${n(Math.round(b.estimate_tokens))} tokens`
+          : ""}
       </p>
     </li>
   );
@@ -116,7 +137,15 @@ function BackfillRow({ b, canEdit }: { b: Backfill; canEdit: boolean }) {
  * Backfill: triage old tickets in the background. Range → estimate → confirm → progress.
  * Admins with Manage AI only. Results are stored only: nothing on the tickets changes.
  */
-export function TriageBackfillCard({ mode, aiState }: { mode: TriageMode; aiState: string }) {
+export function TriageBackfillCard({
+  mode,
+  aiState,
+  engine,
+}: {
+  mode: TriageMode;
+  aiState: string;
+  engine?: TriageEngine;
+}) {
   const manage = useCanManageAi();
   const list = useBackfills(manage && aiState === "ok");
   const estimate = useBackfillEstimate();
@@ -159,7 +188,7 @@ export function TriageBackfillCard({ mode, aiState }: { mode: TriageMode; aiStat
     if (!est) return;
     ask({
       title: "Triage old tickets?",
-      message: `${estimateText(est)}. These are estimates. Nothing on the tickets changes and no rules run.`,
+      message: `${estimateText(est)}. These are estimates${est.engine === "own_key" ? ", and your provider charges for the tokens" : ""}. Nothing on the tickets changes and no rules run.`,
       confirmLabel: "Start",
       tone: "neutral",
       run: () =>
@@ -169,7 +198,7 @@ export function TriageBackfillCard({ mode, aiState }: { mode: TriageMode; aiStat
             reset();
           },
           onError: (e) => {
-            setErr(aiError(e));
+            setErr(triageRunError(e));
             list.refetch();
           },
         }),
@@ -189,6 +218,8 @@ export function TriageBackfillCard({ mode, aiState }: { mode: TriageMode; aiStat
         Old tickets are triaged in the background, at most 360 an hour, and only when no new ticket
         is waiting. Results are only stored (like Observe): nothing on the tickets changes and no
         rules run. You can see them in Reports, grouped by AI intent.
+        {engine === "own_key" &&
+          " On your own AI key it uses at most 80% of the key's daily limit a day, and your provider charges for the tokens."}
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="From" htmlFor="backfill-from">
@@ -242,7 +273,11 @@ export function TriageBackfillCard({ mode, aiState }: { mode: TriageMode; aiStat
       {est && (
         <div role="status" className="mt-3 rounded-lg bg-surface-2 px-3 py-2 text-sm">
           <p className="font-medium">{estimateText(est)}</p>
-          <p className="text-xs text-muted-foreground">This is an estimate, not a price.</p>
+          <p className="text-xs text-muted-foreground">
+            {est.engine === "own_key"
+              ? "This is an estimate. Your provider charges for these tokens. New tickets always come first: a backfill uses at most 80% of the key's daily limit."
+              : "This is an estimate, not a price."}
+          </p>
           {est.tickets === 0 && (
             <p className="mt-1 text-xs text-muted-foreground">Nothing to triage in this range.</p>
           )}

@@ -7,12 +7,18 @@ import { toast } from "sonner";
 import { ManageNote } from "@/components/ai/settings/shared";
 import { TriageBackfillCard } from "@/components/ai/settings/triage-backfill";
 import { TriageIntentsCard } from "@/components/ai/settings/triage-intents";
+import { TriageProviderCard } from "@/components/ai/settings/triage-provider";
 import { TriageAccuracyCard, TriageBulkUndoCard } from "@/components/ai/settings/triage-reports";
 import { Button, Card, Input, Skeleton, Textarea } from "@/components/ui/primitives";
 import { SectionHeader } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { useCanManageAi } from "@/hooks/ai/feature";
-import { useSaveTriageSettings, useTriageSettings, useTriageStats } from "@/hooks/ai/triage";
+import {
+  useSaveTriageSettings,
+  useTriageProvider,
+  useTriageSettings,
+  useTriageStats,
+} from "@/hooks/ai/triage";
 import { aiError } from "@/lib/ai";
 import {
   ESCALATION_REASONS,
@@ -105,6 +111,7 @@ export function TriageTab() {
         description="The AI reads each new ticket and says what it is about, how urgent it is and how the customer feels."
       />
       <ManageNote />
+      <TriageProviderCard />
       {q.isPending ? (
         <Skeleton className="h-72" />
       ) : q.isError ? (
@@ -114,7 +121,11 @@ export function TriageTab() {
           <TriageStatsCard />
           <TriageForm key={JSON.stringify(q.data)} data={q.data} />
           <TriageIntentsCard />
-          <TriageBackfillCard mode={q.data.settings.mode} aiState={q.data.ai_state} />
+          <TriageBackfillCard
+            mode={q.data.settings.mode}
+            aiState={q.data.ai_state}
+            engine={q.data.engine}
+          />
           <TriageAccuracyCard />
           <TriageBulkUndoCard />
         </>
@@ -189,6 +200,26 @@ function TriageStatsCard() {
   );
 }
 
+/* ---------- what it runs on ---------- */
+
+/** "Runs on: Cevanos" or "Runs on: your own AI key (OpenAI, GPT-5.4 Mini)". */
+function EngineLine({ engine }: { engine: TriageSettingsResponse["engine"] }) {
+  const manage = useCanManageAi();
+  const own = engine === "own_key";
+  const p = useTriageProvider(manage && own);
+  if (!engine) return null;
+  if (!own) return <p className="mb-4 text-xs text-muted-foreground">Runs on: Cevanos</p>;
+  const c = p.data;
+  const names = c?.configured
+    ? [c.provider_name ?? c.provider, c.model_name ?? c.model].filter(Boolean).join(", ")
+    : "";
+  return (
+    <p className="mb-4 text-xs text-muted-foreground">
+      Runs on: your own AI key{names ? ` (${names})` : ""}
+    </p>
+  );
+}
+
 /* ---------- settings form ---------- */
 
 type Draft = Omit<TriageSettings, "thresholds" | "escalation_keywords" | "language_skills"> & {
@@ -256,6 +287,7 @@ function TriageForm({ data }: { data: TriageSettingsResponse }) {
   const set = <K extends keyof Draft>(k: K, x: Draft[K]) => setV((s) => ({ ...s, [k]: x }));
 
   const connected = data.ai_state === "ok";
+  const ownKey = data.engine === "own_key";
   const canEdit = manage;
   const pickerOff = !canEdit || !connected;
 
@@ -323,12 +355,17 @@ function TriageForm({ data }: { data: TriageSettingsResponse }) {
 
   return (
     <Card className="p-5">
+      <EngineLine engine={data.engine} />
       {!connected && (
         <p
           role="status"
           className="mb-4 rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-sm text-warning"
         >
-          Connect Cevanos to use AI Triage. Other settings can still be saved.
+          {data.ai_state === "daily_cap" && ownKey
+            ? "Today's daily limit for your AI key is reached. AI Triage waits until midnight UTC."
+            : data.ai_state === "key_unreadable" && ownKey
+              ? "Your AI key can't be read anymore. Enter it again under AI provider."
+              : "Connect Cevanos to use AI Triage, or add your own AI key under AI provider. Other settings can still be saved."}
         </p>
       )}
       <form noValidate onSubmit={submit} className="space-y-6">
@@ -555,22 +592,30 @@ function TriageForm({ data }: { data: TriageSettingsResponse }) {
               </p>
             </div>
           ))}
-          {TOGGLES_P3.map(([k, label, help]) => (
-            <div key={k} className="flex items-start gap-3">
-              <Switch
-                checked={Boolean(v[k])}
-                onChange={(on) => set(k, on as never)}
-                labelledBy={`triage-${k}`}
-                disabled={!canEdit}
-              />
-              <div className="min-w-0">
-                <p id={`triage-${k}`} className="text-sm">
-                  {label}
-                </p>
-                <p className="text-xs text-muted-foreground">{help}</p>
+          {TOGGLES_P3.map(([k, label, help]) => {
+            // The similar-ticket index lives in Cevanos: it does nothing on an own key.
+            const noIndex = k === "similar_index" && ownKey;
+            return (
+              <div key={k} className={cn("flex items-start gap-3", noIndex && "opacity-60")}>
+                <Switch
+                  checked={Boolean(v[k])}
+                  onChange={(on) => set(k, on as never)}
+                  labelledBy={`triage-${k}`}
+                  disabled={!canEdit || noIndex}
+                />
+                <div className="min-w-0">
+                  <p id={`triage-${k}`} className="text-sm">
+                    {label}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {noIndex
+                      ? "Needs Cevanos. On your own AI key, CeDesk finds possibly related tickets itself."
+                      : help}
+                  </p>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           {TOGGLES.map(([k, label]) => (
             <div key={k} className="flex items-start gap-3">
               <Switch

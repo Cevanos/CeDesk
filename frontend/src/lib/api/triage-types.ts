@@ -118,11 +118,16 @@ export interface TriageSettings {
   agent_suggestions?: boolean;
 }
 
+/** What AI Triage runs on (own-key Phase 2). Older servers omit it: treat as `cevanos`. */
+export type TriageEngine = "cevanos" | "own_key";
+
 /** GET and PUT /ai/triage/settings. */
 export interface TriageSettingsResponse {
   settings: TriageSettings;
   automatic_allowed: boolean;
+  /** With `engine: own_key`, this is the key's state (`daily_cap` = the key's daily limit). */
   ai_state: TriageAiState;
+  engine?: TriageEngine;
   updated_at: string | null;
 }
 
@@ -297,12 +302,21 @@ export type TriageFeedbackField =
   | "entities"
   | "no_reply_needed";
 
+/** What the request body sends. */
 export type TriageVerdict = "accept" | "reject" | "correct";
 
+/** What saved feedback carries: the past tense of `TriageVerdict`. */
+export type TriageSavedVerdict = "accepted" | "rejected" | "corrected";
+
+/** Saved feedback on GET /tickets/{id}/triage, newest first. */
 export interface TriageFeedback {
   id?: string;
   field: TriageFeedbackField;
-  verdict: TriageVerdict;
+  verdict: TriageSavedVerdict;
+  /** The run this feedback is about. */
+  run_id: string;
+  /** With `corrected`: the person's value, as the raw value (key, id, "true"/"false"). */
+  correct_value?: string | null;
   value?: unknown;
   note?: string | null;
   action_id?: string | null;
@@ -475,9 +489,16 @@ export interface BackfillRange {
 }
 export interface BackfillEstimate {
   tickets: number;
-  /** Null: no live runs to learn from yet. */
+  /** `own_key`: show tokens and days, not credits. Older servers omit it. */
+  engine?: TriageEngine;
+  /** Null: no live runs to learn from yet (always null on an own key). */
   credits: number | null;
   per_ticket?: number | null;
+  /** Own key: estimated from the key's last 30 days; null until the key has made a call. */
+  tokens?: number | null;
+  tokens_per_ticket?: number | null;
+  /** Own key: days needed at most 80% of the key's daily limit. */
+  days?: number | null;
   basis_runs?: number;
   hours?: number | null;
   is_estimate: boolean;
@@ -492,6 +513,69 @@ export interface Backfill extends BackfillRange {
   stored: number;
   estimate_credits?: number | null;
   estimate_basis?: number | null;
+  engine?: TriageEngine;
+  estimate_tokens?: number | null;
   created_at: string;
   finished_at: string | null;
+}
+
+/* ---------- Own AI key (refDoc/CEDESK_FRONTEND_AI_TRIAGE_OWN_KEY 1.md) ---------- */
+
+export type AiProviderId = "bedrock" | "openai" | "google" | "anthropic" | (string & {});
+
+/** One entry of GET /ai/triage/provider/models. */
+export interface AiProviderModel {
+  provider: AiProviderId;
+  provider_name: string;
+  id: string;
+  name: string;
+}
+
+export interface AiKeyUsage {
+  calls: number;
+  failed: number;
+  input_tokens: number;
+  output_tokens: number;
+}
+
+/** GET / PUT /ai/triage/provider. Never carries the key itself. */
+export interface AiProviderConfig {
+  configured: boolean;
+  /** False: the server's secret changed and the saved key can't be opened. */
+  readable: boolean;
+  provider: AiProviderId | null;
+  provider_name: string | null;
+  model: string | null;
+  /** Null when the saved model is no longer offered. */
+  model_name: string | null;
+  region: string | null;
+  key_hint: string | null;
+  daily_limit: number;
+  tested_at: string | null;
+  /** Null: not tested since the last change. */
+  test_ok: boolean | null;
+  test_message: string | null;
+  updated_by_name: string | null;
+  updated_at: string | null;
+  cevanos_connected: boolean;
+  in_use: "cevanos" | "own_key" | "none" | (string & {});
+  usage_today?: AiKeyUsage | null;
+  usage_30_days?: AiKeyUsage | null;
+}
+
+/** PUT body. Leave the key fields out to keep the saved key. */
+export interface AiProviderInput {
+  provider: AiProviderId;
+  model: string;
+  region?: string;
+  api_key?: string;
+  access_key_id?: string;
+  secret_access_key?: string;
+  daily_limit?: number;
+}
+
+export interface AiProviderTest {
+  ok: boolean;
+  message: string;
+  tested_at: string;
 }
