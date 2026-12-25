@@ -24,7 +24,7 @@ Only the latest release on `main` gets security fixes.
 
 ## Automated checks
 
-CI runs CodeQL, gitleaks, dependency review, Trivy (container) and `npm audit`. Dependabot updates npm, Docker and GitHub Actions. Actions are pinned to commit SHAs.
+CI runs CodeQL, gitleaks, dependency review, Trivy (container) and `npm audit`. Actions are pinned to commit SHAs.
 
 `scripts/check-integrity.mjs` runs before any project code: first in every CI job, in the `Integrity` workflow on every push to every branch, and in the pre-commit hook. It reads files without running them and fails on the signs of a tampered checkout: a root `init` file, `package.json` scripts that run a file with `node` or use install hooks, very long or whitespace-padded lines and escape-sequence obfuscation in code and config, `createRequire`/`eval` in config files, `.vscode/tasks.json` that runs on folder open, and a `.gitignore` without `.env*` or `.vscode/*`.
 
