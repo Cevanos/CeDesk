@@ -112,7 +112,7 @@ Before the first e2e run: `npx playwright install chromium`.
 | `ALLOW_INSECURE_HTTP`           | server only | Optional, test/staging only. `1` drops the `Secure` cookie flag and `upgrade-insecure-requests` so the app works over plain HTTP. Never set in production.                       |
 | `NEXT_PUBLIC_DEFAULT_WORKSPACE` | public      | Optional. Pre-fills the workspace field on sign-in.                                                                                                                              |
 | `NEXT_PUBLIC_API_PUBLIC_URL`    | public      | Optional. Backend public address, only used to show the Cevanos webhook URL in Settings.                                                                                         |
-| `SITE_URL`                      | server      | Optional. Public address of this site (no trailing slash). Used for the landing page's canonical URL, sitemap, social cards and structured data. Set it in production.           |
+| `SITE_URL`                      | server      | Optional. Public address of this site (no trailing slash). Used for the public help center's canonical URLs and sitemap. Set it in production.                                   |
 
 ## Architecture
 
@@ -146,7 +146,7 @@ src/
     (auth)/           login, forgot and reset password
     (app)/            signed-in area: tickets, customers, agents, reports, settings
     (public)/         customer pages: portal, contact, help center, ticket view, CSAT rating
-    robots.ts         robots.txt (disallow all; the app is not meant to be indexed)
+    robots.ts         robots.txt (nothing is indexed: X-Robots-Tag noindex)
     api/[...path]/    proxy to the CeDesk API
     api/health/       health probe
     dev/ui/           component gallery (development only)
@@ -190,15 +190,14 @@ The two addresses must match:
 
 Optional settings a self-hoster should set:
 
-| Variable                     | What it does                                                                                           |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `SITE_URL`                   | The public address of this site, for canonical URLs and the sitemap.                                   |
-| `NEXT_PUBLIC_API_PUBLIC_URL` | The backend address shown as the Cevanos webhook address in Settings.                                  |
-| `NEXT_PUBLIC_SWAGGER_URL`    | Adds a Swagger UI link to the Help menu, e.g. `https://help.example.com/docs`.                         |
-| `TRUSTED_PROXY_HOPS`         | Number of reverse proxies in front of this app (default 1).                                            |
-| `CEDESK_LANDING`             | `off` sends `/` to the sign-in page and hides the site from crawlers. Default on (our marketing page). |
+| Variable                     | What it does                                                                   |
+| ---------------------------- | ------------------------------------------------------------------------------ |
+| `SITE_URL`                   | The public address of this site, for canonical URLs and the sitemap.           |
+| `NEXT_PUBLIC_API_PUBLIC_URL` | The backend address shown as the Cevanos webhook address in Settings.          |
+| `NEXT_PUBLIC_SWAGGER_URL`    | Adds a Swagger UI link to the Help menu, e.g. `https://help.example.com/docs`. |
+| `TRUSTED_PROXY_HOPS`         | Number of reverse proxies in front of this app (default 1).                    |
 
-Sign-up is off by default on a self-hosted server (`CEDESK_SIGNUP_ENABLED`); the landing page and sign-in screen adapt on their own.
+Sign-up is off by default on a self-hosted server (`CEDESK_SIGNUP_ENABLED`); the sign-in screen adapts on its own.
 
 ## Troubleshooting
 
