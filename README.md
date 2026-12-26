@@ -70,7 +70,7 @@
 - **Yours.** Your server, your database, your customers' data. Self-hosted CeDesk has every feature in this repository and no plan limits.
 - **Complete.** A real help desk out of the box: queues, routing, SLAs, automations, email campaigns, a customer portal and reports.
 - **Easy to move to.** Bring your tickets over from Zendesk, Freshdesk, Intercom, Help Scout, Gorgias, Zoho Desk, HubSpot or a CSV file.
-- **AI when you want it.** Works fully on its own. Connect a [Cevanos](https://cevanos.ai) workspace to add an AI agent, live chat on your website and clean AI-to-human handover.
+- **AI when you want it.** Works fully on its own. Add your own AI key to sort new tickets with [AI Triage](#ai-triage) (coming soon), or connect a [Cevanos](https://cevanos.ai) workspace to add an AI agent, live chat on your website and clean AI-to-human handover.
 
 ## Features
 
@@ -169,6 +169,27 @@
   </tr>
 </table>
 
+## AI Triage
+
+> **Coming soon.** AI Triage is on its way to this repository.
+
+<table>
+  <tr>
+    <td width="36%" valign="top"><img src=".github/assets/screenshots/ai-triage-card.png" alt="The AI Triage card on a ticket: category, urgency, sentiment, type, team, tags and order number, with confidence scores and buttons to accept, reject or correct each result"></td>
+    <td width="64%" valign="top">
+      AI Triage reads each new ticket, so your team starts with a sorted queue.
+      <ul>
+        <li><b>Sorts it:</b> intent, urgency, type, team, tags and a short summary.</li>
+        <li><b>Flags it:</b> upset customers, escalations, spam and missing information.</li>
+        <li><b>Moves it on:</b> a next step, macros, help articles and similar tickets.</li>
+        <li><b>You stay in control:</b> choose Off, Observe, Suggest or Automatic (the server must allow Automatic). The AI doesn't overwrite what a person has set.</li>
+        <li><b>Your own AI key, or Cevanos:</b> use OpenAI, Anthropic, Google Gemini or Amazon Bedrock and pay the provider directly, or connect Cevanos.</li>
+      </ul>
+      Ticket text goes to the AI you choose, with card numbers and passwords removed first. Set it up in <b>Settings &gt; AI &gt; Triage</b>.
+    </td>
+  </tr>
+</table>
+
 ## Better with Cevanos
 
 CeDesk is a complete help desk on its own. Connect a [Cevanos](https://cevanos.ai) workspace and it gains:
@@ -188,7 +209,7 @@ CeDesk is a complete help desk on its own. Connect a [Cevanos](https://cevanos.a
   <sub>A ticket handed over by the Cevanos AI, with the reason, a summary and the full conversation.</sub>
 </p>
 
-CeDesk ships no AI of its own: every AI feature is a call to a connected Cevanos workspace. The link is one module over Cevanos's public API. With no key set, CeDesk never calls Cevanos, and the AI features show as "Available with Cevanos" instead of working. Setup: [Self-hosting > Cevanos](docs/SELF_HOSTING.md#cevanos-optional).
+CeDesk ships no AI model of its own. [AI Triage](#ai-triage) (coming soon) can run on your own AI key; every other AI feature is a call to a connected Cevanos workspace. The link is one module over Cevanos's public API. With no key set, CeDesk never calls Cevanos, and those AI features show as "Available with Cevanos" instead of working. Setup: [Self-hosting > Cevanos](docs/SELF_HOSTING.md#cevanos-optional).
 
 ## Get started
 
