@@ -15,6 +15,8 @@ const securityHeaders = [
       "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), interest-cohort=()",
   },
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // No page of this app is meant for search engines (see src/app/robots.ts).
+  { key: "X-Robots-Tag", value: "noindex, nofollow" },
   { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
   { key: "X-DNS-Prefetch-Control", value: "off" },
   { key: "X-Permitted-Cross-Domain-Policies", value: "none" },

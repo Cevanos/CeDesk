@@ -18,10 +18,12 @@ describe("route guard", () => {
     expect(loc.searchParams.get("next")).toBe("/tickets/42?tab=files");
   });
 
-  it("serves the landing page at the root to signed-out visitors without a redirect", () => {
+  it("sends signed-out visitors at the root straight to login", () => {
     const res = proxy(req("/"));
-    expect(res.status).toBe(200);
-    expect(res.headers.get("location")).toBeNull();
+    expect(res.status).toBe(307);
+    const loc = new URL(res.headers.get("location") ?? "");
+    expect(loc.pathname).toBe("/login");
+    expect(loc.search).toBe("");
   });
 
   it("lets signed-out visitors reach auth pages", () => {

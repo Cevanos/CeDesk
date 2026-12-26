@@ -37,7 +37,7 @@ export default async function DocsLayout({ children }: { children: React.ReactNo
         />
         <div className="mx-auto flex h-16 max-w-[90rem] items-center gap-2 px-[max(1rem,env(safe-area-inset-left))] sm:gap-4 sm:px-6">
           <Link
-            href="/?landing=1"
+            href="/docs"
             className="flex min-w-0 items-center gap-3"
             aria-label="CeDesk home"
           >
@@ -107,7 +107,7 @@ export default async function DocsLayout({ children }: { children: React.ReactNo
             © {new Date().getFullYear()} CeDesk by Cogninest AI. Built to help teams answer faster.
           </p>
           <div className="flex flex-wrap justify-center gap-x-5 gap-y-2">
-            <Link href="/?landing=1" className="hover:text-foreground">
+            <Link href="/docs" className="hover:text-foreground">
               Home
             </Link>
             {signedIn ? (
