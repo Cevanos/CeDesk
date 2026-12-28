@@ -25,11 +25,17 @@ describe("inboxActions", () => {
       bulkEdit: true,
       shareViews: false,
       sendTranscript: false,
+      exportShareable: false,
+      exportInternal: false,
+      splitTicket: true,
     });
     expect(inboxActions(me("admin", ["share_views", "send_transcript"]))).toMatchObject({
       bulkEdit: false,
       shareViews: true,
       sendTranscript: true,
+      exportShareable: true,
+      exportInternal: true,
+      splitTicket: true,
     });
   });
 
@@ -38,11 +44,17 @@ describe("inboxActions", () => {
       bulkEdit: false,
       shareViews: false,
       sendTranscript: false,
+      exportShareable: false,
+      exportInternal: false,
+      splitTicket: false,
     });
     expect(inboxActions(me("agent"))).toMatchObject({
       bulkEdit: true,
       shareViews: false,
       sendTranscript: true,
+      exportShareable: true,
+      exportInternal: false,
+      splitTicket: true,
     });
     expect(inboxActions(me("supervisor")).shareViews).toBe(true);
   });
@@ -52,6 +64,9 @@ describe("inboxActions", () => {
       bulkEdit: false,
       shareViews: false,
       sendTranscript: false,
+      exportShareable: false,
+      exportInternal: false,
+      splitTicket: false,
     });
   });
 });

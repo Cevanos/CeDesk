@@ -45,6 +45,7 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
   const [domains, setDomains] = useState(saved.allowed_domains);
   const [csat, setCsat] = useState(saved.csat_survey);
   const [form, setForm] = useState(saved.web_form);
+  const [formFiles, setFormFiles] = useState(saved.web_form_files);
   const [owner, setOwner] = useState(saved.show_owner);
   const [files, setFiles] = useState(saved.customer_files);
   const { errors: errs, setErrors: setErrs, clear: clearErr, reset: resetErrs } = useFieldErrors();
@@ -53,6 +54,7 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
   const dirty =
     csat !== saved.csat_survey ||
     form !== saved.web_form ||
+    formFiles !== saved.web_form_files ||
     owner !== saved.show_owner ||
     files !== saved.customer_files ||
     JSON.stringify(domains) !== JSON.stringify(saved.allowed_domains);
@@ -116,6 +118,14 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
             onChange={setForm}
           />
           <ToggleRow
+            id="form-files"
+            icon={<Paperclip className="size-4" />}
+            title="Let people attach files to the contact form"
+            body="Anyone using the “Contact us” page can add files, without signing in."
+            checked={formFiles}
+            onChange={setFormFiles}
+          />
+          <ToggleRow
             id="owner"
             icon={<UserRound className="size-4" />}
             title="Show the agent's first name to customers"
@@ -127,7 +137,7 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
             id="files"
             icon={<Paperclip className="size-4" />}
             title="Let customers attach files"
-            body="Customers can add files when they open a ticket or reply. Off: the file picker is hidden."
+            body="Signed-in customers can add files in the portal when they open a ticket or reply. Off: the file picker is hidden."
             checked={files}
             onChange={setFiles}
           />
@@ -143,6 +153,7 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
             setDomains(saved.allowed_domains);
             setCsat(saved.csat_survey);
             setForm(saved.web_form);
+            setFormFiles(saved.web_form_files);
             setOwner(saved.show_owner);
             setFiles(saved.customer_files);
             resetErrs();
@@ -160,6 +171,7 @@ function PortalBody({ saved }: { saved: PortalSettings }) {
                 allowed_domains: domains,
                 csat_survey: csat,
                 web_form: form,
+                web_form_files: formFiles,
                 show_owner: owner,
                 customer_files: files,
               },

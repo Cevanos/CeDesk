@@ -4,6 +4,7 @@ import { CheckCircle2, MailX, Send, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 
 import { publicErrorMessage, publicFieldError } from "@/components/public/errors";
+import { PortalFilePicker } from "@/components/public/portal-file-picker";
 import {
   TypeFields,
   fieldsPayload,
@@ -22,6 +23,7 @@ import {
   Textarea,
 } from "@/components/ui/primitives";
 import { usePublicForm, useSubmitPublicForm, useWorkspaceSlug } from "@/hooks/use-portal";
+import { ApiError } from "@/lib/api/client";
 import { bind, bindSelect, fieldError, useFormik, yup, yupValidate } from "@/lib/forms";
 
 interface Values {
@@ -54,6 +56,8 @@ export function ContactForm() {
   const submit = useSubmitPublicForm(ws);
   const [sentTo, setSentTo] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const fileLimits = form.data?.files?.enabled ? form.data.files : null;
   const types = form.data?.types;
   const fieldsOf = (typeId: string) => (types ?? []).find((t) => t.id === typeId)?.fields ?? [];
 
@@ -74,6 +78,7 @@ export function ContactForm() {
             ? { type_id: v.type_id, fields: fieldsPayload(fieldsOf(v.type_id), v.fields) }
             : {}),
           website: "",
+          files,
         },
         {
           onSuccess: () => setSentTo(v.email.trim()),
@@ -85,6 +90,8 @@ export function ContactForm() {
             }
             helpers.setErrors(errs);
             if (!Object.keys(errs).length) setFormError(publicErrorMessage(err));
+            // Files were turned off while the page was open.
+            if (err instanceof ApiError && err.status === 403) void form.refetch();
           },
         },
       );
@@ -92,7 +99,8 @@ export function ContactForm() {
   });
 
   if (form.isPending) return <Skeleton className="mx-auto h-96 max-w-2xl rounded-2xl" />;
-  if (form.isError || form.data.enabled === false) {
+  // A failed refetch keeps the form, so typed text and chosen files are not lost.
+  if (!form.data || form.data.enabled === false) {
     return (
       <Card className="mx-auto max-w-xl rounded-2xl">
         <EmptyState icon={<MailX className="size-6" />} title="The contact form is not available">
@@ -185,8 +193,36 @@ export function ContactForm() {
             onChange={(k, val) => void formik.setFieldValue(`fields.${k}`, val)}
           />
           <Field label="Message" htmlFor="cf-message" error={fieldError(formik, "message")}>
-            <Textarea id="cf-message" rows={6} maxLength={10000} {...bind(formik, "message")} />
+            <PortalFilePicker
+              limits={fileLimits}
+              files={files}
+              onChange={(f) => {
+                setFiles(f);
+                setFormError("");
+              }}
+              disabled={submit.isPending}
+            >
+              <Textarea id="cf-message" rows={6} maxLength={10000} {...bind(formik, "message")} />
+            </PortalFilePicker>
           </Field>
+          {/* The picker is gone, so offer the only way to send: without the files. */}
+          {!fileLimits && files.length > 0 && (
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <p>Files can no longer be attached.</p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={submit.isPending}
+                onClick={() => {
+                  setFiles([]);
+                  setFormError("");
+                }}
+              >
+                Remove files
+              </Button>
+            </div>
+          )}
           {formError && (
             <p role="alert" className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger">
               {formError}

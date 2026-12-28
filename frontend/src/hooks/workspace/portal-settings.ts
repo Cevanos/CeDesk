@@ -17,6 +17,7 @@ export function usePortalSettings() {
         web_form: raw?.web_form === true,
         show_owner: raw?.show_owner !== false,
         customer_files: raw?.customer_files !== false,
+        web_form_files: raw?.web_form_files === true,
       };
     },
     staleTime: 60_000,
