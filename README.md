@@ -202,6 +202,8 @@ cp env.example .env        # fill in passwords, your domain and SMTP
 docker compose up -d --build
 ```
 
+To run published images instead of building them (from the first release on), see [Use the published images](docs/SELF_HOSTING.md#use-the-published-images).
+
 The full guide, with email, backups, updates and single sign-on: **[docs/SELF_HOSTING.md](docs/SELF_HOSTING.md)**. Every setting: [docs/SETTINGS.md](docs/SETTINGS.md).
 
 ### Run it locally for development

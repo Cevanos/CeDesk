@@ -184,3 +184,11 @@ infra/postgres/  database roles for local and CI
 tests/           unit/ (no DB) and db/ (cedesk_test)
 ```
 
+## Release a version
+
+1. Set the same version in `pyproject.toml` and `frontend/package.json` (then `uv lock` and
+   `npm install --package-lock-only` in `frontend/`), and merge it to `main` with CI green.
+2. Tag that commit and push the tag: `git tag -a v0.1.0 -m "CeDesk 0.1.0" && git push origin v0.1.0`.
+3. `.github/workflows/release.yml` builds and publishes both images and makes the GitHub
+   release. After the very first one, make the two packages public in the organization's
+   package settings.
