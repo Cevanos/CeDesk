@@ -613,15 +613,20 @@ export interface PortalSettings {
   show_owner: boolean;
   /** Let customers attach files in the portal (default on). */
   customer_files: boolean;
+  /** Let people attach files to the contact form (default off). */
+  web_form_files: boolean;
 }
 
-/** What a customer may attach, from `GET portal/me`. */
+/** What a customer may attach, from `GET portal/me` or `GET public/{ws}/form`. */
 export interface PortalFileLimits {
   enabled: boolean;
   max_files: number;
   max_file_bytes: number;
   max_total_bytes: number;
-  blocked_extensions: string[];
+  /** The portal lists what is refused. */
+  blocked_extensions?: string[];
+  /** The contact form lists the only types it takes. */
+  allowed_extensions?: string[];
 }
 
 export type ArticleStatus = "draft" | "published";
@@ -782,6 +787,8 @@ export interface PublicForm {
   workspace_name?: string | null;
   enabled?: boolean;
   types: PublicType[];
+  /** Missing on an older server: no files. */
+  files?: PortalFileLimits;
 }
 export interface PublicHelp {
   workspace_name?: string | null;

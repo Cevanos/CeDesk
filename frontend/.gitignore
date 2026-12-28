@@ -71,7 +71,8 @@ Desktop.ini
 
 # Reference docs
 refDoc/
-docs/
+# Root folder only: a bare "docs/" also hides src/**/docs from git and from Tailwind.
+/docs/
 
 # secrets
 .env

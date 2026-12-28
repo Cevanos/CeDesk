@@ -20,8 +20,8 @@
   --border-strong: #cfd8e3;
   --input: #d5dde7;
 
-  --primary: #7863f9;
-  --primary-hover: #6f57f3;
+  --primary: #6f57f3; /* white text on it clears 4.5:1 */
+  --primary-hover: #5b45e8;
   --primary-ink: #5b45e8; /* brand as TEXT on light: clears 4.5:1 */
   --primary-soft: #efecff;
   --primary-foreground: #ffffff;

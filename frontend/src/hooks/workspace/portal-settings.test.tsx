@@ -19,6 +19,12 @@ describe("portal settings: customer_files", () => {
     await waitFor(() => expect(b.result.current.data?.customer_files).toBe(false));
   });
 
+  it("keeps contact form files off unless the server says on", async () => {
+    server.use(http.get(URL, () => HttpResponse.json({})));
+    const { result } = renderHook(() => usePortalSettings(), { wrapper: wrapper() });
+    await waitFor(() => expect(result.current.data?.web_form_files).toBe(false));
+  });
+
   it("sends the switch on save", async () => {
     let body: Record<string, unknown> | undefined;
     server.use(
@@ -34,7 +40,9 @@ describe("portal settings: customer_files", () => {
       web_form: false,
       show_owner: true,
       customer_files: false,
+      web_form_files: true,
     });
     expect(body?.customer_files).toBe(false);
+    expect(body?.web_form_files).toBe(true);
   });
 });

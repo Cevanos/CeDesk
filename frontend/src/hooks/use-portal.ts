@@ -305,7 +305,10 @@ export function useContactFormOff(ws: string): boolean {
 export function useSubmitPublicForm(ws: string) {
   const [idem] = useState(createIdempotency);
   return useMutation({
-    mutationFn: (v: {
+    mutationFn: ({
+      files = [],
+      ...v
+    }: {
       name: string;
       email: string;
       message: string;
@@ -313,7 +316,17 @@ export function useSubmitPublicForm(ws: string) {
       fields?: Record<string, string | number>;
       /** Spam trap: a real person never fills it, so it is always empty. */
       website: "";
-    }) => api.post<unknown>(`public/${seg(ws)}/form`, v, idem.header(JSON.stringify(v))),
+      files?: File[];
+    }) => {
+      // Like the portal's with-files routes, no Idempotency-Key.
+      if (files.length > 0) {
+        return api.post<unknown>(
+          `public/${seg(ws)}/form/with-files`,
+          portalFormData({ ...v, fields: v.fields ? JSON.stringify(v.fields) : undefined }, files),
+        );
+      }
+      return api.post<unknown>(`public/${seg(ws)}/form`, v, idem.header(JSON.stringify(v)));
+    },
     meta: { silent: true },
     onSuccess: () => idem.done(),
     onError: (e) => {

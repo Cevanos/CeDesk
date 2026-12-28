@@ -6,6 +6,7 @@ Notable changes are listed here. The format follows [Keep a Changelog](https://k
 
 ### Added
 
+- Contact form attachments, when the server allows them, and a "Let people attach files to the contact form" switch in Settings › Portal (off by default).
 - Public landing page at `/` for signed-out visitors (signed-in agents still go to `/tickets`). It is the only indexable page; `robots.txt` allows `/` and nothing else. SEO: keyword-targeted title, description and headings, canonical URL, Open Graph and Twitter cards with a generated share image, JSON-LD (Organization, WebSite, SoftwareApplication, FAQPage) and `/sitemap.xml`. Set `SITE_URL` in production.
 
 ### Security

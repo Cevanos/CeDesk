@@ -162,8 +162,8 @@ export function FilterBar({
 
   return (
     <Card className="mt-4 p-2.5 sm:p-3">
-      <div className="flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-[12rem] flex-1">
           <Search
             className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-subtle-foreground"
             aria-hidden
@@ -203,7 +203,7 @@ export function FilterBar({
           )}
         </Button>
 
-        <div className="hidden items-center gap-2 lg:flex">
+        <div className="hidden flex-wrap items-center gap-2 lg:flex">
           <FilterSelects filters={filters} set={set} teams={teams} />
           <AttentionFilters filters={filters} set={set} />
           {triage && <TriageFilters filters={filters} set={set} data={triage} />}
@@ -302,7 +302,6 @@ function FilterSelects({
           <Button
             variant="outline"
             className={stacked ? "w-full justify-start" : undefined}
-            aria-label="Company"
             {...props}
           >
             <Building2 className="size-4" aria-hidden />

@@ -36,11 +36,7 @@ export default async function DocsLayout({ children }: { children: React.ReactNo
           className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/60 to-transparent"
         />
         <div className="mx-auto flex h-16 max-w-[90rem] items-center gap-2 px-[max(1rem,env(safe-area-inset-left))] sm:gap-4 sm:px-6">
-          <Link
-            href="/docs"
-            className="flex min-w-0 items-center gap-3"
-            aria-label="CeDesk home"
-          >
+          <Link href="/docs" className="flex min-w-0 items-center gap-3" aria-label="CeDesk home">
             <Logo />
             <span className="hidden rounded-full border border-primary/25 bg-primary-soft px-2.5 py-0.5 text-xs font-semibold text-primary-ink sm:inline">
               Docs

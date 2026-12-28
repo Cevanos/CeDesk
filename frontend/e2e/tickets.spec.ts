@@ -36,6 +36,7 @@ test.describe("tickets", () => {
     // Controlled (Formik) inputs are reset on hydration, so wait for it before typing.
     await page.waitForLoadState("networkidle");
     await page.getByLabel("Subject").fill("Printer on fire");
+    await page.getByRole("button", { name: "Add new customer" }).click();
     await page.locator("#name").fill("Linus T");
     await page.locator("#email").fill("linus@example.com");
     await createButton(page).click();

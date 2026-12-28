@@ -13,6 +13,9 @@ export function extensionOf(name: string): string {
   return i === -1 ? "" : name.slice(i + 1).toLowerCase();
 }
 
+const extensionSet = (list: string[]) =>
+  new Set(list.map((e) => e.toLowerCase().replace(/^\./, "")));
+
 /**
  * Add `incoming` to `current` under the server's limits. Files that break a rule are left out
  * and each gets a short message. The server checks again; this only saves a round trip.
@@ -24,7 +27,8 @@ export function addFiles(
 ): { files: File[]; problems: string[] } {
   const files = [...current];
   const problems: string[] = [];
-  const blocked = new Set(limits.blocked_extensions.map((e) => e.toLowerCase().replace(/^\./, "")));
+  const blocked = extensionSet(limits.blocked_extensions ?? []);
+  const allowed = limits.allowed_extensions && extensionSet(limits.allowed_extensions);
   let total = files.reduce((n, f) => n + f.size, 0);
   for (const f of incoming) {
     const ext = extensionOf(f.name);
@@ -34,8 +38,10 @@ export function addFiles(
       problems.push(`“${f.name}” is empty.`);
     } else if (f.size > limits.max_file_bytes) {
       problems.push(`“${f.name}” is larger than ${formatBytes(limits.max_file_bytes)}.`);
-    } else if (ext && blocked.has(ext)) {
+    } else if (ext && (blocked.has(ext) || (allowed && !allowed.has(ext)))) {
       problems.push(`“${f.name}”: .${ext} files can't be attached.`);
+    } else if (allowed && !ext) {
+      problems.push(`“${f.name}” has no file type, so it can't be attached.`);
     } else if (total + f.size > limits.max_total_bytes) {
       problems.push(`“${f.name}” would go over ${formatBytes(limits.max_total_bytes)} in total.`);
     } else {
@@ -58,7 +64,7 @@ export function PortalFilePicker({
   disabled,
   children,
 }: {
-  /** From `/portal/me`; null hides the picker. */
+  /** The server's limits; null hides the picker. */
   limits: PortalFileLimits | null;
   files: File[];
   onChange: (files: File[]) => void;
@@ -114,6 +120,9 @@ export function PortalFilePicker({
           type="file"
           multiple
           hidden
+          accept={limits.allowed_extensions && [...extensionSet(limits.allowed_extensions)]
+            .map((e) => `.${e}`)
+            .join(",")}
           disabled={disabled}
           onChange={(e) => {
             add(Array.from(e.target.files ?? []));
