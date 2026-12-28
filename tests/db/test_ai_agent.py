@@ -329,3 +329,32 @@ async def test_an_agent_never_reads_a_password(client: AsyncClient, app_sessionm
     assert "Blue-Tree-42" not in str(found)
     listed = ok(await client.get(f"{A}/tickets", headers=bot))
     assert "Blue-Tree-42" not in str(listed)
+
+
+async def test_a_retried_proposal_is_made_once(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    w = await desk(client, app_sessionmaker)
+    bot, second_bot = await agent_key(client, w), await agent_key(client, w)
+    t = await ticket(client, w, "Refund please")
+    url = f"{A}/tickets/{t['id']}/proposals"
+    body = {"kind": "reply", "body": {"text": "On its way."}}
+    once = {"Idempotency-Key": "try-1"}
+
+    first = await client.post(url, headers=bot | once, json=body)
+    again = await client.post(url, headers=bot | once, json=body)
+    assert first.status_code == again.status_code == 201
+    assert first.json() == again.json()
+    assert "Idempotent-Replayed" not in first.headers
+    assert again.headers["Idempotent-Replayed"] == "true"
+    different = {"kind": "reply", "body": {"text": "Something else"}}
+    assert (await client.post(url, headers=bot | once, json=different)).status_code == 422
+    # Another agent's key made by the same Admin never meets the first one's.
+    other = await client.post(url, headers=second_bot | once, json=body)
+    assert other.status_code == 201 and other.json()["id"] != first.json()["id"]
+    assert len(ok(await client.get(f"{T}/{t['id']}/proposals", headers=w["h"]))) == 2
+
+    ask_url = f"{A}/tickets/{t['id']}/action-requests"
+    ask = {"what": "Refund the order"}
+    asked = await client.post(ask_url, headers=bot | {"Idempotency-Key": "ask-1"}, json=ask)
+    repeat = await client.post(ask_url, headers=bot | {"Idempotency-Key": "ask-1"}, json=ask)
+    assert asked.status_code == repeat.status_code == 201 and asked.json() == repeat.json()
+    assert repeat.headers["Idempotent-Replayed"] == "true"

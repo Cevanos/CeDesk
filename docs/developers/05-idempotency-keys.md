@@ -4,7 +4,7 @@ slug: idempotency-keys
 topic: developers
 order: 5
 summary: Retry a request that may or may not have worked without making a duplicate.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces
@@ -51,6 +51,8 @@ A repeat returns what the first request made, and the response has the header `I
 | `POST /tickets/{id}/accept` | Accepting a chat. |
 | `POST /tickets/{id}/macros/{macro_id}` | Running a macro. |
 | `POST /tickets/{id}/mobile-reply` | A reply from the mobile app. |
+| `POST /agent/tickets/{id}/proposals` | An AI agent's proposal. |
+| `POST /agent/tickets/{id}/action-requests` | An AI agent's approval request. |
 | Import routes | Connecting a source, uploading a file, starting and resuming a run. |
 
 The inbound API for another system does not use this header. It has its own `external_id`. See [The inbound API](inbound-api.md).

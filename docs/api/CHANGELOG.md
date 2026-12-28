@@ -3,6 +3,18 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-28: API keys can expire and be rotated; AI agents can retry safely
+
+Migration 0137 (one new column). Existing keys keep working as before.
+
+- `POST /api-keys` takes an optional `expires_in_days` (1 to 3650). `GET /api-keys` and the
+  answer have `expires_at` (null: works until revoked). An expired key answers 401.
+- New: `POST /api-keys/{id}/rotate` gives a key a new secret, shown once; the old one stops
+  at once. Only the Admin who made the key, signed in. Optional `expires_in_days`.
+- `POST /agent/tickets/{id}/proposals` and `POST /agent/tickets/{id}/action-requests` take an
+  `Idempotency-Key`: a repeat returns the first result with `Idempotent-Replayed: true`.
+- Versioning: at least 90 days' notice before anything in v1 is removed.
+
 ## 2026-12-22: AI Triage fixes (behaviour change)
 
 No migration and no API shape change.

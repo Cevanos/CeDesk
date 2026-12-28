@@ -1,6 +1,7 @@
 """SQL for API keys (md PL1). RLS applies."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import RowMapping, text
@@ -11,7 +12,7 @@ from cedesk.helpdesk.repo.auth import ROLE_COLUMNS, ROLE_JOIN
 _COLUMNS = (
     "k.id, k.name, k.access, k.last4, k.created_at, k.last_used_at, k.revoked_at, "
     "k.created_by, cm.name AS created_by_name, k.revoked_by, rm.name AS revoked_by_name, "
-    "k.team_ids"
+    "k.team_ids, k.expires_at"
 )
 _FROM = (
     "FROM hd_api_key k JOIN member cm ON cm.id = k.created_by "
@@ -29,12 +30,13 @@ async def insert(
     last4: str,
     created_by: UUID,
     team_ids: Sequence[UUID] = (),
+    expires_at: datetime | None = None,
 ) -> UUID:
     result = await session.execute(
         text(
             "INSERT INTO hd_api_key (workspace_id, name, access, key_hash, last4, created_by, "
-            "team_ids) VALUES (:ws, :name, :access, :hash, :last4, :by, "
-            "CAST(:teams AS uuid[])) RETURNING id"
+            "team_ids, expires_at) VALUES (:ws, :name, :access, :hash, :last4, :by, "
+            "CAST(:teams AS uuid[]), :expires) RETURNING id"
         ),
         {
             "ws": workspace_id,
@@ -44,6 +46,7 @@ async def insert(
             "last4": last4,
             "by": created_by,
             "teams": list(team_ids),
+            "expires": expires_at,
         },
     )
     return UUID(str(result.scalar_one()))
@@ -87,9 +90,28 @@ async def revoke(session: AsyncSession, key_id: UUID, by: UUID) -> bool:
     return result.first() is not None
 
 
+async def rotate(
+    session: AsyncSession,
+    key_id: UUID,
+    *,
+    key_hash: bytes,
+    last4: str,
+    expires_at: datetime | None,
+) -> bool:
+    """A new secret for the same key. False when it was revoked meanwhile."""
+    result = await session.execute(
+        text(
+            "UPDATE hd_api_key SET key_hash = :hash, last4 = :last4, expires_at = :expires "
+            "WHERE id = :id AND revoked_at IS NULL RETURNING id"
+        ),
+        {"id": key_id, "hash": key_hash, "last4": last4, "expires": expires_at},
+    )
+    return result.first() is not None
+
+
 async def live_key(session: AsyncSession, key_hash: bytes) -> RowMapping | None:
-    """The key and the member it acts as, only while the key isn't revoked and the
-    member is active; with the workspace's IP list (S4)."""
+    """The key and the member it acts as, only while the key isn't revoked or
+    expired and the member is active; with the workspace's IP list (S4)."""
     result = await session.execute(
         text(
             "SELECT k.id AS key_id, k.name AS key_name, k.access, k.last_used_at, "
@@ -99,7 +121,8 @@ async def live_key(session: AsyncSession, key_hash: bytes) -> RowMapping | None:
             "FROM hd_api_key k JOIN member m ON m.id = k.created_by "
             + ROLE_JOIN
             + "LEFT JOIN hd_security_settings ss ON ss.workspace_id = k.workspace_id "
-            "WHERE k.key_hash = :hash AND k.revoked_at IS NULL AND m.is_active"
+            "WHERE k.key_hash = :hash AND k.revoked_at IS NULL AND m.is_active "
+            "AND (k.expires_at IS NULL OR k.expires_at > now())"
         ),
         {"hash": key_hash},
     )

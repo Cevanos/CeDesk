@@ -1,4 +1,4 @@
-"""API keys for other systems (md PL1). Admins make, list and revoke them while signed in;
+"""API keys for other systems (md PL1). Admins make, list, rotate and revoke them while signed in;
 a key itself can't use these routes. Send a key as `Authorization: Bearer cdk_...`."""
 
 from datetime import datetime
@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep
 from cedesk.helpdesk.api.schemas import Body
-from cedesk.helpdesk.domain.api_keys import NAME_MAX, KeyAccess
+from cedesk.helpdesk.domain.api_keys import EXPIRES_DAYS_MAX, NAME_MAX, KeyAccess
 from cedesk.helpdesk.service import api_keys
 from cedesk.helpdesk.service.api_keys import KeyView
 
@@ -36,6 +36,21 @@ class KeyBody(Body):
         max_length=50,
         description="ai_agent only: the teams whose tickets the agent may read. Empty: every team.",
     )
+    expires_in_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=EXPIRES_DAYS_MAX,
+        description="The key stops working after this many days. Empty: when it is revoked.",
+    )
+
+
+class RotateBody(Body):
+    expires_in_days: int | None = Field(
+        default=None,
+        ge=1,
+        le=EXPIRES_DAYS_MAX,
+        description="Days from now the new secret works. Empty: the key's end date stays.",
+    )
 
 
 class KeyOut(BaseModel):
@@ -50,6 +65,7 @@ class KeyOut(BaseModel):
     revoked_at: datetime | None
     revoked_by_name: str | None
     team_ids: list[UUID] = Field(description="ai_agent keys: its teams (empty: every team).")
+    expires_at: datetime | None = Field(description="null: works until it is revoked.")
 
 
 class NewKeyOut(KeyOut):
@@ -81,8 +97,33 @@ async def list_keys(caller: CallerDep, sm: SessionmakerDep) -> list[KeyOut]:
 )
 async def create_key(body: KeyBody, caller: CallerDep, sm: SessionmakerDep) -> NewKeyOut:
     made = await api_keys.create_key(
-        sm, caller, name=body.name, access=body.access, team_ids=body.team_ids
+        sm,
+        caller,
+        name=body.name,
+        access=body.access,
+        team_ids=body.team_ids,
+        expires_in_days=body.expires_in_days,
     )
+    return NewKeyOut(**made.view.__dict__, key=made.key)
+
+
+@router.post(
+    "/api-keys/{key_id}/rotate",
+    response_model=NewKeyOut,
+    summary="Rotate an API key (the Admin who made it; the new key is shown once)",
+    description="A new secret for the same key: its name, access and teams stay. The old "
+    "secret answers 401 at once. Audited (area api_keys, action rotated).",
+    responses={
+        403: {"description": "Only the Admin who made the key, signed in (not with a key)"},
+        404: {"description": "No such key"},
+        409: {"description": "The key was revoked"},
+    },
+)
+async def rotate_key(
+    key_id: UUID, caller: CallerDep, sm: SessionmakerDep, body: RotateBody | None = None
+) -> NewKeyOut:
+    days = body.expires_in_days if body is not None else None
+    made = await api_keys.rotate_key(sm, caller, key_id, expires_in_days=days)
     return NewKeyOut(**made.view.__dict__, key=made.key)
 
 
