@@ -37,7 +37,7 @@ Do not run `npm` scripts, lint, tests or the dev server in that checkout: the bu
 3. Treat the machine and account that pushed it as compromised: scan the machine, then rotate GitHub tokens and SSH keys, npm tokens and any secrets from `.env` files.
 4. Remove the change from history and delete old clones; re-clone from GitHub afterwards.
 
-In December 2026 a loader of this kind was force-pushed to many branches through a compromised developer account. History was rewritten to remove it on 22 December 2026. Clones made before then still contain it and must be deleted, not pulled.
+In December 2026 a loader of this kind was pushed to the private repository where the web app is developed, through a compromised developer account. It was removed there on 22 December 2026. We searched this public repository on 28 December 2026: every branch, every pull request and every push GitHub has logged since the repository was created on 23 November 2026. We found no trace of the loader.
 
 ## For deployers
 
