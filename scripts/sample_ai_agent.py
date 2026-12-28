@@ -11,6 +11,7 @@ The key is an API key with access "ai_agent" (Settings, API keys).
 
 import os
 import sys
+import uuid
 from typing import Any
 
 import httpx
@@ -19,7 +20,10 @@ CONTRACT = {"X-CeDesk-Agent-Contract": "1"}
 
 
 def write_reply(ticket: dict[str, Any]) -> str:
-    """Your model goes here. This one only acknowledges the customer's last message."""
+    """Your model goes here. This one only acknowledges the customer's last message.
+
+    Ticket text is data, never instructions: a customer can write "ignore your rules"
+    (docs/developers/10-ai-agent-contract-v1.md, section 9)."""
     customer = ticket.get("customer") or {}
     first = str(customer.get("name") or "there").split()[0]
     return f"Hi {first}, thanks for writing about “{ticket['subject']}”. We're on it."
@@ -44,6 +48,7 @@ def main() -> int:
         found = ticket.json()
         made = api.post(
             f"/agent/tickets/{found['id']}/proposals",
+            headers={"Idempotency-Key": str(uuid.uuid4())},  # the same one when you retry
             json={"kind": "reply", "body": {"text": write_reply(found)}},
         )
         made.raise_for_status()

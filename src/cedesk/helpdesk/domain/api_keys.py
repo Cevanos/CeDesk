@@ -7,6 +7,8 @@
 - A key acts as the Admin who made it, as Zendesk's and Freshdesk's API tokens act as
   their user, limited by its access level. System lines and the audit log say
   "<name> (API key "<key name>")". A key stops working when that member is deactivated.
+- A key works until it is revoked, or until its `expires_at` when it was given one.
+  Rotating it gives it a new secret; the old one stops at once.
 - Where a key may go is a fixed list (`ROUTES`). Signing in, passwords, 2FA, members,
   roles, security, SSO, Cevanos, imports, privacy and API keys themselves need a person.
 - Levels: `read` (GET only), `read_write` (tickets, customers, notes, tags, tasks, time,
@@ -27,6 +29,7 @@ _HEX = 32  # a UUID without dashes
 SECRET_BYTES = 32
 RATE_PER_MINUTE = 700  # per workspace, all its keys together (md PL2)
 NAME_MAX = 80
+EXPIRES_DAYS_MAX = 3650
 API_PREFIX = "/api/v1/"
 
 

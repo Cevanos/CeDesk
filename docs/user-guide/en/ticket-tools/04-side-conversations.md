@@ -4,7 +4,7 @@ slug: side-conversations
 topic: ticket-tools
 order: 4
 summary: Ask someone outside the ticket, by email or in a Slack channel, without the customer seeing it.
-status: draft
+status: published
 updated: 2026-11-24
 who: Agents, Supervisors and Admins
 plan: All workspaces

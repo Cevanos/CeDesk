@@ -4,7 +4,7 @@ slug: errors-and-limits
 topic: developers
 order: 6
 summary: The shape of every error, what each status code means, and how to back off.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces

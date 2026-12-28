@@ -10415,6 +10415,24 @@
               "title": "X-Cedesk-Agent-Contract"
             },
             "description": "Optional. The contract the agent was built for: 1."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member."
           }
         ],
         "requestBody": {
@@ -10568,6 +10586,24 @@
               "title": "X-Cedesk-Agent-Contract"
             },
             "description": "Optional. The contract the agent was built for: 1."
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member.",
+              "title": "Idempotency-Key"
+            },
+            "description": "Optional, any unique string (a UUID is good), up to 255 characters. Send the same key when you retry: a repeat returns what the first request made (header `Idempotent-Replayed: true`) instead of making it twice. The same key with a different request is 422. Keys last 24 hours, per member."
           }
         ],
         "requestBody": {
@@ -23329,6 +23365,81 @@
             "HTTPBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/api-keys/{key_id}/rotate": {
+      "post": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "Rotate an API key (the Admin who made it; the new key is shown once)",
+        "description": "A new secret for the same key: its name, access and teams stay. The old secret answers 401 at once. Audited (area api_keys, action rotated).",
+        "operationId": "rotate_key_api_v1_api_keys__key_id__rotate_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Key Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RotateBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewKeyOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the Admin who made the key, signed in (not with a key)"
+          },
+          "404": {
+            "description": "No such key"
+          },
+          "409": {
+            "description": "The key was revoked"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/api-keys/{key_id}": {
@@ -44166,6 +44277,20 @@
             "title": "Team Ids",
             "description": "ai_agent only: the teams whose tickets the agent may read. Empty: every team.",
             "default": []
+          },
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3650.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days",
+            "description": "The key stops working after this many days. Empty: when it is revoked."
           }
         },
         "additionalProperties": false,
@@ -44280,6 +44405,19 @@
             "type": "array",
             "title": "Team Ids",
             "description": "ai_agent keys: its teams (empty: every team)."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "null: works until it is revoked."
           }
         },
         "type": "object",
@@ -44294,7 +44432,8 @@
           "last_used_at",
           "revoked_at",
           "revoked_by_name",
-          "team_ids"
+          "team_ids",
+          "expires_at"
         ],
         "title": "KeyOut"
       },
@@ -46082,6 +46221,19 @@
             "title": "Team Ids",
             "description": "ai_agent keys: its teams (empty: every team)."
           },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At",
+            "description": "null: works until it is revoked."
+          },
           "key": {
             "type": "string",
             "title": "Key",
@@ -46101,6 +46253,7 @@
           "revoked_at",
           "revoked_by_name",
           "team_ids",
+          "expires_at",
           "key"
         ],
         "title": "NewKeyOut"
@@ -50999,6 +51152,27 @@
           "updated_at"
         ],
         "title": "RoleOut"
+      },
+      "RotateBody": {
+        "properties": {
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3650.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days",
+            "description": "Days from now the new secret works. Empty: the key's end date stays."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "RotateBody"
       },
       "RoutingPatch": {
         "properties": {

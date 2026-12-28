@@ -4,7 +4,7 @@ slug: install-apps
 topic: integrations
 order: 2
 summary: The apps you can connect, what each needs and adds, and how to install and remove them.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

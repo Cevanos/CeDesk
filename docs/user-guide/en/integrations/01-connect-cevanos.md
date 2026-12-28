@@ -4,7 +4,7 @@ slug: connect-cevanos
 topic: integrations
 order: 1
 summary: Bring AI chats that need a person into CeDesk as tickets, and switch on the AI buttons.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

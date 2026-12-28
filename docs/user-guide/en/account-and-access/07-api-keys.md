@@ -4,7 +4,7 @@ slug: api-keys
 topic: account-and-access
 order: 7
 summary: Let your own systems call CeDesk, choose how much access a key has, and revoke it.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces
@@ -40,6 +40,10 @@ A key acts as the Admin who made it, within its level. It never reaches sign-in,
 
 The list shows each key's name, level, when it was made, when it was last used, and which are revoked. Make one key for each system so you can revoke one without breaking the rest.
 
+## End dates and new secrets
+
+A developer can make a key that stops working on a date, or give a key a new secret, through the API. The old secret stops at once. Only the Admin who made the key can do this. See [Authentication](../developers/authentication.md).
+
 ## Revoke a key
 
 Select **Revoke**. From then on the key is refused. Revoking again changes nothing. Making and revoking are recorded in the audit log.
@@ -52,6 +56,6 @@ The key appears in the list, and a call with it works. After revoking, it is ref
 
 | What you see | Why | What to do |
 |--------------|-----|------------|
-| The key is refused | It was revoked, or it is mistyped. | Make a new one. |
+| The key is refused | It was revoked, it has expired, it got a new secret, or it is mistyped. | Make a new one. |
 | An action is refused | The key's level is too low, or the action is never allowed for keys. | Use a higher level, or do it signed in. |
 | You lost the key | It is shown only once. | Revoke it and make a new one. |

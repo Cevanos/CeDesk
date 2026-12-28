@@ -4,6 +4,7 @@
 `/proposals/{id}/...`: for the people who decide. The contract is described in
 docs/developers/ai-agent-contract-v1.md."""
 
+import hashlib
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -12,13 +13,21 @@ from uuid import UUID
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from cedesk.helpdesk.api.deps import CallerDep, SessionmakerDep, within
+from cedesk.helpdesk.api.deps import (
+    CallerDep,
+    IdempotencyKey,
+    SessionmakerDep,
+    idempotency,
+    mark_replayed,
+    within,
+)
 from cedesk.helpdesk.domain import agent as rules
 from cedesk.helpdesk.domain.agent import AgentError, ProposalKind
 from cedesk.helpdesk.domain.paging import DEFAULT_LIMIT, MAX_LIMIT
 from cedesk.helpdesk.domain.tickets import Status, label
 from cedesk.helpdesk.service import agent
 from cedesk.helpdesk.service.errors import Invalid
+from cedesk.helpdesk.service.idempotency import Idempotency
 
 router = APIRouter(tags=["ai agent"])
 
@@ -44,6 +53,15 @@ def _contract(request: Request, response: Response, sent: str | None) -> None:
 def _budget(request: Request, key_id: UUID | None) -> None:
     if key_id is not None:
         within(request.app.state.agent_requests, str(key_id), "requests with this agent key")
+
+
+def _once(key: str | None, key_id: UUID | None, scope: str, body: BaseModel) -> Idempotency | None:
+    """Idempotency keys are kept per member, and an Admin may have made several agents'
+    keys: each API key gets its own, so two agents never meet in one."""
+    idem = idempotency(key, scope, body.model_dump_json().encode())
+    if idem is not None:
+        idem.key = hashlib.sha256(f"{key_id}:{idem.key}".encode()).hexdigest()
+    return idem
 
 
 class _In(BaseModel):
@@ -195,10 +213,15 @@ async def propose(
     caller: CallerDep,
     sm: SessionmakerDep,
     contract: ContractHeader = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> ProposalOut:
     _contract(request, response, contract)
     _budget(request, caller.api_key_id)
-    return _proposal(await agent.propose(sm, caller, ticket_id, body.kind, body.body))
+    scope = f"POST /agent/tickets/{ticket_id}/proposals"
+    idem = _once(idempotency_key, caller.api_key_id, scope, body)
+    row = await agent.propose(sm, caller, ticket_id, body.kind, body.body, idem=idem)
+    mark_replayed(idem, response)
+    return _proposal(row)
 
 
 @router.get(
@@ -247,12 +270,22 @@ async def request_action(
     caller: CallerDep,
     sm: SessionmakerDep,
     contract: ContractHeader = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> ActionRequestOut:
     _contract(request, response, contract)
     _budget(request, caller.api_key_id)
+    scope = f"POST /agent/tickets/{ticket_id}/action-requests"
+    idem = _once(idempotency_key, caller.api_key_id, scope, body)
     approval_id = await agent.request_action(
-        sm, caller, ticket_id, what=body.what, amount=body.amount, currency=body.currency
+        sm,
+        caller,
+        ticket_id,
+        what=body.what,
+        amount=body.amount,
+        currency=body.currency,
+        idem=idem,
     )
+    mark_replayed(idem, response)
     return ActionRequestOut(approval_id=approval_id)
 
 

@@ -1,0 +1,16 @@
+# Runs the published images instead of building them (docs/SELF_HOSTING.md, "Use the
+# published images"). Needs Docker Compose 2.24 or later:
+#   docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+services:
+  migrate:
+    build: !reset null
+    image: ghcr.io/cevanos/cedesk-api:${CEDESK_VERSION:?set CEDESK_VERSION, e.g. 0.1.0}
+  api:
+    build: !reset null
+    image: ghcr.io/cevanos/cedesk-api:${CEDESK_VERSION:?set CEDESK_VERSION, e.g. 0.1.0}
+  worker:
+    build: !reset null
+    image: ghcr.io/cevanos/cedesk-api:${CEDESK_VERSION:?set CEDESK_VERSION, e.g. 0.1.0}
+  web:
+    build: !reset null
+    image: ghcr.io/cevanos/cedesk-web:${CEDESK_VERSION:?set CEDESK_VERSION, e.g. 0.1.0}

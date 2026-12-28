@@ -4,7 +4,7 @@ slug: live-updates
 topic: developers
 order: 4
 summary: Open a stream that tells your app something changed, then fetch it through the normal API.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces

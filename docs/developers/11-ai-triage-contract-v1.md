@@ -4,7 +4,7 @@ slug: ai-triage-contract-v1
 topic: developers
 order: 11
 summary: How CeDesk asks Cevanos to triage a ticket, what comes back, and what CeDesk does with it.
-status: draft
+status: published
 updated: 2026-12-18
 who: Developers, Admins
 plan: Workspaces connected to Cevanos

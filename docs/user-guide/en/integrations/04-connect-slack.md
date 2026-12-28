@@ -4,7 +4,7 @@ slug: connect-slack
 topic: integrations
 order: 4
 summary: Post urgent tickets to a channel, and ask people in Slack from a ticket.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

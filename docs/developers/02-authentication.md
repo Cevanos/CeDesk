@@ -4,7 +4,7 @@ slug: authentication
 topic: developers
 order: 2
 summary: Bearer tokens and API keys, key levels, two-step sign-in and the sign-in errors you can get.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces
@@ -15,6 +15,7 @@ routes:
   - GET /api/v1/me
   - GET /api/v1/api-keys
   - POST /api/v1/api-keys
+  - POST /api/v1/api-keys/{key_id}/rotate
 related:
   - developers/quickstart
 ---
@@ -25,7 +26,7 @@ Every call after sign-in carries a bearer token in the `Authorization` header: `
 
 ## Use an API key for systems
 
-An API key starts with `cdk_` and never expires, until an Admin revokes it. It acts as the Admin who made it, within its level:
+An API key starts with `cdk_`. It works until an Admin revokes it, or until its end date when it was made with `expires_in_days` (1 to 3650). It acts as the Admin who made it, within its level:
 
 | Level | What it may do |
 |-------|----------------|
@@ -34,6 +35,19 @@ An API key starts with `cdk_` and never expires, until an Admin revokes it. It a
 | Admin | Also teams, ticket types, saved replies, macros, rules and the help center. |
 
 A key never reaches sign-in, members, roles, security, single sign-on, Cevanos, imports, privacy or API keys, and it never approves anything. It cannot make or revoke keys.
+
+### Rotate a key
+
+`POST /api-keys/{id}/rotate` gives a key a new secret, shown once. Its name, level and teams stay, and the old secret answers 401 at once. Only the Admin who made the key can rotate it, signed in.
+
+```
+curl -X POST "$CEDESK_URL/api/v1/api-keys/$KEY_ID/rotate" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"expires_in_days": 90}'
+```
+
+Without `expires_in_days` the end date stays as it was. To change over with no gap, make a second key, move your system to it, then revoke the first.
 
 ## Sign in as a person
 
@@ -62,6 +76,7 @@ Two flags in the answer need action:
 ## Good habits
 
 - Use a key per system and give it the lowest level that works.
+- Give keys an end date and rotate them before it.
 - Keep keys out of source control. Revoke one the moment it leaks.
 - Do not use a person's token for a service. It ends when they sign out or change their password.
 
@@ -73,5 +88,5 @@ Two flags in the answer need action:
 
 | What you see | Why | What to do |
 |--------------|-----|------------|
-| 401 on every call | The token ended or the key was revoked. | Sign in again, or make a new key. |
+| 401 on every call | The token ended, or the key was revoked, rotated or has expired. | Sign in again, or rotate the key or make a new one. |
 | 403 on a route that works for you in the app | The key's level is too low. | Use a higher level, or sign in as the person. |

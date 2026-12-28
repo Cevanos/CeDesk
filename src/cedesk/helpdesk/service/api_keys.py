@@ -1,14 +1,15 @@
 """API keys (md PL1): Admins make, list and revoke them; every request with one comes
 through `resolve`. Rules are in domain/api_keys.py.
 
-Making and revoking a key are audited (area `api_keys`, actions `created` and `revoked`;
+Making, rotating and revoking a key are audited (area `api_keys`, actions `created`,
+`rotated` and `revoked`;
 the entry has the name and level, never the key). Keys themselves can't reach these
 routes (domain/api_keys.ROUTES), so a key never makes or revokes another.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -23,11 +24,19 @@ from cedesk.helpdesk.domain.permissions import Action, Role
 from cedesk.helpdesk.repo import api_keys as repo
 from cedesk.helpdesk.service import audit
 from cedesk.helpdesk.service.auth import Sessionmaker, member_access
-from cedesk.helpdesk.service.errors import Forbidden, Invalid, IpNotAllowed, NotFound, NotSignedIn
+from cedesk.helpdesk.service.errors import (
+    Conflict,
+    Forbidden,
+    Invalid,
+    IpNotAllowed,
+    NotFound,
+    NotSignedIn,
+)
 from cedesk.helpdesk.service.members import require
 
-NOT_VALID = "This API key isn't valid, or it was revoked."
+NOT_VALID = "This API key isn't valid, was revoked or has expired."
 NOT_FOUND = "API key not found."
+REVOKED = "This key was revoked. Make a new one."
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,7 @@ class KeyView:
     revoked_at: datetime | None
     revoked_by_name: str | None
     team_ids: tuple[UUID, ...] = ()  # an ai_agent key's teams; empty: every team
+    expires_at: datetime | None = None  # None: until it is revoked
 
 
 @dataclass(frozen=True)
@@ -64,6 +74,7 @@ def _view(row: Any) -> KeyView:
         revoked_at=row["revoked_at"],
         revoked_by_name=row["revoked_by_name"],
         team_ids=tuple(row["team_ids"] or ()),
+        expires_at=row["expires_at"],
     )
 
 
@@ -73,6 +84,14 @@ def _person(caller: Caller) -> None:
         raise Forbidden("An API key can't manage API keys.")
 
 
+def _expiry(days: int | None) -> datetime | None:
+    if days is None:
+        return None
+    if not 1 <= days <= rules.EXPIRES_DAYS_MAX:
+        raise Invalid(f"A key can last 1 to {rules.EXPIRES_DAYS_MAX} days.")
+    return datetime.now(UTC) + timedelta(days=days)
+
+
 async def create_key(
     sm: Sessionmaker,
     caller: Caller,
@@ -80,6 +99,7 @@ async def create_key(
     name: str,
     access: KeyAccess,
     team_ids: Sequence[UUID] = (),
+    expires_in_days: int | None = None,
 ) -> NewKey:
     """`team_ids`: an ai_agent key's teams (differentiator plan #8); empty: every team."""
     require(caller, Action.manage_access)
@@ -94,6 +114,7 @@ async def create_key(
         raise Invalid("Only an AI agent key is limited to teams.")
     if len(teams) > agent_rules.TEAMS_MAX:
         raise Invalid(f"At most {agent_rules.TEAMS_MAX} teams.")
+    expires_at = _expiry(expires_in_days)
     key = rules.new_key(caller.workspace_id)
     async with workspace_session(sm, caller.workspace_id) as s:
         if teams and await repo.known_teams(s, teams) != len(teams):
@@ -101,7 +122,7 @@ async def create_key(
         key_id = await repo.insert(
             s, caller.workspace_id, name=name, access=access.value,
             key_hash=rules.key_hash(key), last4=rules.last4(key), created_by=caller.member_id,
-            team_ids=teams,
+            team_ids=teams, expires_at=expires_at,
         )  # fmt: skip
         await audit.record(
             s, caller, Area.api_keys, "created", name, target_id=key_id,
@@ -109,6 +130,43 @@ async def create_key(
         )  # fmt: skip
         row = await repo.get(s, key_id)
     assert row is not None  # just made, in this transaction
+    return NewKey(_view(row), key)
+
+
+async def rotate_key(
+    sm: Sessionmaker, caller: Caller, key_id: UUID, *, expires_in_days: int | None = None
+) -> NewKey:
+    """A new secret for the same key (its name, level, teams and history stay). The old
+    secret stops at once. Only the member the key acts as may rotate it: the secret lets
+    its holder act as them. Without `expires_in_days` the end date stays."""
+    require(caller, Action.manage_access)
+    _person(caller)
+    expires_at = _expiry(expires_in_days)
+    key = rules.new_key(caller.workspace_id)
+    async with workspace_session(sm, caller.workspace_id) as s:
+        row = await repo.get(s, key_id)
+        if row is None:
+            raise NotFound(NOT_FOUND)
+        if row["created_by"] != caller.member_id:
+            raise Forbidden("Only the Admin who made this key can rotate it. Make a new key.")
+        if not rules.can_make(KeyAccess(row["access"]), caller.access.actions):
+            raise Forbidden("Your role can't make a key with this access.")
+        if row["revoked_at"] is not None:
+            raise Conflict(REVOKED)
+        if expires_at is None:
+            expires_at = row["expires_at"]
+            if expires_at is not None and expires_at <= datetime.now(UTC):
+                raise Invalid("This key has expired. Say how many days the new one lasts.")
+        if not await repo.rotate(
+            s, key_id, key_hash=rules.key_hash(key), last4=rules.last4(key), expires_at=expires_at
+        ):
+            raise Conflict(REVOKED)
+        await audit.record(
+            s, caller, Area.api_keys, "rotated", str(row["name"]), target_id=key_id,
+            detail={"access": str(row["access"]), "hint": rules.hint(rules.last4(key))},
+        )  # fmt: skip
+        row = await repo.get(s, key_id)
+    assert row is not None
     return NewKey(_view(row), key)
 
 
@@ -137,7 +195,7 @@ async def revoke_key(sm: Sessionmaker, caller: Caller, key_id: UUID) -> None:
 async def resolve(sm: Sessionmaker, key: str, ip: str | None) -> Caller:
     """The caller behind a key: the member who made it, with the key's level on top of
     their rights. The workspace's IP list (S4) applies as for a person. 401 when the key
-    is unknown, revoked, or its member was deactivated."""
+    is unknown, revoked or expired, or its member was deactivated."""
     workspace_id = rules.key_workspace(key)
     if workspace_id is None:
         raise NotSignedIn(NOT_VALID)

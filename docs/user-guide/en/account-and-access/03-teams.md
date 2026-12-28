@@ -4,7 +4,7 @@ slug: teams
 topic: account-and-access
 order: 3
 summary: Group agents so tickets are routed to the right people and shared out evenly.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

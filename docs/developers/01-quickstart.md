@@ -4,7 +4,7 @@ slug: quickstart
 topic: developers
 order: 1
 summary: Make your first API call in five minutes with an API key.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces

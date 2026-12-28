@@ -4,7 +4,7 @@ slug: jira-issues
 topic: ticket-tools
 order: 5
 summary: Create a Jira issue from a ticket, or link an existing one.
-status: draft
+status: published
 updated: 2026-11-24
 who: Agents, Supervisors and Admins
 plan: All workspaces, with the Jira app installed

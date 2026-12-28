@@ -1,0 +1,61 @@
+# A tag such as v0.1.0 builds both images, publishes them to GitHub's registry and makes the
+# GitHub release. How to release: docs/DEVELOPMENT.md. After the first release, make the two
+# packages public once (organization > Packages > Package settings).
+name: Release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write # the GitHub release
+      packages: write # the images
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      API: ghcr.io/cevanos/cedesk-api
+      WEB: ghcr.io/cevanos/cedesk-web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Malware guard
+        run: python3 scripts/security/check_malware.py
+
+      - name: The tag is on main and matches the version in the code
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          test "v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" = "$TAG"
+          test "v$(jq -r .version frontend/package.json)" = "$TAG"
+
+      - name: Build
+        run: |
+          for pair in "$API ." "$WEB frontend"; do
+            set -- $pair
+            docker build \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=${TAG#v}" \
+              --label "org.opencontainers.image.licenses=MIT" \
+              -t "$1:${TAG#v}" "$2"
+          done
+
+      - name: Publish the images
+        env:
+          ACTOR: ${{ github.actor }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "$API:${TAG#v}"
+          docker push "$WEB:${TAG#v}"
+
+      - name: Make the GitHub release
+        run: gh release create "$TAG" --verify-tag --title "CeDesk $TAG" --generate-notes

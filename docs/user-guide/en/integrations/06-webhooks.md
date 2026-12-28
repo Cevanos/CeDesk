@@ -4,7 +4,7 @@ slug: webhooks
 topic: integrations
 order: 6
 summary: Send ticket and message events to your own systems as they happen, and retry any that fail.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

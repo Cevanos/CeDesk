@@ -47,6 +47,7 @@ from cedesk.helpdesk.repo.agent import Row
 from cedesk.helpdesk.service import audit, messages, scope, tickets
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.errors import Conflict, Forbidden, Invalid, NotFound
+from cedesk.helpdesk.service.idempotency import Idempotency, begin, remember
 from cedesk.helpdesk.service.members import require
 from cedesk.helpdesk.service.messages import MessageKind
 
@@ -175,7 +176,13 @@ async def agent_ticket(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> Age
 
 
 async def propose(
-    sm: Sessionmaker, caller: Caller, ticket_id: UUID, kind: ProposalKind, body: Mapping[str, Any]
+    sm: Sessionmaker,
+    caller: Caller,
+    ticket_id: UUID,
+    kind: ProposalKind,
+    body: Mapping[str, Any],
+    *,
+    idem: Idempotency | None = None,
 ) -> Row:
     key_id = _agent(caller)
     try:
@@ -184,6 +191,12 @@ async def propose(
         raise _invalid(exc) from exc
     async with workspace_session(sm, caller.workspace_id) as s:
         detail = await _agent_ticket(s, caller, ticket_id)
+        earlier = await begin(s, caller, idem)
+        if earlier is not None:
+            again = await repo.get_proposal(s, earlier)
+            if again is None:
+                raise NotFound(PROPOSAL_NOT_FOUND)
+            return again
         if detail["merged_into_id"] is not None:
             raise Conflict("This ticket was merged. Propose on the ticket it went into.")
         proposal_id = await repo.insert_proposal(
@@ -194,6 +207,7 @@ async def propose(
             kind=kind.value,
             body=found.body,
         )
+        await remember(s, caller, idem, proposal_id)
         await _audit(
             s,
             caller,
@@ -226,6 +240,7 @@ async def request_action(
     what: str | None,
     amount: Decimal | None,
     currency: str | None,
+    idem: Idempotency | None = None,
 ) -> UUID:
     """An approval request nobody in particular is asked: anyone who may approve and
     sees the ticket decides (as a Cevanos hold)."""
@@ -237,6 +252,9 @@ async def request_action(
         raise _invalid(exc) from exc
     async with workspace_session(sm, caller.workspace_id) as s:
         detail = await _agent_ticket(s, caller, ticket_id)
+        earlier = await begin(s, caller, idem)
+        if earlier is not None:
+            return earlier
         text_what = text_what or tool_rules.default_what(
             value, code, detail["fields"].get("order_id")
         )
@@ -251,6 +269,7 @@ async def request_action(
             amount=value,
             currency=code,
         )
+        await remember(s, caller, idem, approval_id)
         await _line(s, caller, ticket_id, f"Approval asked by {caller.api_key_name}: {text_what}")
         await _audit(
             s,

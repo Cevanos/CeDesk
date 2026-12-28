@@ -6,6 +6,7 @@ its customer's messages."""
 
 import hashlib
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -291,3 +292,66 @@ async def test_the_customer_writes_again(client: AsyncClient, app_sessionmaker: 
                         {"into": UUID(into["ticket_id"]), "id": UUID(tid)})  # fmt: skip
     r = await client.post(url, headers=rw, json={"message": "Hello?"})
     assert r.status_code == 409 and into["ticket_id"] in r.json()["error"]["message"]
+
+
+async def test_a_key_can_have_an_end(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    w = await desk(client, app_sessionmaker)
+    forever = await make_key(client, w, "read", "Forever")
+    assert forever["expires_at"] is None
+    body = {"name": "Short", "access": "read", "expires_in_days": 30}
+    made = ok(await client.post(K, headers=w["h"], json=body), 201)
+    left = datetime.fromisoformat(made["expires_at"]) - datetime.now(UTC)
+    assert timedelta(days=29) < left <= timedelta(days=30)
+    for days in (0, -1, 3651):
+        r = await client.post(K, headers=w["h"], json=body | {"expires_in_days": days})
+        assert r.status_code == 422, days
+
+    assert (await client.get(T, headers=bearer(made["key"]))).status_code == 200
+    await expire(app_sessionmaker, w, made["id"])
+    r = await client.get(T, headers=bearer(made["key"]))
+    assert r.status_code == 401 and "expired" in r.json()["error"]["message"]
+    assert (await client.get(T, headers=bearer(forever["key"]))).status_code == 200
+
+
+async def expire(sm: Sm, w: dict[str, Any], key_id: str) -> None:
+    async with workspace_session(sm, w["ws"]) as s:
+        await s.execute(
+            text("UPDATE hd_api_key SET expires_at = now() - interval '1 second' WHERE id = :id"),
+            {"id": UUID(key_id)},
+        )
+
+
+async def test_rotating_a_key(client: AsyncClient, app_sessionmaker: Sm) -> None:
+    w = await desk(client, app_sessionmaker)
+    old = await make_key(client, w, "read_write", "Shop")
+    url = f"{K}/{old['id']}/rotate"
+    new = ok(await client.post(url, headers=w["h"]))
+    assert new["key"] != old["key"] and new["hint"] == "cdk_…" + new["key"][-4:]
+    same = ("id", "name", "access", "team_ids", "created_at", "expires_at")
+    assert [new[k] for k in same] == [old[k] for k in same]
+    assert (await client.get(T, headers=bearer(old["key"]))).status_code == 401
+    assert (await client.get(T, headers=bearer(new["key"]))).status_code == 200
+    entry = (await audit(client, w))[0]
+    assert (entry["action"], entry["target"]) == ("rotated", "Shop")
+    assert new["key"] not in str(entry)
+
+    # A key can't rotate keys, and another Admin can't take over a key that acts as someone else.
+    admin_key = (await make_key(client, w, "admin", "Setup"))["key"]
+    assert (await client.post(url, headers=bearer(admin_key))).status_code == 403
+    await add(client, w["token"], "ana@example.com", "admin", "Ana")
+    ana = bearer(await sign_in(client, w["slug"], "ana@example.com"))
+    assert (await client.post(url, headers=ana)).status_code == 403
+    neha = bearer(await sign_in(client, w["slug"], "neha@example.com"))
+    assert (await client.post(url, headers=neha)).status_code == 403
+    other = await desk(client, app_sessionmaker)
+    assert (await client.post(url, headers=other["h"])).status_code == 404
+    assert (await client.get(T, headers=bearer(new["key"]))).status_code == 200  # untouched
+
+    # An expired key needs a new end; a revoked one stays revoked.
+    await expire(app_sessionmaker, w, old["id"])
+    assert (await client.post(url, headers=w["h"])).status_code == 422
+    back = ok(await client.post(url, headers=w["h"], json={"expires_in_days": 7}))
+    assert (await client.get(T, headers=bearer(back["key"]))).status_code == 200
+    assert (await client.delete(f"{K}/{old['id']}", headers=w["h"])).status_code == 204
+    assert (await client.post(url, headers=w["h"])).status_code == 409
+    assert (await client.get(T, headers=bearer(back["key"]))).status_code == 401

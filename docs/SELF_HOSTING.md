@@ -213,6 +213,24 @@ the identity provider's setup reads `/api/v1/sso/<workspace>/metadata`). Set `CE
 to `https://help.example.com` so the identity provider sends people back to the right
 address.
 
+## Use the published images
+
+Each release publishes two images for `linux/amd64`, so a server doesn't have to build them:
+`ghcr.io/cevanos/cedesk-api` and `ghcr.io/cevanos/cedesk-web`. Check out the release you want
+and add the images file (Docker Compose 2.24 or later):
+
+```sh
+git fetch --tags && git checkout v0.1.0 && cd deploy
+export CEDESK_VERSION=0.1.0
+docker compose -f docker-compose.yml -f docker-compose.images.yml pull
+docker compose -f docker-compose.yml -f docker-compose.images.yml up -d
+```
+
+Put `CEDESK_VERSION` in `deploy/.env` to keep it. Use both files in every later command, and
+keep the checked-out tag and `CEDESK_VERSION` the same: the compose file and the images
+belong together. The releases are listed on
+[GitHub](https://github.com/Cevanos/CeDesk/releases).
+
 ## Updating
 
 ```sh
@@ -313,4 +331,4 @@ here calls home: the update check only runs when you set its URL.
 
 ## Licence
 
-To be announced.
+CeDesk is open source under the [MIT License](../LICENSE).
