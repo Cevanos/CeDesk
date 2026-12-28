@@ -4,7 +4,7 @@ slug: roles-and-rights
 topic: account-and-access
 order: 2
 summary: The built-in roles, and how to build a custom role with exactly the rights you want.
-status: draft
+status: published
 updated: 2026-11-24
 who: Admins
 plan: All workspaces

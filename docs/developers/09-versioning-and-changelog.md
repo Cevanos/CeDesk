@@ -4,7 +4,7 @@ slug: versioning-and-changelog
 topic: developers
 order: 9
 summary: What stays the same, what can be added, and where changes are announced.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces
@@ -22,6 +22,7 @@ You can build on the CeDesk API without fearing a surprise. This page says what 
 
 - Every route is under `/api/v1`.
 - **Breaking changes only come in a new version, v2.** Inside v1, a route keeps its path, its meaning and the fields it returns.
+- **At least 90 days' notice.** Before a v1 route or field is removed, the changelog says so, with the date and what to use instead, at least 90 days ahead. When v2 comes out, v1 keeps working for at least 90 days. Only a security fix may be faster, and the changelog says why.
 - New routes, new optional request fields, new fields in a response and new values in a list such as an event kind can appear in v1.
 
 ## Write a tolerant client

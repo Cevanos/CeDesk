@@ -4,7 +4,7 @@ slug: paging
 topic: developers
 order: 7
 summary: How list routes return pages, and how to read them all.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces

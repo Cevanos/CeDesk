@@ -4,7 +4,7 @@ slug: webhooks-guide
 topic: developers
 order: 3
 summary: The events CeDesk sends, how to check the signature, what happens when you fail, and how to handle repeats.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces

@@ -4,7 +4,7 @@ slug: inbound-api
 topic: developers
 order: 8
 summary: Send a customer's requests and replies from your own system into CeDesk, and read agents' answers back.
-status: draft
+status: published
 updated: 2026-11-24
 who: Developers
 plan: All workspaces
