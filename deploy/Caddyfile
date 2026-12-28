@@ -32,8 +32,9 @@
 	}
 
 	# The API: the web app's server, the mobile app, webhooks (Cevanos, inbound email) and
-	# single sign-on. Its health checks and API docs (/docs) too.
-	@api path /api/v1/* /readyz /healthz /docs /docs/* /openapi.json
+	# single sign-on. Its health checks and API docs (Swagger, /api/docs) too. /docs is the
+	# web app's: the help articles.
+	@api path /api/v1/* /readyz /healthz /api/docs /api/docs/* /openapi.json
 	handle @api {
 		encode gzip
 		reverse_proxy api:8100

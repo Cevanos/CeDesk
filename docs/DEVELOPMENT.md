@@ -19,7 +19,7 @@ uv run cedesk openapi        # rewrite docs/api/openapi.json after an API change
 uv run cedesk create-workspace --name "Acme Support" --slug acme \
     --admin-email you@example.com --admin-name "Your Name"   # asks for the password;
     # starts with the mock's teams (Billing, Shipping, Tech) and 5 ticket types; --no-seed for none
-uv run cedesk serve --reload # API on http://127.0.0.1:8100, docs at /docs
+uv run cedesk serve --reload # API on http://127.0.0.1:8100, Swagger at /api/docs
 ```
 
 Or everything in containers: `docker compose --profile api up --build`.

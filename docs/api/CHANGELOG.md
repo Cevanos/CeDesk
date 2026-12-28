@@ -3,6 +3,12 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-28: Swagger moved to `/api/docs`
+
+The interactive API docs are at `/api/docs`. `/docs` on a server is now the help articles.
+`/openapi.json` stays where it was. Update `deploy/Caddyfile` together with the API, then
+reload it: `docker compose up -d --force-recreate caddy`.
+
 ## 2026-12-28: API keys can expire and be rotated; AI agents can retry safely
 
 Migration 0137 (one new column). Existing keys keep working as before.

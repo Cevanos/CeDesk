@@ -214,7 +214,7 @@ uv run cedesk migrate
 uv run cedesk create-workspace --name "Acme" --slug acme \
     --admin-email you@example.com --admin-name "Your Name"   # asks for a password
 uv run cedesk seed-demo               # optional: a demo workspace (acme-store) with agents and tickets
-uv run cedesk serve --reload          # API on http://127.0.0.1:8100, docs at /docs
+uv run cedesk serve --reload          # API on http://127.0.0.1:8100, Swagger at /api/docs
 cd frontend && cp .env.example .env.local && npm install && npm run dev   # web app on :3000
 ```
 

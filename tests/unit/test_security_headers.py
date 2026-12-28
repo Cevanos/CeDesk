@@ -33,10 +33,16 @@ def test_hsts_only_over_https() -> None:
 
 def test_the_docs_page_keeps_working() -> None:
     with _client() as client:
-        r = client.get("/docs")
+        r = client.get("/api/docs")
     assert r.status_code == 200
     assert "Content-Security-Policy" not in r.headers  # it loads its own scripts
     assert r.headers["X-Frame-Options"] == "DENY"
+    assert "swagger-ui" in r.text and "/openapi.json" in r.text
+
+
+def test_the_help_articles_address_is_left_to_the_web_app() -> None:
+    with _client() as client:
+        assert client.get("/docs").status_code == 404
 
 
 def test_a_routes_own_csp_is_kept() -> None:
