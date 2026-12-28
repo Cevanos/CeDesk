@@ -1,6 +1,6 @@
 "use client";
 
-import { KeyRound, Plus, Trash2 } from "lucide-react";
+import { KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -17,8 +17,15 @@ import {
 } from "@/components/ui/primitives";
 import { SecretDialog } from "@/components/workspace/api-keys-secret-dialog";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
-import { useApiKeys, useCreateApiKey, useRevokeApiKey, useTeams } from "@/hooks/use-workspace";
-import type { ApiKeyAccess } from "@/hooks/workspace/api-keys";
+import { useMe } from "@/hooks/use-auth";
+import {
+  useApiKeys,
+  useCreateApiKey,
+  useRevokeApiKey,
+  useRotateApiKey,
+  useTeams,
+} from "@/hooks/use-workspace";
+import type { ApiKeyAccess, ApiKeyRow } from "@/hooks/workspace/api-keys";
 import { ApiError } from "@/lib/api/client";
 import { bind, bindSelect, fieldError, useFormik, yup } from "@/lib/forms";
 
@@ -29,7 +36,35 @@ const keySchema = yup.object({
     .required("Name the key so you can tell it apart later")
     .max(80, "Use at most 80 characters"),
   access: yup.string().required("Choose what this key can do"),
+  expires: yup.string().required("Choose when the key stops working"),
 });
+
+/** Values are days; "never" sends no `expires_in_days`. */
+const EXPIRES: { value: string; label: string }[] = [
+  { value: "30", label: "30 days" },
+  { value: "90", label: "90 days" },
+  { value: "365", label: "1 year" },
+  { value: "never", label: "Never" },
+];
+const expiresInDays = (v: string) => (v === "never" || v === "keep" ? undefined : Number(v));
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+type Expiry =
+  | { kind: "none" }
+  | { kind: "expired"; date: string | null }
+  | { kind: "soon"; days: number }
+  | { kind: "later"; date: string | null };
+
+/** Expired is worked out from the date: the server keeps `revoked_at` null for it. */
+function expiryOf(k: ApiKeyRow, now: number): Expiry {
+  if (!k.expires_at) return { kind: "none" };
+  const t = new Date(k.expires_at).getTime();
+  if (Number.isNaN(t)) return { kind: "none" };
+  if (t <= now) return { kind: "expired", date: when(k.expires_at) };
+  const days = Math.ceil((t - now) / DAY_MS);
+  return days <= 7 ? { kind: "soon", days } : { kind: "later", date: when(k.expires_at) };
+}
 
 const ACCESS: { value: ApiKeyAccess; label: string; help: string }[] = [
   { value: "read", label: "Read only", help: "Can only read (GET)." },
@@ -65,6 +100,9 @@ export function ApiKeysView() {
   const teamName = (id: string) => teams.data?.find((t) => t.id === id)?.name ?? id;
   const [creating, setCreating] = useState(false);
   const [shown, setShown] = useState<string | null>(null);
+  const [rotating, setRotating] = useState<ApiKeyRow | null>(null);
+  const meId = useMe().data?.id;
+  const [now] = useState(() => Date.now());
 
   return (
     <div>
@@ -97,6 +135,9 @@ export function ApiKeysView() {
               const revokedOn = when(k.revoked_at);
               const isRevoked = !!k.revoked_at;
               const access = accessLabel(k.access);
+              const expiry = expiryOf(k, now);
+              const isExpired = !isRevoked && expiry.kind === "expired";
+              const canRotate = !isRevoked && !!meId && k.created_by === meId;
               return (
                 <li
                   key={k.id}
@@ -120,6 +161,11 @@ export function ApiKeysView() {
                           Revoked
                         </span>
                       )}
+                      {isExpired && (
+                        <span className="ml-2 rounded-full bg-danger-soft px-2 py-0.5 text-xs font-medium text-danger">
+                          Expired
+                        </span>
+                      )}
                     </div>
                     <div className="mt-0.5 text-xs text-muted-foreground">
                       {hint && <span className="font-mono">{hint}</span>}
@@ -135,6 +181,7 @@ export function ApiKeysView() {
                       )}
                       {" · "}
                       {used ? `Last used ${used}` : "Never used"}
+                      {!isRevoked && <ExpiryText expiry={expiry} />}
                       {isRevoked && (
                         <span>
                           {" · "}Revoked{revokedOn ? ` ${revokedOn}` : ""}
@@ -143,6 +190,11 @@ export function ApiKeysView() {
                       )}
                     </div>
                   </div>
+                  {canRotate && (
+                    <Button size="sm" variant="ghost" onClick={() => setRotating(k)}>
+                      <RefreshCw className="size-3.5" /> Rotate
+                    </Button>
+                  )}
                   {!isRevoked && (
                     <Button
                       size="sm"
@@ -185,6 +237,19 @@ export function ApiKeysView() {
           />
         )}
       </Dialog>
+      <Dialog open={rotating !== null} onClose={() => setRotating(null)} title="Rotate this key?">
+        {rotating && (
+          <RotateForm
+            apiKey={rotating}
+            onClose={() => setRotating(null)}
+            onGone={() => void keys.refetch()}
+            onRotated={(secret) => {
+              setRotating(null);
+              setShown(secret);
+            }}
+          />
+        )}
+      </Dialog>
       <SecretDialog
         title="Your new API key"
         noun="API key"
@@ -208,7 +273,7 @@ function KeyForm({
   const teams = useTeams();
   const [teamIds, setTeamIds] = useState<string[]>([]);
   const form = useFormik({
-    initialValues: { name: "", access: "" as ApiKeyAccess | "" },
+    initialValues: { name: "", access: "" as ApiKeyAccess | "", expires: "90" },
     validationSchema: keySchema,
     onSubmit: (v) => {
       setSrv({});
@@ -218,6 +283,10 @@ function KeyForm({
           access: v.access as ApiKeyAccess,
           // None ticked means every team. Only AI agent keys may carry teams (else 422).
           ...(v.access === "ai_agent" ? { team_ids: teamIds } : {}),
+          // "Never" leaves the field out: the key works until it is revoked.
+          ...(expiresInDays(v.expires) !== undefined
+            ? { expires_in_days: expiresInDays(v.expires) }
+            : {}),
         },
         {
           onSuccess: (r) => {
@@ -263,6 +332,19 @@ function KeyForm({
           ]}
         />
       </Field>
+      <Field
+        label="Expires"
+        htmlFor="ak-expires"
+        error={fieldError(form, "expires") ?? srv.expires_in_days}
+        hint="The key stops working after this. You can rotate it before then."
+      >
+        <Select
+          id="ak-expires"
+          {...bindSelect(form, "expires")}
+          searchable={false}
+          options={EXPIRES}
+        />
+      </Field>
       {access === "ai_agent" && (
         <fieldset className="space-y-1.5">
           <legend className="text-[13px] font-medium text-foreground-2">Teams</legend>
@@ -300,6 +382,112 @@ function KeyForm({
         </Button>
         <Button type="submit" loading={create.isPending}>
           Make key
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ExpiryText({ expiry }: { expiry: Expiry }) {
+  switch (expiry.kind) {
+    case "none":
+      return <span>{" · "}No end date</span>;
+    case "expired":
+      return <span>{` · Expired${expiry.date ? ` ${expiry.date}` : ""}`}</span>;
+    case "soon":
+      return (
+        <span>
+          {" · "}
+          <span className="font-medium text-warning">
+            Expires in {expiry.days} {expiry.days === 1 ? "day" : "days"}
+          </span>
+        </span>
+      );
+    case "later":
+      return <span>{` · Expires${expiry.date ? ` ${expiry.date}` : " later"}`}</span>;
+  }
+}
+
+function RotateForm({
+  apiKey,
+  onClose,
+  onGone,
+  onRotated,
+}: {
+  apiKey: ApiKeyRow;
+  onClose: () => void;
+  /** The key was deleted or revoked meanwhile: reload the list. */
+  onGone: () => void;
+  onRotated: (secret: string) => void;
+}) {
+  const rotate = useRotateApiKey();
+  const [error, setError] = useState<string | null>(null);
+  // Read when the dialog opens: a key can expire while the list is on screen.
+  const [expired] = useState(() => expiryOf(apiKey, Date.now()).kind === "expired");
+  // An expired key needs a new end date, so "keep" is not offered for it.
+  const options = [
+    ...(expired
+      ? []
+      : [
+          { value: "keep", label: apiKey.expires_at ? "Keep the current end date" : "No end date" },
+        ]),
+    ...EXPIRES.filter((x) => x.value !== "never"),
+  ];
+  const [expires, setExpires] = useState(expired ? "90" : "keep");
+
+  const submit = () => {
+    if (rotate.isPending) return;
+    setError(null);
+    rotate.mutate(
+      { id: apiKey.id, expires_in_days: expiresInDays(expires) },
+      {
+        onSuccess: (r) => {
+          const secret = r.key ?? r.token ?? r.secret;
+          if (secret) onRotated(secret);
+          else {
+            toast.success("API key rotated");
+            onClose();
+          }
+        },
+        onError: (e) => {
+          if (e instanceof ApiError) {
+            if (e.status === 404 || e.status === 409) onGone();
+            setError(e.fieldMessage("expires_in_days") ?? e.userMessage);
+          } else setError("Couldn't rotate the key.");
+        },
+      },
+    );
+  };
+
+  return (
+    <form
+      noValidate
+      className="space-y-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <p className="text-sm">
+        “{apiKey.name || "This key"}” gets a new secret. The old one stops working at once, so
+        anything using it must be updated.
+      </p>
+      <Field label="Expires" htmlFor="ak-rotate-expires">
+        <Select
+          id="ak-rotate-expires"
+          searchable={false}
+          value={expires}
+          onChange={(e) => setExpires(e.target.value)}
+          options={options}
+        />
+      </Field>
+      <FormError message={error ?? undefined} />
+      <div className="flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button type="submit" loading={rotate.isPending} disabled={rotate.isPending}>
+          Rotate
         </Button>
       </div>
     </form>
