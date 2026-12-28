@@ -3,6 +3,21 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-28: Files on the public web form (additive)
+
+**Migration 0138** (`hd_portal_settings.web_form_files`, **off** by default). No file can be
+sent on this form until an Admin turns it on.
+
+- `GET/PUT /portal-settings` gain `web_form_files`. A PUT without it keeps the saved value.
+- `POST public/{workspace}/form/with-files`: the web form as `multipart/form-data`, with up
+  to 5 `files` (10 MB each, 20 MB together). Images, PDF, text, CSV, log and Office files
+  only, and the content must match the name. A workspace takes at most 60 files or 100 MB
+  an hour this way.
+- `GET public/{workspace}/form` also returns `files`: whether they can be attached
+  (`web_form_files`), the limits and the allowed extensions.
+- The portal's form with files is read by a stricter multipart parser: a body without its
+  closing boundary is now refused (422).
+
 ## 2026-12-28: Swagger moved to `/api/docs`
 
 The interactive API docs are at `/api/docs`. `/docs` on a server is now the help articles.

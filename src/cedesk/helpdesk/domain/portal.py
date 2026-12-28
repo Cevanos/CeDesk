@@ -278,3 +278,66 @@ def check_files(
     if total > FILES_TOTAL_MAX:
         return f"Files can be at most {FILES_TOTAL_MAX // (1024 * 1024)} MB together."
     return None
+
+
+# Files sent with the public web form. Anyone on the internet can post there, so only these
+# types are taken (not the portal's block list), the content must be what the name says, and
+# the workspace has an hourly budget for all of them together.
+
+PUBLIC_FILES_PER_HOUR = 60
+PUBLIC_BYTES_PER_HOUR = 100 * 1024 * 1024
+
+_ZIP = b"PK\x03\x04"
+_OOXML = "application/vnd.openxmlformats-officedocument."
+# extension: (the type it is stored as, how its content must start; () means plain text)
+PUBLIC_FILE_TYPES: dict[str, tuple[str, tuple[bytes, ...]]] = {
+    "png": ("image/png", (b"\x89PNG\r\n\x1a\n",)),
+    "jpg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    "jpeg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    "gif": ("image/gif", (b"GIF87a", b"GIF89a")),
+    "webp": ("image/webp", (b"RIFF",)),
+    "pdf": ("application/pdf", (b"%PDF-",)),
+    "txt": ("text/plain", ()),
+    "log": ("text/plain", ()),
+    "csv": ("text/csv", ()),
+    "docx": (_OOXML + "wordprocessingml.document", (_ZIP,)),
+    "xlsx": (_OOXML + "spreadsheetml.sheet", (_ZIP,)),
+    "pptx": (_OOXML + "presentationml.presentation", (_ZIP,)),
+}
+
+
+def _extension(name: str) -> str:
+    shown = file_rules.clean_name(name).rstrip(". ")
+    return shown.rpartition(".")[2].lower() if "." in shown else ""
+
+
+def _is_what_it_says(extension: str, data: bytes) -> bool:
+    starts = PUBLIC_FILE_TYPES[extension][1]
+    if not starts:
+        return b"\x00" not in data
+    if extension == "webp" and data[8:12] != b"WEBP":
+        return False
+    return data.startswith(starts)
+
+
+def check_public_files(
+    files: Sequence[file_rules.ReceivedFile], max_file_bytes: int = FILE_MAX_BYTES
+) -> str | None:
+    """What is wrong with the files sent with the public web form; None when they are fine."""
+    problem = check_files(files, max_file_bytes)
+    if problem is not None:
+        return problem
+    for file in files:
+        name = file_rules.clean_name(file.name)
+        extension = _extension(file.name)
+        if extension not in PUBLIC_FILE_TYPES:
+            return f"{name} can't be attached. Use an image, PDF, text or Office file."
+        if not _is_what_it_says(extension, file.data):
+            return f"{name} can't be attached: its content doesn't match its file type."
+    return None
+
+
+def public_file(file: file_rules.ReceivedFile) -> file_rules.ReceivedFile:
+    """A checked file with its type taken from its name: the sender's word is not kept."""
+    mime = PUBLIC_FILE_TYPES[_extension(file.name)][0]
+    return file_rules.ReceivedFile(file.name, mime, file.data)

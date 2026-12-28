@@ -1,10 +1,18 @@
 """The rules for a customer's files in the portal and the form they come in (no database)."""
 
-import pytest
+import asyncio
+from uuid import uuid4
 
+import pytest
+from fastapi import Request
+from pydantic import ValidationError
+
+from cedesk.helpdesk.api import multipart
+from cedesk.helpdesk.api.public import FormIn
 from cedesk.helpdesk.domain import portal as rules
 from cedesk.helpdesk.domain import portal_form
 from cedesk.helpdesk.domain.attachments import ReceivedFile
+from cedesk.helpdesk.service.errors import Invalid, TooLarge, TooManyAttempts
 
 BOUNDARY = "XyZ"
 TYPE = f"multipart/form-data; boundary={BOUNDARY}"
@@ -15,10 +23,8 @@ def file(name: str, size: int = 3) -> ReceivedFile:
 
 
 def form(*parts: tuple[str, bytes]) -> bytes:
-    out = b""
-    for head, data in parts:
-        out += f"--{BOUNDARY}\r\n{head}\r\n\r\n".encode() + data + b"\r\n"
-    return out + f"--{BOUNDARY}--\r\n".encode()
+    out = [f"--{BOUNDARY}\r\n{head}\r\n\r\n".encode() + data + b"\r\n" for head, data in parts]
+    return b"".join(out) + f"--{BOUNDARY}--\r\n".encode()
 
 
 def field(name: str) -> str:
@@ -111,3 +117,106 @@ def test_an_unchosen_file_input_is_skipped_and_a_missing_type_is_plain_bytes() -
     )
     got = portal_form.parse(TYPE, body)
     assert [(f.name, f.mime) for f in got.files] == [("raw.bin", "application/octet-stream")]
+
+
+def test_a_cut_off_or_nested_form_is_refused_or_kept_flat() -> None:
+    whole = form((field("body"), b"hi"))
+    with pytest.raises(ValueError, match="can't be read"):
+        portal_form.parse(TYPE, whole[: -len(f"--{BOUNDARY}--\r\n")])
+    with pytest.raises(ValueError, match="too many"):
+        portal_form.parse(TYPE, form(*[(field("f"), b"v")] * 100_000))
+    nested = (
+        'Content-Disposition: form-data; name="files"; filename="a.eml"\r\n'
+        "Content-Type: multipart/mixed; boundary=in"
+    )
+    inner = b"--in\r\n\r\nx\r\n--in--"
+    assert [f.data for f in portal_form.parse(TYPE, form((nested, inner))).files] == [inner]
+
+
+@pytest.mark.parametrize("charset", ["punycode", "nope"])
+def test_the_senders_charset_is_ignored(charset: str) -> None:
+    head = f"{field('body')}\r\nContent-Type: text/plain; charset={charset}"
+    assert portal_form.parse(TYPE, form((head, "é-a".encode()))).fields == {"body": "é-a"}
+
+
+def public(name: str, data: bytes) -> str | None:
+    return rules.check_public_files([ReceivedFile(name, "text/html", data)])
+
+
+def test_the_public_form_takes_listed_types_whose_content_matches() -> None:
+    assert public("a.PNG", b"\x89PNG\r\n\x1a\nx") is None
+    assert public("a.webp", b"RIFF0000WEBPx") is None
+    assert public("a.pdf", b"%PDF-1.4") is None
+    assert public("a.txt", b"hello") is None
+    for name, data in (("a.html", b"<b>"), ("a.svg", b"<svg/>"), ("noext", b"x"), ("a.zip", b"PK")):
+        assert "Use an image" in (public(name, data) or "")
+    for name, data in (("a.png", b"<html>"), ("a.webp", b"RIFF0000WAVE"), ("a.txt", b"a\x00b")):
+        assert "doesn't match" in (public(name, data) or "")
+    assert "isn't allowed" in (public("a.exe", b"MZ") or "")
+
+
+def test_a_public_file_is_stored_with_the_type_of_its_name() -> None:
+    assert rules.public_file(ReceivedFile("a.Pdf. ", "text/html", b"x")).mime == "application/pdf"
+
+
+def test_upload_slots_are_limited_and_given_back() -> None:
+    slots = multipart.UploadSlots(total=2)
+    ws, other = uuid4(), uuid4()
+    with slots.hold("a", ws):
+        for _ in range(2):  # the same address again, refused without losing its slot
+            with pytest.raises(TooManyAttempts), slots.hold("a", ws):
+                pass
+        with slots.hold("b", other), pytest.raises(TooManyAttempts), slots.hold("c", other):
+            pass
+    with pytest.raises(RuntimeError), slots.hold("a", ws):
+        raise RuntimeError
+    with slots.hold("a", ws), slots.hold("c", other):
+        pass
+
+
+def test_one_workspace_cannot_take_every_upload_slot() -> None:
+    slots = multipart.UploadSlots()
+    ws = uuid4()
+    with slots.hold("a", ws), slots.hold("b", ws):
+        with pytest.raises(TooManyAttempts), slots.hold("c", ws):
+            pass
+        with slots.hold("c", uuid4()):
+            pass
+
+
+def upload_request(*chunks: bytes, stall: bool = False) -> Request:
+    left = list(chunks)
+
+    async def receive() -> dict[str, object]:
+        if not left and stall:
+            await asyncio.sleep(60)
+        body = left.pop(0) if left else b""
+        return {"type": "http.request", "body": body, "more_body": bool(left) or stall}
+
+    headers = [(b"content-type", TYPE.encode())]
+    return Request({"type": "http", "method": "POST", "headers": headers}, receive)
+
+
+async def test_a_form_body_is_cut_off_at_the_cap_and_at_the_deadline() -> None:
+    got = await multipart.read_form(upload_request(form((field("body"), b"hi"))), seconds=5)
+    assert got.fields == {"body": "hi"}
+    with pytest.raises(TooLarge):
+        await multipart.read_form(upload_request(b"x" * rules.FORM_MAX_BYTES, b"x"))
+    with pytest.raises(Invalid, match="too long"):
+        await multipart.read_form(upload_request(b"x", stall=True), seconds=0.05)
+
+
+async def test_a_sender_that_stops_is_cut_off_before_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(multipart, "PUBLIC_GRACE_SECONDS", 0.05)
+    with pytest.raises(Invalid, match="too long"):
+        async with asyncio.timeout(5):
+            await multipart.read_form(upload_request(b"x", stall=True), seconds=60)
+
+
+@pytest.mark.parametrize("bad", ["a\x00", "\ud800"])
+def test_the_web_form_refuses_text_that_cannot_be_saved(bad: str) -> None:
+    for more in ({"message": bad}, {"fields": {"order_id": bad}}, {"fields": {bad: "x"}}):
+        with pytest.raises(ValidationError):
+            FormIn.model_validate({"email": "a@b.co", "message": "Hello", **more})

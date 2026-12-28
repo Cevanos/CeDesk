@@ -2,7 +2,9 @@
 ticket like any other channel, replies go out by email, and the spam guards (honeypot,
 per IP, per email) hold."""
 
+import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -11,6 +13,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
 from cedesk.db import workspace_session
+from cedesk.helpdesk.domain import portal as rules
 from cedesk.main import create_app
 from cedesk.settings import Settings
 from tests.db.helpers import Sm, bearer, new_workspace, ok, sign_in
@@ -28,12 +31,15 @@ def app_client(sm: Sm, **settings: Any) -> AsyncClient:
 
 
 @pytest.fixture
-async def client(app_sessionmaker: Sm) -> AsyncIterator[AsyncClient]:
-    async with app_client(app_sessionmaker, form_limit=1000) as c:
+async def client(app_sessionmaker: Sm, tmp_path: Path) -> AsyncIterator[AsyncClient]:
+    files = str(tmp_path / "files")
+    async with app_client(app_sessionmaker, form_limit=1000, storage_local_path=files) as c:
         yield c
 
 
-async def desk(client: AsyncClient, sm: Sm, *, form: bool = True) -> dict[str, Any]:
+async def desk(
+    client: AsyncClient, sm: Sm, *, form: bool = True, files: bool = True
+) -> dict[str, Any]:
     slug = await new_workspace(sm)
     token = await sign_in(client, slug, "admin@example.com")
     admin = bearer(token)
@@ -43,7 +49,8 @@ async def desk(client: AsyncClient, sm: Sm, *, form: bool = True) -> dict[str, A
                                   json={"name": "Refund", "fields": REFUND}), 201)  # fmt: skip
     if form:
         ok(await client.put("/api/v1/portal-settings", headers=admin,
-                            json={"allowed_domains": [], "web_form": True}))  # fmt: skip
+                            json={"allowed_domains": [], "web_form": True,
+                                  "web_form_files": files}))  # fmt: skip
     return {"slug": slug, "admin": admin, "ws": UUID(token.split(".")[0]),
             "refund": refund["id"], "url": f"/api/v1/public/{slug}/form"}  # fmt: skip
 
@@ -194,3 +201,112 @@ async def test_a_card_number_cut_by_the_subject_is_still_removed(
     assert "1 card number removed from the customer's message" in [
         m["body"] for m in seen["messages"]
     ]
+
+
+PDF = b"%PDF-1.4 receipt"
+
+
+async def send(
+    client: AsyncClient, w: dict[str, Any], files: list[tuple[str, bytes]], **more: str
+) -> Any:
+    data = {"email": "priya@example.org", "message": "See the receipt", **more}
+    parts = [("files", (name, body, "text/html")) for name, body in files]
+    return await client.post(f"{w['url']}/with-files", data=data, files=parts)
+
+
+async def test_a_form_post_with_files(
+    client: AsyncClient, app_sessionmaker: Sm, tmp_path: Path
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    offered = ok(await client.get(w["url"]))["files"]
+    assert offered["enabled"] and "pdf" in offered["allowed_extensions"]
+
+    r = await send(client, w, [("receipt.pdf", PDF)], type_id=w["refund"],
+                   fields=json.dumps({"order_id": "A-1"}))  # fmt: skip
+    assert r.status_code == 202, r.text
+    [t] = await web_tickets(app_sessionmaker, w)
+    seen = ok(await client.get(f"{T}/{t['id']}", headers=w["admin"]))
+    assert seen["source"] == "web_form" and seen["fields"] == {"order_id": "A-1"}
+    listed = ok(await client.get(f"{T}/{t['id']}/attachments", headers=w["admin"]))
+    [f] = listed["attachments"]
+    assert (f["name"], f["size"], f["mime"]) == ("receipt.pdf", len(PDF), "application/pdf")
+
+
+async def test_a_refused_file_post_saves_nothing(
+    client: AsyncClient,
+    app_sessionmaker: Sm,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    for files, more in (
+        ([("page.html", b"<b>")], {}),
+        ([("fake.png", b"<html>")], {}),
+        ([("a.pdf", PDF)] * 6, {}),
+        ([("a.pdf", PDF)], {"email": "nope"}),
+        ([("a.pdf", PDF)], {"fields": "[" * 30_000}),
+        ([("a.pdf", PDF)], {"fields": "[1]"}),
+    ):
+        r = await send(client, w, files, **more)
+        assert r.status_code == 422, (files, more, r.text)
+
+    bot = await send(client, w, [("a.pdf", PDF)], website="http://spam.example")
+    assert bot.status_code == 202
+
+    monkeypatch.setattr(rules, "PUBLIC_FILES_PER_HOUR", 0)
+    assert (await send(client, w, [("a.pdf", PDF)])).status_code == 429
+    monkeypatch.undo()
+
+    ok(await client.put("/api/v1/portal-settings", headers=w["admin"],
+                        json={"allowed_domains": [], "web_form": True,
+                              "web_form_files": False}))  # fmt: skip
+    assert ok(await client.get(w["url"]))["files"]["enabled"] is False
+    assert (await send(client, w, [("a.pdf", PDF)])).status_code == 403
+
+    assert await web_tickets(app_sessionmaker, w) == []
+    assert [p for p in (tmp_path / "files").rglob("*") if p.is_file()] == []
+
+
+async def test_the_hourly_file_budget_counts_earlier_posts(
+    client: AsyncClient, app_sessionmaker: Sm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    monkeypatch.setattr(rules, "PUBLIC_FILES_PER_HOUR", 1)
+    assert (await send(client, w, [("a.pdf", PDF)])).status_code == 202
+    other = await send(client, w, [("b.pdf", PDF)], email="ravi@example.org")
+    assert other.status_code == 429
+    assert len(await web_tickets(app_sessionmaker, w)) == 1
+
+    # A file saved long after its ticket (an emailed or portal reply) is not counted.
+    async with workspace_session(app_sessionmaker, w["ws"]) as s:
+        await s.execute(text("UPDATE hd_ticket SET created_at = created_at - interval '1 hour'"))
+    again = await send(client, w, [("b.pdf", PDF)], email="ravi@example.org")
+    assert again.status_code == 202
+
+
+async def test_files_are_off_until_the_admin_turns_them_on(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker, files=False)
+    assert ok(await client.get(w["url"]))["files"]["enabled"] is False
+    assert (await send(client, w, [("a.pdf", PDF)])).status_code == 403
+
+
+async def test_a_nul_character_is_refused_not_an_error(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    for more in ({"name": "a\x00"}, {"message": "a\x00"}):
+        body = {"email": "ravi@example.org", "message": "Hello", **more}
+        assert (await client.post(w["url"], json=body)).status_code == 422, more
+        assert (await send(client, w, [("a.pdf", PDF)], **more)).status_code == 422, more
+    assert await web_tickets(app_sessionmaker, w) == []
+
+
+async def test_saving_the_settings_without_the_files_switch_keeps_it(
+    client: AsyncClient, app_sessionmaker: Sm
+) -> None:
+    w = await desk(client, app_sessionmaker)
+    older = {"allowed_domains": [], "web_form": True}
+    saved = ok(await client.put("/api/v1/portal-settings", headers=w["admin"], json=older))
+    assert saved["web_form_files"] is True

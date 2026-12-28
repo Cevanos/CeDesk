@@ -17817,6 +17817,98 @@
         }
       }
     },
+    "/api/v1/public/{workspace}/form/with-files": {
+      "post": {
+        "tags": [
+          "public"
+        ],
+        "summary": "Send the web form with files (no sign-in)",
+        "description": "As `POST /public/{workspace}/form`, as a form (`multipart/form-data`), with files in `files`. The limits and the allowed types are in `files` of the GET. Nothing is saved when a file is refused. The workspace also takes at most 60 files or 100 MB an hour this way. The body must arrive within 60 seconds, and after the first 10 at 50 KB a second or more on average.",
+        "operationId": "send_form_with_files_api_v1_public__workspace__form_with_files_post",
+        "parameters": [
+          {
+            "name": "workspace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Workspace"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormReceivedOut"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown workspace, or its web form is off"
+          },
+          "403": {
+            "description": "The workspace doesn't take files on this form"
+          },
+          "413": {
+            "description": "The form is over the size limit"
+          },
+          "422": {
+            "description": "Bad email, empty message, or a file or field is not accepted"
+          },
+          "429": {
+            "description": "Too many posts, uploads or files; see Retry-After"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "type_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "fields": {
+                    "type": "string",
+                    "description": "A JSON object, by field key."
+                  },
+                  "website": {
+                    "type": "string",
+                    "description": "Honeypot: send it empty."
+                  },
+                  "files": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "binary"
+                    }
+                  }
+                },
+                "required": [
+                  "email",
+                  "message"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/public/{workspace}/articles": {
       "get": {
         "tags": [
@@ -41356,6 +41448,45 @@
         ],
         "title": "ForgotPasswordBody"
       },
+      "FormFilesOut": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Files can be attached (Settings > Portal)."
+          },
+          "max_files": {
+            "type": "integer",
+            "title": "Max Files"
+          },
+          "max_file_bytes": {
+            "type": "integer",
+            "title": "Max File Bytes"
+          },
+          "max_total_bytes": {
+            "type": "integer",
+            "title": "Max Total Bytes",
+            "description": "All the files of one message together."
+          },
+          "allowed_extensions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Allowed Extensions",
+            "description": "Only these file types are taken."
+          }
+        },
+        "type": "object",
+        "required": [
+          "enabled",
+          "max_files",
+          "max_file_bytes",
+          "max_total_bytes",
+          "allowed_extensions"
+        ],
+        "title": "FormFilesOut"
+      },
       "FormIn": {
         "properties": {
           "name": {
@@ -41440,12 +41571,16 @@
             "type": "array",
             "title": "Types",
             "description": "Show a type picker when there are any."
+          },
+          "files": {
+            "$ref": "#/components/schemas/FormFilesOut"
           }
         },
         "type": "object",
         "required": [
           "workspace_name",
-          "types"
+          "types",
+          "files"
         ],
         "title": "FormOut"
       },
@@ -47639,6 +47774,18 @@
             ],
             "title": "Customer Files",
             "description": "Customers can attach files to a reply or a new ticket. Off: such requests are refused (403). Not sent (or null): kept as it is (on for a new workspace)."
+          },
+          "web_form_files": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Web Form Files",
+            "description": "People can attach files to the public contact form without signing in. Not sent (or null): kept as it is (off for a new workspace)."
           }
         },
         "additionalProperties": false,
@@ -47675,6 +47822,11 @@
             "title": "Customer Files",
             "description": "Customers can attach files in the portal."
           },
+          "web_form_files": {
+            "type": "boolean",
+            "title": "Web Form Files",
+            "description": "The public contact form takes files."
+          },
           "updated_at": {
             "anyOf": [
               {
@@ -47706,6 +47858,7 @@
           "web_form",
           "show_owner",
           "customer_files",
+          "web_form_files",
           "updated_at",
           "updated_by_name"
         ],
