@@ -1,0 +1,84 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Triage with your own AI key · CeDesk Docs</title>
+<meta name="robots" content="noindex"><style>
+:root{--brand:#6C55F6;--ink:#0B1B36;--mute:#4B5563;--line:#E5E7EB;--tint:#F5F3FF;--bg:#F6F8FB}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
+font:16px/1.65 "Instrument Sans",Inter,system-ui,sans-serif}
+a{color:var(--brand)}a:hover{text-decoration:underline}
+a:focus-visible,input:focus-visible{outline:3px solid var(--brand);outline-offset:2px;border-radius:4px}
+.skip{position:absolute;left:-9999px}.skip:focus{left:0;background:var(--brand);color:#fff;padding:10px}
+header{background:#fff;border-bottom:1px solid var(--line)}
+.bar{max-width:1200px;margin:0 auto;padding:14px 24px;display:flex;flex-wrap:wrap;gap:20px;align-items:center}
+.logo{font-weight:700;font-size:18px;color:var(--ink);text-decoration:none}.logo b{color:var(--brand)}
+.bar nav{margin-left:auto;display:flex;gap:20px}.bar nav a{color:var(--mute);text-decoration:none}
+.wrap{max-width:1200px;margin:0 auto;padding:32px 24px 64px;display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start}
+aside{flex:1 1 220px;max-width:260px;font-size:14px;display:flex;flex-direction:column;gap:2px}
+aside a{padding:6px 10px;border-radius:6px;color:#374151;text-decoration:none}
+aside a.on{background:var(--tint);color:#3B2A9E;font-weight:600}
+main{flex:999 1 560px;min-width:0;max-width:760px;background:#fff;border:1px solid var(--line);
+border-radius:12px;padding:32px}
+h1{margin:0 0 8px;font-size:34px;line-height:1.2}h2{font-size:24px;margin:32px 0 8px}
+.meta{color:var(--mute);font-size:14px;margin-bottom:16px}
+table{width:100%;border-collapse:collapse;font-size:15px;display:block;overflow-x:auto}
+th,td{padding:10px 14px;text-align:left;border:1px solid var(--line)}th{background:#F9FAFB}
+blockquote{margin:16px 0;padding:12px 16px;border-left:4px solid var(--brand);background:var(--tint);border-radius:8px}
+blockquote p{margin:0}code{font:14px "JetBrains Mono",monospace;background:#F3F4F6;padding:1px 6px;border-radius:4px}
+pre{background:#0B1B36;color:#E5E7EB;padding:16px;border-radius:10px;overflow-x:auto}pre code{background:none;padding:0}
+img{max-width:100%}.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:20px}
+.card{display:block;padding:20px;border:1px solid var(--line);border-radius:12px;background:#fff;
+color:var(--ink);text-decoration:none}.card small{color:var(--mute)}
+.draft{background:#FEF3C7;color:#92400E;padding:2px 8px;border-radius:6px;font-size:12px}
+@media (max-width:900px){aside{max-width:none;flex-basis:100%;order:2}main{order:1;flex-basis:100%;padding:20px}
+h1{font-size:28px}}
+
+.op{border:1px solid var(--line);border-radius:12px;margin:24px 0;padding:20px;background:#fff}
+.op h3{margin:0 0 6px;font-size:18px}.route{font:14px "JetBrains Mono",monospace;word-break:break-all}
+.verb{display:inline-block;min-width:58px;text-align:center;padding:2px 8px;border-radius:6px;color:#fff;
+font:700 12px "JetBrains Mono",monospace;margin-right:8px}
+.get{background:#0E7490}.post{background:#15803D}.put{background:#B45309}.patch{background:#7C3AED}.delete{background:#B91C1C}
+.op h4{margin:18px 0 6px;font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute)}
+.op table{font-size:14px}.op td:first-child{font:13px "JetBrains Mono",monospace;white-space:nowrap}
+.op pre{font-size:13px}.req{color:#B91C1C;font-size:12px}
+</style></head><body><a class="skip" href="#content">Skip to content</a>
+<header><div class="bar"><a class="logo" href="../index.html">CeDesk Docs</a>
+<nav><a href="../index.html">User guide</a><a href="../glossary.html">Glossary</a><a href="../api/index.html">API reference</a></nav></div></header>
+<div class="wrap"><aside aria-label='Topics'><a class="" href="../getting-started/index.html">Getting started</a><a class="" href="../working-with-tickets/index.html">Working with tickets</a><a class="" href="../ticket-tools/index.html">Ticket tools</a><a class="" href="../channels/index.html">Channels</a><a class="" href="../customers/index.html">Customers</a><a class="" href="../automation/index.html">Automation</a><a class="on" href="../ai-triage/index.html">AI Triage</a><a class="" href="../campaigns/index.html">Email campaigns</a><a class="" href="../reports/index.html">Reports</a><a class="" href="../security-and-privacy/index.html">Security and privacy</a><a class="" href="../account-and-access/index.html">Account and access</a><a class="" href="../integrations/index.html">Integrations</a><a class="" href="../help-center/index.html">Help center</a><a class="" href="../imports/index.html">Moving to CeDesk</a><a class="" href="../best-practices/index.html">Best practices</a><a class="" href="../how-to/index.html">How-to</a><a class="" href="../developers/index.html">Developer guides</a></aside><main id="content" data-pagefind-body><h1>AI Triage with your own AI key <span class="draft">Draft</span></h1><div class='meta'>Last updated 2026-12-28 · Who: Admins · Plan: Self-hosted CeDesk</div><p>AI Triage reads each new ticket and suggests its intent, priority, team, tags and more. Without Cevanos, you can run it on your own AI provider account: you bring the key, and you pay the provider for what it uses.</p>
+<blockquote><p><strong>Who can do this:</strong> Admins (the <strong>Manage AI</strong> right). <strong>Plan:</strong> self-hosted CeDesk.</p></blockquote>
+<h2 id="how-it-works">How it works</h2>
+<ul><li>CeDesk sends the ticket to the provider you choose, over HTTPS, with your key. Nothing goes through Cevanos.</li><li>Only <strong>AI Triage</strong> runs on your key. Summaries, drafts, Ask AI and the other AI features still need Cevanos.</li><li>If you connect Cevanos later, AI Triage uses Cevanos and your key waits unused.</li><li>Each workspace has its own key. Workspaces never share keys or usage.</li></ul>
+<h2 id="what-is-sent">What is sent to the provider</h2>
+<ul><li>The ticket's subject and recent customer and agent messages, with card numbers and passwords removed first.</li><li>Your lists to choose from: intents, teams, tags, priorities, macros and articles.</li><li>Never internal notes, agents' names or emails, or your key in the text.</li></ul>
+<p>The provider's own terms decide how long it keeps what it receives. Read them before you start.</p>
+<h2 id="get-a-key">Before you start: get a key</h2>
+<p>Pick one provider. CeDesk offers the same models as Cevanos, and there is no default model: you choose one.</p>
+<table><thead><tr><th>Provider</th><th>What you need</th></tr></thead><tbody>
+<tr><td>OpenAI</td><td>An API key from your OpenAI platform account, with billing set up</td></tr>
+<tr><td>Anthropic</td><td>An API key from the Anthropic Console, with credit on the account</td></tr>
+<tr><td>Google Gemini</td><td>An API key from Google AI Studio</td></tr>
+<tr><td>Amazon Bedrock</td><td>An AWS access key ID and secret access key for a user that may call the model (<code>bedrock:InvokeModel</code>, and <code>bedrock:GetFoundationModel</code> or <code>bedrock:GetInferenceProfile</code> for <strong>Test connection</strong>), the AWS region, and access to the model turned on in that region</td></tr>
+</tbody></table>
+<p>Use a key made only for CeDesk, so you can see its costs and turn it off on its own.</p>
+<h2 id="add-your-key">Add your key</h2>
+<ol><li>Go to <strong>Settings › Channels › AI › Triage</strong>. The <strong>AI provider</strong> card is at the top.</li><li>Choose the <strong>Provider</strong>, then the <strong>Model</strong>. For Bedrock, enter the <strong>Region</strong>.</li><li>Paste the key. CeDesk stores it encrypted and never shows it again, only its last 4 characters.</li><li>Set the <strong>Daily limit</strong>: the most AI Triage calls a day (UTC). 500 is the starting value.</li><li>Select <strong>Save</strong>, then <strong>Test connection</strong>. The test sends no ticket text: it only checks that the key may use the model.</li><li>Turn AI Triage on in the same page. <strong>Suggest</strong> is a good start: the AI suggests and agents decide.</li></ol>
+<p><img src="/docs/images/ai-triage/ai-triage-provider.png" alt="The AI provider settings with Google Gemini selected: provider, model, API key and daily limit"></p>
+<p><em><strong>Your own key.</strong> Pick a provider and model.</em></p>
+<h2 id="change-or-remove">Change or remove the key</h2>
+<ul><li><strong>Change</strong> opens the form with the provider, model, region and limit filled in. Leave the key empty to keep the saved one. A different provider needs a new key.</li><li><strong>Remove</strong> forgets the key. AI Triage stops until you add a key again or connect Cevanos.</li></ul>
+<h2 id="daily-limit">The daily limit</h2>
+<ul><li>Every call counts, also one that fails.</li><li>At the limit, new tickets wait and are triaged after midnight UTC. Keyword topics still work meanwhile.</li><li>The card shows today's calls and tokens, and the last 30 days. Tokens are what the provider reported; check your provider's prices for the cost.</li></ul>
+<h2 id="old-tickets">Triage old tickets</h2>
+<ul><li>On your key, the estimate shows <strong>tokens</strong> (from what your recent calls used) and how many <strong>days</strong> it needs.</li><li>A backfill uses at most 80% of your daily limit a day, so new tickets are always triaged first.</li><li>Old tickets are only read: their fields don't change and no rules run.</li></ul>
+<h2 id="similar-tickets">Similar tickets</h2>
+<p>Without Cevanos, the <strong>Similar tickets</strong> panel uses CeDesk's own match, worked out inside CeDesk with no AI call: tickets of the same intent in the last 90 days that share an order number or product, come from the same customer, or share words. Resolved tickets rank higher.</p>
+<h2 id="troubleshooting">When something goes wrong</h2>
+<table><thead><tr><th>What you see</th><th>What to do</th></tr></thead><tbody>
+<tr><td><strong>Test connection</strong> says the key was refused</td><td>Check the key, or make a new one</td></tr>
+<tr><td>Out of credit</td><td>Add credit or billing at your provider</td></tr>
+<tr><td>The model can't be used</td><td>Pick another model, or for Bedrock turn on access to the model in that region</td></tr>
+<tr><td>"The saved key can't be read"</td><td>The server's secret key changed. Enter your key again</td></tr>
+<tr><td>"This model is no longer offered"</td><td>Pick another model</td></tr>
+<tr><td>"The provider can't be reached right now"</td><td>Try again in a few minutes</td></tr>
+<tr><td>AI Triage paused for today</td><td>The daily limit is reached. Raise it, or wait until midnight UTC</td></tr>
+</tbody></table>
+<h2 id="server-owner">For the person who runs the server</h2>
+<p><code>CEDESK_AI_OWN_KEY</code> (default <code>true</code>) turns this feature on or off for the whole server. With it off, the <strong>AI provider</strong> card is hidden and saved keys are never used.</p></main></div></body></html>
