@@ -197,7 +197,9 @@ _SECURITY_HEADERS = {
 }
 _API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 _HSTS = "max-age=31536000; includeSubDomains"
-_DOC_PATHS = ("/docs", "/redoc")
+# Not /docs: on a server that address is the web app's help articles (deploy/Caddyfile).
+SWAGGER_PATH = "/api/docs"
+_DOC_PATHS = (SWAGGER_PATH, "/redoc")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -226,6 +228,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         version="0.1.0",
         description="Help desk backend: tickets, routing, SLA, macros and rules.",
         lifespan=lifespan,
+        docs_url=SWAGGER_PATH,
+        swagger_ui_oauth2_redirect_url=f"{SWAGGER_PATH}/oauth2-redirect",
     )
     app.state.settings = settings
     # The control center (plan #10): the virus scanner it pings, and the migration the
@@ -356,7 +360,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         """Browser protections on every answer (md S: security headers). The API answers
         JSON, files and redirects, never pages, so nothing may frame it, run scripts from it
         or learn where a link came from. A header a route set itself (a file's sandbox CSP)
-        is kept. The interactive docs (/docs, /redoc) load their own scripts, so they get
+        is kept. The interactive docs (/api/docs, /redoc) load their own scripts, so they get
         all but the CSP. HSTS only over https: on plain http browsers ignore it anyway."""
         response: Response = await call_next(request)
         for name, value in _SECURITY_HEADERS.items():
