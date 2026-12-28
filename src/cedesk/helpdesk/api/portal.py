@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
+from cedesk.helpdesk.api import multipart
 from cedesk.helpdesk.api.attachments import file_response
 from cedesk.helpdesk.api.deps import (
     AttemptLimit,
@@ -24,13 +25,12 @@ from cedesk.helpdesk.api.deps import (
 from cedesk.helpdesk.api.schemas import Body, Email
 from cedesk.helpdesk.api.ticket_schemas import CsatOut, FieldDefOut, FieldValue
 from cedesk.helpdesk.domain import portal as rules
-from cedesk.helpdesk.domain import portal_form
 from cedesk.helpdesk.domain.attachments import ReceivedFile
 from cedesk.helpdesk.domain.paging import DEFAULT_LIMIT, MAX_LIMIT
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.service import csat, portal, portal_tickets
 from cedesk.helpdesk.service.attachments import IncomingFiles
-from cedesk.helpdesk.service.errors import Invalid, TooLarge
+from cedesk.helpdesk.service.errors import Invalid
 from cedesk.helpdesk.service.password_reset import Sender
 from cedesk.settings import ScanBackend, Settings
 from cedesk.storage import ObjectStore
@@ -105,6 +105,11 @@ class PortalSettingsIn(Body):
         "requests are refused (403). Not sent (or null): kept as it is (on for a new "
         "workspace).",
     )
+    web_form_files: bool | None = Field(
+        default=None,
+        description="People can attach files to the public contact form without signing in. "
+        "Not sent (or null): kept as it is (off for a new workspace).",
+    )
 
 
 class PortalSettingsOut(BaseModel):
@@ -116,6 +121,7 @@ class PortalSettingsOut(BaseModel):
         "name only."
     )
     customer_files: bool = Field(description="Customers can attach files in the portal.")
+    web_form_files: bool = Field(description="The public contact form takes files.")
     updated_at: datetime | None
     updated_by_name: str | None
 
@@ -189,10 +195,6 @@ async def sign_in(
     )
 
 
-def _file_max(request: Request) -> int:
-    return min(rules.FILE_MAX_BYTES, _settings(request).attachment_max_bytes)
-
-
 @router.get("/portal/me", response_model=PortalMeOut, summary="The signed-in customer")
 async def me(customer: CustomerDep, sm: SessionmakerDep, request: Request) -> PortalMeOut:
     name = await portal.workspace_name(sm, customer)
@@ -203,7 +205,7 @@ async def me(customer: CustomerDep, sm: SessionmakerDep, request: Request) -> Po
         files=PortalFilesOut(
             enabled=await portal.customer_files_enabled(sm, customer),
             max_files=rules.FILES_PER_MESSAGE,
-            max_file_bytes=_file_max(request),
+            max_file_bytes=multipart.file_max(request),
             max_total_bytes=rules.FILES_TOTAL_MAX,
             blocked_extensions=list(rules.BLOCKED_EXTENSIONS),
         ),
@@ -240,6 +242,7 @@ async def save_settings(
     found = await portal.save_settings(
         sm, caller, body.allowed_domains, csat_survey=body.csat_survey, web_form=body.web_form,
         show_owner=body.show_owner, customer_files=body.customer_files,
+        web_form_files=body.web_form_files,
     )  # fmt: skip
     return PortalSettingsOut(**found.__dict__)
 
@@ -430,48 +433,8 @@ async def open_ticket(
     return await _ticket_out(sm, customer, ticket_id)
 
 
-async def _form(request: Request) -> portal_form.PortalForm:
-    """The form's fields and files. Refused as soon as the body passes the cap, so an
-    oversized upload is never held in full."""
-    cap = rules.FORM_MAX_BYTES
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > cap:
-        raise TooLarge("That is too much to send at once. Attach fewer or smaller files.")
-    body = bytearray()
-    async for chunk in request.stream():
-        body += chunk
-        if len(body) > cap:
-            raise TooLarge("That is too much to send at once. Attach fewer or smaller files.")
-    try:
-        return portal_form.parse(request.headers.get("content-type", ""), body)
-    except ValueError as exc:
-        raise Invalid(str(exc)) from exc
-
-
 def _incoming(request: Request, store: ObjectStore, files: list[ReceivedFile]) -> IncomingFiles:
-    return IncomingFiles(store=store, files=files, max_bytes=_file_max(request))
-
-
-_FORM_BODY = {
-    "required": True,
-    "content": {
-        "multipart/form-data": {
-            "schema": {
-                "type": "object",
-                "properties": {
-                    "files": {"type": "array", "items": {"type": "string", "format": "binary"}},
-                },
-            }
-        }
-    },
-}
-
-
-def _form_body(fields: dict[str, Any], required: list[str]) -> dict[str, Any]:
-    schema = dict(_FORM_BODY["content"]["multipart/form-data"]["schema"])  # type: ignore[index]
-    schema["properties"] = {**fields, **schema["properties"]}
-    schema["required"] = required
-    return {"required": True, "content": {"multipart/form-data": {"schema": schema}}}
+    return IncomingFiles(store=store, files=files, max_bytes=multipart.file_max(request))
 
 
 @router.post(
@@ -483,7 +446,7 @@ def _form_body(fields: dict[str, Any], required: list[str]) -> dict[str, Any]:
     "optional `type_id`, `fields` (a JSON object as text) and up to 5 files in `files`. "
     "The limits are in `files` of GET /portal/me. Nothing is saved when a file is refused.",
     openapi_extra={
-        "requestBody": _form_body(
+        "requestBody": multipart.form_body(
             {
                 "message": {"type": "string"},
                 "type_id": {"type": "string", "format": "uuid"},
@@ -502,7 +465,7 @@ def _form_body(fields: dict[str, Any], required: list[str]) -> dict[str, Any]:
 async def open_ticket_with_files(
     request: Request, customer: CustomerDep, sm: SessionmakerDep, store: StoreDep
 ) -> PortalTicketOut:
-    form = await _form(request)
+    form = await multipart.read_form(request)
     raw: dict[str, Any] = {"message": form.fields.get("message", "")}
     if form.fields.get("type_id"):
         raw["type_id"] = form.fields["type_id"]
@@ -565,7 +528,7 @@ async def reply(
     description="As the reply above, as a form (`multipart/form-data`): `body` and up to 5 "
     "files in `files`. The limits are in `files` of GET /portal/me. Nothing is saved when "
     "a file is refused. A reply with files is never treated as a thank-you.",
-    openapi_extra={"requestBody": _form_body({"body": {"type": "string"}}, ["body"])},
+    openapi_extra={"requestBody": multipart.form_body({"body": {"type": "string"}}, ["body"])},
     responses={
         403: {"description": "View-only ticket, or the workspace turned off customer files"},
         404: {"description": "Not found, or not this customer's"},
@@ -581,7 +544,7 @@ async def reply_with_files(
     sm: SessionmakerDep,
     store: StoreDep,
 ) -> PortalTicketOut:
-    form = await _form(request)
+    form = await multipart.read_form(request)
     try:
         body = PortalReplyIn.model_validate({"body": form.fields.get("body", "")})
     except ValidationError:

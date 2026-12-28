@@ -7,8 +7,7 @@ Rotating a key replaces its hash in place and needs no column.
 
 Downgrade: the column goes, so keys that had an end work until they are revoked.
 
-(0136 is used by another change that is not merged yet. When it lands, `down_revision`
-here becomes "0136".)
+(There is no 0136 in this repository.)
 
 Revision ID: 0137
 Revises: 0135

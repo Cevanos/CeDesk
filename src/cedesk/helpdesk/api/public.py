@@ -2,19 +2,39 @@
 help center (P6). The CSAT link routes are in `portal.py`.
 """
 
+import json
+import re
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Response, status
-from pydantic import BaseModel, Field, StringConstraints, computed_field
+from fastapi import APIRouter, Query, Request, Response, status
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    ValidationError,
+    computed_field,
+    model_validator,
+)
 
-from cedesk.helpdesk.api.deps import FormLimit, PublicLimit, SessionmakerDep, VoteLimit
+from cedesk.helpdesk.api import multipart
+from cedesk.helpdesk.api.deps import (
+    FormLimit,
+    PublicLimit,
+    SessionmakerDep,
+    StoreDep,
+    VoteLimit,
+    client_ip,
+)
 from cedesk.helpdesk.api.schemas import Body
 from cedesk.helpdesk.api.ticket_schemas import FieldDefOut, FieldValue
+from cedesk.helpdesk.domain import portal as rules
 from cedesk.helpdesk.domain.paging import DEFAULT_LIMIT, MAX_LIMIT
 from cedesk.helpdesk.domain.portal import FORM_RECEIVED
 from cedesk.helpdesk.service import articles, web_form
+from cedesk.helpdesk.service.attachments import IncomingFiles
+from cedesk.helpdesk.service.errors import Invalid
 
 router = APIRouter(tags=["public"])
 
@@ -25,9 +45,21 @@ class FormTypeOut(BaseModel):
     fields: list[FieldDefOut]
 
 
+class FormFilesOut(BaseModel):
+    enabled: bool = Field(description="Files can be attached (Settings > Portal).")
+    max_files: int
+    max_file_bytes: int
+    max_total_bytes: int = Field(description="All the files of one message together.")
+    allowed_extensions: list[str] = Field(description="Only these file types are taken.")
+
+
 class FormOut(BaseModel):
     workspace_name: str
     types: list[FormTypeOut] = Field(description="Show a type picker when there are any.")
+    files: FormFilesOut
+
+
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")  # NUL, or half of a surrogate pair
 
 
 class FormIn(Body):
@@ -43,6 +75,14 @@ class FormIn(Body):
         description="Honeypot: render it hidden (off-screen, `tabindex=-1`, "
         '`autocomplete="off"`) and always send it empty. Filled in: nothing is made.',
     )
+
+    @model_validator(mode="after")
+    def _storable(self) -> "FormIn":
+        # The database can't store these characters: refused here rather than a 500.
+        sent = [self.name, self.email, self.message, *self.fields, *self.fields.values()]
+        if any(isinstance(v, str) and _UNSTORABLE.search(v) for v in sent):
+            raise ValueError("Text contains a character that can't be saved.")
+        return self
 
 
 class FormReceivedOut(BaseModel):
@@ -60,11 +100,18 @@ _NO_FORM: dict[int | str, dict[str, Any]] = {
     summary="The web form: ticket types and their fields (no sign-in)",
     responses=_NO_FORM,
 )
-async def get_form(workspace: str, sm: SessionmakerDep) -> FormOut:
+async def get_form(workspace: str, request: Request, sm: SessionmakerDep) -> FormOut:
     found = await web_form.form(sm, workspace)
     return FormOut(
         workspace_name=found.workspace_name,
         types=[FormTypeOut(id=t["id"], name=t["name"], fields=t["fields"]) for t in found.types],
+        files=FormFilesOut(
+            enabled=found.files,
+            max_files=rules.FILES_PER_MESSAGE,
+            max_file_bytes=multipart.file_max(request),
+            max_total_bytes=rules.FILES_TOTAL_MAX,
+            allowed_extensions=list(rules.PUBLIC_FILE_TYPES),
+        ),
     )
 
 
@@ -94,6 +141,84 @@ async def send_form(workspace: str, body: FormIn, sm: SessionmakerDep) -> FormRe
         fields=body.fields,
         honeypot=body.website,
     )
+    return FormReceivedOut(message=FORM_RECEIVED)
+
+
+_FIELDS_MAX = 20_000  # characters of the `fields` JSON in a form with files
+
+
+def _form_in(sent: dict[str, str]) -> FormIn:
+    """The form's text parts, under the same rules as the JSON body."""
+    raw: dict[str, Any] = {k: sent[k] for k in ("name", "email", "message", "website") if k in sent}
+    if sent.get("type_id"):
+        raw["type_id"] = sent["type_id"]
+    if fields := sent.get("fields"):
+        try:
+            if len(fields) > _FIELDS_MAX:
+                raise ValueError("too long")
+            raw["fields"] = json.loads(fields)
+        except (ValueError, RecursionError):
+            raise Invalid("`fields` must be a JSON object.") from None
+    try:
+        return FormIn.model_validate(raw)
+    except ValidationError:
+        raise Invalid("The message or its fields are not valid.") from None
+
+
+@router.post(
+    "/public/{workspace}/form/with-files",
+    response_model=FormReceivedOut,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Send the web form with files (no sign-in)",
+    description="As `POST /public/{workspace}/form`, as a form (`multipart/form-data`), with "
+    "files in `files`. The limits and the allowed types are in `files` of the GET. Nothing "
+    "is saved when a file is refused. The workspace also takes at most "
+    f"{rules.PUBLIC_FILES_PER_HOUR} files or "
+    f"{rules.PUBLIC_BYTES_PER_HOUR // (1024 * 1024)} MB an hour this way. The body must "
+    f"arrive within {multipart.PUBLIC_READ_SECONDS} seconds, and after the first "
+    f"{multipart.PUBLIC_GRACE_SECONDS} at {multipart.PUBLIC_MIN_BYTES_PER_SECOND // 1024} KB "
+    "a second or more on average.",
+    openapi_extra={
+        "requestBody": multipart.form_body(
+            {
+                "name": {"type": "string"},
+                "email": {"type": "string"},
+                "message": {"type": "string"},
+                "type_id": {"type": "string", "format": "uuid"},
+                "fields": {"type": "string", "description": "A JSON object, by field key."},
+                "website": {"type": "string", "description": "Honeypot: send it empty."},
+            },
+            ["email", "message"],
+        )
+    },
+    responses={
+        **_NO_FORM,
+        403: {"description": "The workspace doesn't take files on this form"},
+        413: {"description": "The form is over the size limit"},
+        422: {"description": "Bad email, empty message, or a file or field is not accepted"},
+        429: {"description": "Too many posts, uploads or files; see Retry-After"},
+    },
+    dependencies=[FormLimit],
+)
+async def send_form_with_files(
+    workspace: str, request: Request, sm: SessionmakerDep, store: StoreDep
+) -> FormReceivedOut:
+    # Before anything of the body is read.
+    workspace_id = await web_form.check_files_open(sm, workspace)
+    with request.app.state.upload_slots.hold(client_ip(request) or "unknown", workspace_id):
+        form = await multipart.read_form(request, seconds=multipart.PUBLIC_READ_SECONDS)
+        body = _form_in(form.fields)
+        await web_form.submit(
+            sm,
+            workspace,
+            name=body.name,
+            email=body.email,
+            message=body.message,
+            type_id=body.type_id,
+            fields=body.fields,
+            honeypot=body.website,
+            files=IncomingFiles(store, form.files, multipart.file_max(request)),
+        )
     return FormReceivedOut(message=FORM_RECEIVED)
 
 

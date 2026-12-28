@@ -71,6 +71,7 @@ class PortalSettings:
     updated_by_name: str | None
     show_owner: bool = True  # the assignee's first name in the portal (plan #9)
     customer_files: bool = True  # customers may attach files to replies and new tickets
+    web_form_files: bool = False  # the public contact form takes files
 
 
 def _now() -> datetime:
@@ -247,6 +248,7 @@ async def get_settings(sm: Sessionmaker, caller: Caller) -> PortalSettings:
         row["updated_by_name"],
         bool(row["show_owner"]),
         bool(row["customer_files"]),
+        bool(row["web_form_files"]),
     )
 
 
@@ -259,6 +261,7 @@ async def save_settings(
     web_form: bool = False,
     show_owner: bool | None = None,
     customer_files: bool | None = None,
+    web_form_files: bool | None = None,
 ) -> PortalSettings:
     require(caller, Action.settings)
     try:
@@ -271,9 +274,12 @@ async def save_settings(
             show_owner = bool(before["show_owner"]) if before is not None else True
         if customer_files is None:  # not sent: kept (older clients don't send it)
             customer_files = bool(before["customer_files"]) if before is not None else True
+        if web_form_files is None:
+            web_form_files = bool(before["web_form_files"]) if before is not None else False
         await repo.save_settings(
             s, caller.workspace_id, cleaned, csat_survey, web_form, caller.member_id,
             show_owner=show_owner, customer_files=customer_files,
+            web_form_files=web_form_files,
         )  # fmt: skip
         # Customers already signed in with an email the list no longer allows are signed
         # out now (their open live stream ends too), as a new IP list applies at once.
@@ -292,9 +298,17 @@ async def save_settings(
                 "web_form": False,
                 "show_owner": True,
                 "customer_files": True,
+                "web_form_files": False,
             },
             await repo.settings_row(s),
-            fields=("allowed_domains", "csat_survey", "web_form", "show_owner", "customer_files"),
+            fields=(
+                "allowed_domains",
+                "csat_survey",
+                "web_form",
+                "show_owner",
+                "customer_files",
+                "web_form_files",
+            ),
         )
         if changed:
             detail: dict[str, object] = {"changes": changed}

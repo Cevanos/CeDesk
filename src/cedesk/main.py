@@ -111,6 +111,7 @@ from cedesk.helpdesk.api import triage as triage_api
 from cedesk.helpdesk.api import two_factor as two_factor_api
 from cedesk.helpdesk.api import views as views_api
 from cedesk.helpdesk.api import webhooks as webhooks_api
+from cedesk.helpdesk.api.multipart import UploadSlots
 from cedesk.helpdesk.domain import agent as agent_rules
 from cedesk.helpdesk.domain import bulk as bulk_rules
 from cedesk.helpdesk.domain import case_file as case_file_rules
@@ -271,6 +272,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.form_attempts = SlidingWindowLimiter(
         settings.form_limit, settings.form_window_seconds
     )
+    app.state.upload_slots = UploadSlots()
     app.state.vote_attempts = SlidingWindowLimiter(
         settings.vote_limit, settings.vote_window_seconds
     )

@@ -21,6 +21,7 @@ async def settings_row(session: AsyncSession) -> RowMapping | None:
     result = await session.execute(
         text(
             "SELECT s.allowed_domains, s.csat_survey, s.web_form, s.show_owner, s.customer_files, "
+            "s.web_form_files, "
             "s.updated_at, "
             "m.name AS updated_by_name "
             "FROM hd_portal_settings s LEFT JOIN member m ON m.id = s.updated_by"
@@ -38,16 +39,18 @@ async def save_settings(
     member_id: UUID,
     show_owner: bool = True,
     customer_files: bool = True,
+    web_form_files: bool = False,
 ) -> None:
     await session.execute(
         text(
             "INSERT INTO hd_portal_settings (workspace_id, allowed_domains, csat_survey, "
-            "web_form, show_owner, customer_files, updated_by) "
-            "VALUES (:ws, :domains, :csat, :form, :owner, :files, :by) "
+            "web_form, show_owner, customer_files, web_form_files, updated_by) "
+            "VALUES (:ws, :domains, :csat, :form, :owner, :files, :form_files, :by) "
             "ON CONFLICT (workspace_id) DO UPDATE SET "
             "allowed_domains = EXCLUDED.allowed_domains, csat_survey = EXCLUDED.csat_survey, "
             "web_form = EXCLUDED.web_form, show_owner = EXCLUDED.show_owner, "
             "customer_files = EXCLUDED.customer_files, "
+            "web_form_files = EXCLUDED.web_form_files, "
             "updated_by = EXCLUDED.updated_by, "
             "updated_at = now()"
         ),
@@ -58,6 +61,7 @@ async def save_settings(
             "form": web_form,
             "owner": show_owner,
             "files": customer_files,
+            "form_files": web_form_files,
             "by": member_id,
         },
     )
@@ -66,6 +70,13 @@ async def save_settings(
 async def customer_files_on(session: AsyncSession) -> bool:
     result = await session.execute(
         text("SELECT COALESCE((SELECT customer_files FROM hd_portal_settings), true)")
+    )
+    return bool(result.scalar_one())
+
+
+async def web_form_files_on(session: AsyncSession) -> bool:
+    result = await session.execute(
+        text("SELECT COALESCE((SELECT web_form_files FROM hd_portal_settings), false)")
     )
     return bool(result.scalar_one())
 
@@ -406,3 +417,20 @@ async def recent_notice(session: AsyncSession, ticket_id: UUID, since: datetime)
         {"ticket": ticket_id, "since": since},
     )
     return result.first() is not None
+
+
+async def web_form_files_since(session: AsyncSession, since: datetime) -> tuple[int, int]:
+    """How many files, and bytes, came in with new web form tickets since a time (the
+    workspace's budget for uploads with no sign-in). Files sent later, by email or in the
+    portal, don't count: they are saved long after their ticket."""
+    result = await session.execute(
+        text(
+            "SELECT count(*), COALESCE(sum(f.size), 0) FROM hd_attachment f "
+            "JOIN hd_ticket t ON t.workspace_id = f.workspace_id AND t.id = f.ticket_id "
+            "WHERE t.source = 'web_form' AND f.created_at > :since AND f.uploaded_by IS NULL "
+            "AND f.created_at < t.created_at + interval '5 minutes'"
+        ),
+        {"since": since},
+    )
+    count, size = result.one()
+    return int(count), int(size)
