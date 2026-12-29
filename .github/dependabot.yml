@@ -1,0 +1,57 @@
+# Automatic update PRs, kept quiet on purpose: once a month, one grouped PR per part.
+# Nothing is merged by itself. Fixes for known vulnerabilities don't wait for the month
+# (needs "Dependabot security updates" on in the repository's settings).
+version: 2
+updates:
+  # Python libraries (pyproject.toml + uv.lock)
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      python:
+        patterns: ["*"]
+    ignore:
+      # Major versions are moved to on purpose, by hand.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # The web app's packages (frontend/package-lock.json)
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      web:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  # Actions used in .github/workflows (locked by commit)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  # The base images (locked by digest): new digests bring their security fixes
+  - package-ecosystem: "docker"
+    directories: ["/", "/frontend"]
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      docker:
+        patterns: ["*"]
+    ignore:
+      # Stay on Python 3.12 and Node 22 until we move on purpose.
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
