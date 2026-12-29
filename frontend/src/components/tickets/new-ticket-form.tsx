@@ -160,6 +160,8 @@ export function NewTicketForm() {
         },
         onError: (e) => {
           if (e instanceof ApiError && e.status === 422) {
+            // A 422 has no toast of its own, so never leave one unsaid.
+            if (e.details.length === 0) toast.error(e.userMessage);
             for (const d of e.details) {
               const key = d.field.startsWith("contact.")
                 ? d.field.split(".")[1] === "email"

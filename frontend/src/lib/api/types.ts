@@ -453,6 +453,10 @@ export interface EmailAddress {
   dkim_selector?: string | null;
   /** The CeDesk inbox to forward this address to. */
   forward_to?: string | null;
+  /** `true`: email to this address is not taken in yet. Missing on older servers. */
+  needs_proof?: boolean;
+  /** `true`: the forwarding check came back. Campaigns need this. */
+  ownership_proved?: boolean;
   /** Email providers: the address's own choice (null = the workspace default). */
   provider_id?: string | null;
   sends_through?: "server" | "provider" | "microsoft" | (string & {});

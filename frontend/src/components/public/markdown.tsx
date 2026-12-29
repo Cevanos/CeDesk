@@ -15,7 +15,9 @@ const SAFE_LINK = /^(https?:\/\/|mailto:)/i;
 
 function inline(text: string, keyPrefix: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\]]+\]\([^)\s]+\))/g;
+  // Bounded, and no "[" inside a link's text: the time stays in line with the length.
+  const re =
+    /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(\[[^\[\]]{1,500}\]\([^)\s]{1,2000}\))/g;
   let last = 0;
   let n = 0;
   for (const m of text.matchAll(re)) {

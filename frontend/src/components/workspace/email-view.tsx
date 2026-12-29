@@ -18,7 +18,7 @@ import {
   Select,
   Textarea,
 } from "@/components/ui/primitives";
-import { EmailChecks } from "@/components/workspace/email-checks";
+import { EmailChecks, ProofWarning } from "@/components/workspace/email-checks";
 import { EmailProvidersView } from "@/components/workspace/email-providers-view";
 import { FormError, fieldErrors, LoadError } from "@/components/workspace/list-shared";
 import { MicrosoftSection, useMicrosoftReturn } from "@/components/workspace/microsoft-connect";
@@ -163,6 +163,7 @@ function AddressesTab({ providersOn }: { providersOn: boolean }) {
                 >
                   <Trash2 className="size-3.5" /> Delete
                 </Button>
+                <ProofWarning address={a} />
                 {perms.manageSettings && <MicrosoftSection address={a} />}
                 {providersOn && <SendThrough address={a} />}
                 <EmailChecks address={a} />

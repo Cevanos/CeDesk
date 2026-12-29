@@ -117,11 +117,7 @@ export function ImportRules({
     run.mutate(preview, {
       onError: (e) =>
         setError(
-          e instanceof ApiError
-            ? e.status === 413
-              ? "That file is too large (5 MB at most)."
-              : e.userMessage
-            : `Couldn’t read the rules from ${sourceLabel}.`,
+          e instanceof ApiError ? e.userMessage : `Couldn’t read the rules from ${sourceLabel}.`,
         ),
     });
   };

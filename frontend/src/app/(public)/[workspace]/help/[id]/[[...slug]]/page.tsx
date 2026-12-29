@@ -12,13 +12,18 @@ type Props = {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
 
-/** Plain start of a Markdown body, for a description when none was written. */
+/**
+ * Plain start of a Markdown body, for a description when none was written. Only the start is
+ * read, and the link pattern is bounded, so a long body can't hold the server.
+ */
+const BODY_READ = 4000;
 const bodyStart = (body: string) =>
   clip(
     body
+      .slice(0, BODY_READ)
       .replace(/```[\s\S]*?```/g, " ")
       .replace(/[#>*_`]/g, "")
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/\[([^\[\]]{1,500})\]\([^)]{0,2000}\)/g, "$1")
       .replace(/\s+/g, " ")
       .trim(),
     160,
