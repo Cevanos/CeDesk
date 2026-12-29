@@ -28,6 +28,7 @@ import {
   useUpdateMember,
 } from "@/hooks/use-workspace";
 import { ApiError } from "@/lib/api/client";
+import { apiMessage } from "@/lib/api/messages";
 import type { Member, Role } from "@/lib/api/types";
 import { bind, fieldError, useFormik, yup } from "@/lib/forms";
 import { newPassword, passwordError, PASSWORD_HINT } from "@/lib/password";
@@ -215,11 +216,17 @@ function AddMemberDialog({ open, onClose }: { open: boolean; onClose: () => void
         },
         onError: (e) => {
           if (e instanceof ApiError && e.status === 422) {
+            let shown = false;
             for (const d of e.details)
-              if (d.field in addSchema.fields) helpers.setFieldError(d.field, d.message);
+              if (d.field in addSchema.fields) {
+                helpers.setFieldError(d.field, d.message);
+                shown = true;
+              }
             // The workspace's own minimum length comes back without a field.
             const pw = passwordError(e, "password");
             if (pw) helpers.setFieldError("password", pw);
+            // A 422 has no toast of its own, so never leave one unsaid.
+            else if (!shown) toast.error(apiMessage(e));
           }
         },
       });

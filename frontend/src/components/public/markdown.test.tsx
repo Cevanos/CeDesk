@@ -29,6 +29,17 @@ describe("Markdown", () => {
     },
   );
 
+  it("renders a long run of brackets quickly", () => {
+    const started = performance.now();
+    render(<Markdown source={"[".repeat(50_000)} />);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("still renders a normal link", () => {
+    const { container } = render(<Markdown source="See [our page](https://example.com/a?b=1)." />);
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://example.com/a?b=1");
+  });
+
   it("renders headings, lists, emphasis and code", () => {
     render(<Markdown source={"# Title\n\n- one\n- **two**\n\n1. a\n2. b\n\n`x`"} />);
     expect(screen.getByRole("heading", { name: "Title" })).toBeInTheDocument();

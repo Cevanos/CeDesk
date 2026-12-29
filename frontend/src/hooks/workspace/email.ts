@@ -9,6 +9,8 @@ import type { DnsState, EmailAddress, FailedEmail, FailedEvent } from "@/lib/api
 
 /** How long to keep polling for a forwarding check mail to come back. */
 const FORWARDING_WAIT_MS = 120_000;
+/** A check sent again while one is still out starts the wait over. */
+let lastCheckSentAt = 0;
 
 /**
  * The address list. While a forwarding check mail is out (status `waiting`) it re-reads
@@ -30,7 +32,8 @@ export function useEmailAddresses() {
         return false;
       }
       waitingSince.current ??= Date.now();
-      return Date.now() - waitingSince.current < FORWARDING_WAIT_MS ? 5_000 : false;
+      const since = Math.max(waitingSince.current, lastCheckSentAt);
+      return Date.now() - since < FORWARDING_WAIT_MS ? 5_000 : false;
     },
   });
 }
@@ -110,7 +113,10 @@ export function useForwardingCheck() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.post<unknown>(`email-addresses/${id}/forwarding-check`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: queryKeys.emailAddresses.all }),
+    onSuccess: () => {
+      lastCheckSentAt = Date.now();
+      return qc.invalidateQueries({ queryKey: queryKeys.emailAddresses.all });
+    },
   });
 }
 

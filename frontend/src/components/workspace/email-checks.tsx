@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Loader2, MailCheck, Network, Send } from "lucide-react";
+import { ChevronDown, Loader2, MailCheck, Network, Send, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 
@@ -52,6 +52,7 @@ export function checksSummary(a: EmailAddress): { tone: Tone; text: string } {
   if (dns.some((d) => d && (d.status === "fail" || d.status === "missing")))
     return { tone: "danger", text: "DNS needs fixing" };
   if (a.forwarding?.status === "waiting") return { tone: "info", text: "Waiting for check mail" };
+  if (a.needs_proof === true) return { tone: "warning", text: "Not receiving email" };
   if (a.forwarding?.status === "verified" && dns.every((d) => d?.status === "pass"))
     return { tone: "success", text: "All checks pass" };
   if (dns.some((d) => d?.status === "warn")) return { tone: "warning", text: "Needs attention" };
@@ -78,6 +79,51 @@ function DnsRow({ name, check }: { name: string; check?: DnsCheck | null }) {
       {check?.note && <p className="mt-1.5 text-[13px] text-muted-foreground">{check.note}</p>}
       {check?.record && <Mono text={check.record} label={`Copy ${name} record`} />}
     </li>
+  );
+}
+
+/**
+ * Shown while the server does not take in email for this address. The button stays usable
+ * while a check is out: the server refuses (409) one sent under a minute after the last.
+ */
+export function ProofWarning({ address: a }: { address: EmailAddress }) {
+  const check = useForwardingCheck();
+  if (a.needs_proof !== true) return null;
+  const forwardTo = a.forward_to ?? a.forwarding?.forward_to;
+  return (
+    <div
+      role="note"
+      className="basis-full rounded-lg border border-warning/30 bg-warning-soft px-3 py-2 text-[13px]"
+    >
+      <p className="flex gap-2 text-warning">
+        <TriangleAlert className="mt-0.5 size-3.5 flex-none" aria-hidden />
+        <span>
+          This address does not receive email yet. Forward it to CeDesk, then select{" "}
+          <strong>Send check</strong>.
+        </span>
+      </p>
+      {forwardTo && <Mono text={forwardTo} label="Copy the CeDesk forwarding address" />}
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <Button
+          size="sm"
+          variant="outline"
+          loading={check.isPending}
+          onClick={() =>
+            check.mutate(a.id, {
+              onSuccess: () =>
+                toast.success("Check email sent. This page updates when it arrives."),
+            })
+          }
+        >
+          <Send className="size-3.5" /> Send check
+        </Button>
+        {a.forwarding?.status === "waiting" && (
+          <span role="status" className="text-xs text-muted-foreground">
+            Looking for the check mail. This can take a minute.
+          </span>
+        )}
+      </div>
+    </div>
   );
 }
 
