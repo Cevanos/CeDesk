@@ -134,5 +134,6 @@ async def receive_email(request: Request) -> ReceivedOut:
         recipients=recipients,
         store=request.app.state.store,
         file_max_bytes=settings.attachment_max_bytes,
+        require_proof=settings.signup_enabled,
     )
     return ReceivedOut(outcome=result.outcome.value, ticket_id=result.ticket_id)

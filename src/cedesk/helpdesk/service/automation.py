@@ -23,6 +23,7 @@ was deleted or turned off, or whose ticket was resolved or merged, is cancelled 
 comes due.
 """
 
+import asyncio
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -63,6 +64,9 @@ from cedesk.helpdesk.service.errors import Conflict, Forbidden, Invalid, NotFoun
 from cedesk.helpdesk.service.members import require
 
 logger = logging.getLogger("cedesk.automation")
+# Words x characters: up to this, looking the words of the text conditions up is a matter of
+# milliseconds; above it, a thread does it.
+WORDS_INLINE = 2_000_000
 
 NO_EMAIL_LINE = "Automatic email not sent: the customer has no email address available."
 WEBHOOK_EVENT = "automation.webhook"
@@ -326,6 +330,16 @@ async def build_facts(
         text = f"{detail['subject']} {await rule_repo.customer_text(s, ticket_id)}"
     else:
         text = str(detail["subject"])
+    text = engine.read_part(text or "")
+    # Looked up once for every condition, and in a thread when there is much to do: a
+    # workflow may hold thousands of words, and the server answers others meanwhile.
+    words = frozenset(
+        w for c in conditions if isinstance(c, engine.TextContainsAny) for w in c.words
+    )
+    if len(words) * len(text) > WORDS_INLINE:
+        said = await asyncio.to_thread(engine.words_in, text, words)
+    else:
+        said = engine.words_in(text, words)
     attributes: dict[str, Any] = {}
     if engine.ContactFieldIs in kinds:
         attributes, _erased = await repo.contact_state(s, detail["contact_id"])
@@ -351,7 +365,9 @@ async def build_facts(
     set_by = detail.get("set_by") or {}
     intensity = detail.get("emotion_intensity")
     return engine.Facts(
-        text=text or "",
+        text=text,
+        looked_up=words,
+        said=said,
         channel=Channel(detail["channel"]),
         to_address=(
             to_address or await rule_repo.to_address(s, ticket_id)

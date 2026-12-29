@@ -24,10 +24,11 @@ def _hash(column: str) -> str:
 
 
 # A contact that may get campaign email: a real address, not a mail system's role box and
-# not a support address of any workspace (the global directory).
+# not a support address of this workspace or one another workspace proved (the directory).
 _MAILABLE = (
     "(c.email NOT LIKE '%.invalid' AND split_part(c.email, '@', 1) <> ALL(:roles) "
-    "AND NOT EXISTS (SELECT 1 FROM email_address_directory d WHERE d.address = c.email))"
+    "AND NOT EXISTS (SELECT 1 FROM email_address_directory d WHERE d.address = c.email "
+    "AND (d.proven OR d.workspace_id = CAST(:ws AS uuid))))"
 )
 # Suppressed: the address, or any other address of theirs, is on the list. A bounce of an
 # extra address says nothing about the one that is mailed.

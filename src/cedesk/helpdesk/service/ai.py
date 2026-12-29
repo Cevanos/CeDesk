@@ -18,6 +18,7 @@ the needed scope is a 409 `cevanos_scope_missing` that says which scope.
 - `numbers` (AI7): the AI card in Reports, with the `reports` right.
 """
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -133,19 +134,28 @@ def _checked[T](check: Callable[[], T]) -> T:
         raise Invalid(str(exc)) from None
 
 
-async def _ticket_text(
-    s: AsyncSession, caller: Caller, ticket_id: UUID, *, notes: bool
-) -> tuple[str, Any]:
+async def _ticket_seen(s: AsyncSession, caller: Caller, ticket_id: UUID) -> Any:
+    """The ticket, when this person may see it."""
     detail = await ticket_repo.ticket_detail(s, ticket_id)
     if detail is None:
         raise NotFound(TICKET_NOT_FOUND)
     await scope.check(s, caller, ticket_id, edit=False)
+    return detail
+
+
+async def _ticket_text(
+    s: AsyncSession, caller: Caller, ticket_id: UUID, *, notes: bool
+) -> tuple[str, Any]:
+    detail = await _ticket_seen(s, caller, ticket_id)
     rows = await ticket_repo.messages(s, ticket_id, limit=rules.MESSAGES_MAX)
     lines = [
         rules.Line(kind=str(m["kind"]), author=m["author_name"], body=str(m["body"] or ""))
         for m in reversed(rows)
     ]
-    text = rules.conversation(lines, notes=notes, subject=str(detail["subject"] or ""))
+    # In a thread: up to 60 long messages are read for card numbers and passwords.
+    text = await asyncio.to_thread(
+        rules.conversation, lines, notes=notes, subject=str(detail["subject"] or "")
+    )
     if not text:
         raise Invalid("This ticket has no messages to work from yet.")
     return text, detail
@@ -156,8 +166,9 @@ async def summary(sm: Sessionmaker, cevanos: Cevanos, caller: Caller, ticket_id:
     require(caller, Action.read_ticket)
     _person(caller)
     async with workspace_session(sm, caller.workspace_id) as s:
+        await _ticket_seen(s, caller, ticket_id)
+        link = await ai_gate.require(s, cevanos, caller, Feature.summary)  # before any work
         text, _ = await _ticket_text(s, caller, ticket_id, notes=True)
-        link = await ai_gate.require(s, cevanos, caller, Feature.summary)
     return await run(
         sm, caller, Feature.summary, lambda key: link.api.summarize(text=text, key=key),
         rules.summary, rules.AI_ASSIST, ticket_id=ticket_id,
@@ -225,9 +236,10 @@ async def draft(
     require(caller, Action.reply)
     _person(caller)
     async with workspace_session(sm, caller.workspace_id) as s:
+        await _ticket_seen(s, caller, ticket_id)
+        link = await ai_gate.require(s, cevanos, caller, Feature.draft)  # before any work
         text, _ = await _ticket_text(s, caller, ticket_id, notes=False)
         chat = await cevanos_repo.chat_by_ticket(s, ticket_id)
-        link = await ai_gate.require(s, cevanos, caller, Feature.draft)
     # The chat's own agent wins: it answered this customer, with its knowledge.
     chosen = chat["agent_id"] if chat and chat["agent_id"] else agent_id
     drafter = str(chosen) if chosen else None

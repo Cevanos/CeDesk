@@ -163,13 +163,18 @@ _DELIVERY = (
 async def claim_due(session: AsyncSession, limit: int, lease_seconds: int) -> Sequence[RowMapping]:
     """Pending deliveries whose time has come and that no other worker holds, held for
     `lease_seconds` (a worker that dies lets them go). With the webhook's secret. Every
-    delivery time is the database's clock, so the app server's clock never matters."""
+    delivery time is the database's clock, so the app server's clock never matters. The
+    webhooks take turns: one with many due deliveries never keeps the others' waiting."""
     result = await session.execute(
         text(
-            "WITH due AS (SELECT d.id FROM hd_webhook_delivery d "
+            "WITH turns AS (SELECT id, row_number() OVER (PARTITION BY webhook_id "
+            "  ORDER BY next_try_at, created_at) AS turn FROM hd_webhook_delivery "
+            "  WHERE state = 'pending' AND next_try_at <= now() "
+            "  AND (lease_until IS NULL OR lease_until < now())), "
+            "due AS (SELECT d.id FROM hd_webhook_delivery d JOIN turns t ON t.id = d.id "
             "  WHERE d.state = 'pending' AND d.next_try_at <= now() "
             "  AND (d.lease_until IS NULL OR d.lease_until < now()) "
-            "  ORDER BY d.next_try_at, d.created_at LIMIT :limit FOR UPDATE SKIP LOCKED) "
+            "  ORDER BY t.turn, d.next_try_at LIMIT :limit FOR UPDATE OF d SKIP LOCKED) "
             "UPDATE hd_webhook_delivery d SET lease_until = now() + make_interval(secs => :lease) "
             "FROM due, hd_webhook w WHERE d.id = due.id AND w.id = d.webhook_id "
             "RETURNING d.id, d.webhook_id, d.event, d.body, d.tries, w.url, w.enabled, "
@@ -178,6 +183,18 @@ async def claim_due(session: AsyncSession, limit: int, lease_seconds: int) -> Se
         {"limit": limit, "lease": lease_seconds},
     )
     return result.mappings().all()
+
+
+async def release(session: AsyncSession, delivery_ids: Sequence[UUID]) -> None:
+    """Claimed deliveries there was no time for: due again at once, no try counted."""
+    if delivery_ids:
+        await session.execute(
+            text(
+                "UPDATE hd_webhook_delivery SET lease_until = NULL "
+                "WHERE id = ANY(:ids) AND state = 'pending'"
+            ),
+            {"ids": list(delivery_ids)},
+        )
 
 
 async def record_try(

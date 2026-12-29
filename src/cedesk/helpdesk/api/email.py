@@ -16,6 +16,7 @@ from cedesk.helpdesk.domain.email import NAME_MAX, SIGNATURE_MAX
 from cedesk.helpdesk.domain.paging import DEFAULT_LIMIT, MAX_LIMIT
 from cedesk.helpdesk.domain.tickets import label
 from cedesk.helpdesk.service import email
+from cedesk.helpdesk.service.password_reset import Sender
 from cedesk.settings import Settings
 
 router = APIRouter(tags=["email"])
@@ -96,6 +97,18 @@ class EmailAddressOut(BaseModel):
         description="A forwarding-check email came back in: emails to it reach CeDesk."
     )
     forwarding_verified_at: datetime | None
+    ownership_proved: bool = Field(
+        default=True,
+        description="The workspace showed it reads this mailbox: a forwarding check the "
+        "server sent came back. Campaigns need it.",
+    )
+    needs_proof: bool = Field(
+        default=False,
+        description="Emails to this address are NOT taken in yet: on this server anyone can "
+        "sign up, so an address receives email only after its forwarding check came back. "
+        "Show the forwarding check as a step the Admin must do. Email that comes in through "
+        "the workspace's own provider or Microsoft 365 is not held back.",
+    )
     forwarding_check_sent_at: datetime | None = Field(
         description="The last check sent; still waiting while this is newer than "
         "`forwarding_verified_at` (a check works for 7 days)."
@@ -158,6 +171,10 @@ def _out(row: Any, settings: Settings) -> EmailAddressOut:
         updated_at=row["updated_at"],
         forwarding_verified=row["forwarding_verified_at"] is not None,
         forwarding_verified_at=row["forwarding_verified_at"],
+        ownership_proved=row["ownership_proved_at"] is not None,
+        needs_proof=settings.signup_enabled
+        and microsoft is None
+        and row["ownership_proved_at"] is None,
         forwarding_check_sent_at=row["verify_sent_at"],
         forwarding_check_email=row["verify_email_status"],
         forwarding_check_error=row["verify_email_error"],
@@ -257,14 +274,22 @@ async def send_test(address_id: UUID, caller: CallerDep, sm: SessionmakerDep) ->
     response_model=EmailAddressOut,
     status_code=status.HTTP_202_ACCEPTED,
     summary="Email the address a one-time code to check it forwards to CeDesk (Admin)",
-    description="The email comes from the address itself, to itself. When it comes back in "
+    description="The email comes from the address itself (from the server's own sender when "
+    "the address uses an email provider), to the address. When it comes back in "
     "(forwarding, or the mailbox CeDesk reads), `forwarding_verified` turns true; it never "
     "makes a ticket. 409 when the last check was sent under a minute ago.",
 )
 async def forwarding_check(
     address_id: UUID, caller: CallerDep, sm: SessionmakerDep, settings: SettingsDep
 ) -> EmailAddressOut:
-    return _out(await email.send_forwarding_check(sm, caller, address_id), settings)
+    fallback = (
+        Sender(settings.mail_from_address, settings.mail_from_name)
+        if settings.mail_from_address
+        else None
+    )
+    return _out(
+        await email.send_forwarding_check(sm, caller, address_id, fallback=fallback), settings
+    )
 
 
 @router.post(

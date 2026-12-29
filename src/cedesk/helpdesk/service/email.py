@@ -44,7 +44,12 @@ from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.repo.email import Row
 from cedesk.helpdesk.service import audit, ticket_links
 from cedesk.helpdesk.service.auth import Sessionmaker
-from cedesk.helpdesk.service.email_route import address_of, route_for
+from cedesk.helpdesk.service.email_route import (
+    FallbackSender,
+    Route,
+    address_of,
+    route_for,
+)
 from cedesk.helpdesk.service.errors import Conflict, Invalid, NotFound
 from cedesk.helpdesk.service.members import require
 from cedesk.mail import Mailer, MailFile, OutgoingEmail, SendError, SendReceipt
@@ -62,6 +67,7 @@ INTERNAL_LINE = "Not emailed: this Intercom ticket may be internal (no message f
 WEB_FORM_SOURCE = "web_form"  # web tickets from the public form (agents' own are `web` too)
 LEASE_SECONDS = 300  # longer than one SMTP attempt can take
 BATCH = 20
+PROVIDER_PASS_SECONDS = 60.0  # one pass of one workspace's provider emails
 # A Microsoft send can take up to 90 s (microsoft_mail.MicrosoftMailer) and the worker sends one
 # email at a time, so a slow Graph would hold every other job for up to BATCH x 90 s. A pass
 # starts no more Microsoft sends this long after its first one. (What keeps a row's claim alive
@@ -274,10 +280,14 @@ def _selector(value: str) -> str | None:
     return value
 
 
-async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UUID) -> Row:
-    """Emails the address a one-time code (from itself, as replies are). When the email
-    comes back in through CeDesk, `receive` marks the address verified. A new check
-    replaces the last one's code; at most one a minute."""
+async def send_forwarding_check(
+    sm: Sessionmaker, caller: Caller, address_id: UUID, *, fallback: FallbackSender | None = None
+) -> Row:
+    """Emails the address a one-time code. When the email comes back in through CeDesk,
+    `receive` marks the address verified. A new check replaces the last one's code; at most
+    one a minute. It comes from the address itself, as replies do; an address with an email
+    provider gets it from the server's own sender (`fallback`), because a code the
+    workspace's own provider carried doesn't prove who reads the mailbox."""
     require(caller, Action.settings)
     code = verify.new_code()
     async with workspace_session(sm, caller.workspace_id) as s:
@@ -291,6 +301,8 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
             raise Conflict("A check was sent less than a minute ago. Wait for it first.")
         address = str(row["address"])
         route = route_for(address_of(row), conversation=True, fallback=None)
+        if route is not None and route.via == "provider" and fallback is not None:
+            route = Route(fallback.address, str(row["name"]))
         text = (
             f"CeDesk sent this to {address} to check that emails to it reach CeDesk. "
             "Nothing to do: when it arrives through your forwarding (or the mailbox "
@@ -301,7 +313,7 @@ async def send_forwarding_check(sm: Sessionmaker, caller: Caller, address_id: UU
             caller.workspace_id,
             ticket_id=None,
             message_id=None,
-            from_address=address,
+            from_address=route.address if route else address,
             from_name=str(row["name"]),
             to=[address],
             cc=[],
@@ -537,6 +549,7 @@ async def queue_reply(
         subject=subject,
         body=rules.with_signature(f"{body}\n\n({ai_label})" if ai_label else body, signature),
         body_html=body_html,
+        automatic=automatic,
         header_message_id=header_id,
         in_reply_to=in_reply_to,
         references=references,
@@ -614,6 +627,10 @@ async def _files(
     return files
 
 
+# RFC 3834: other systems (an out-of-office, another help desk) don't answer it.
+AUTOMATIC = (("Auto-Submitted", "auto-replied"),)
+
+
 def _outgoing(row: Row, files: Sequence[MailFile] = ()) -> OutgoingEmail:
     return OutgoingEmail(
         from_address=str(row["from_address"]),
@@ -629,6 +646,7 @@ def _outgoing(row: Row, files: Sequence[MailFile] = ()) -> OutgoingEmail:
         html=row.get("body_html"),
         reply_to=row.get("reply_to"),
         via=str(row.get("via") or "smtp"),
+        headers=AUTOMATIC if row.get("automatic") else (),
     )
 
 
@@ -671,9 +689,13 @@ async def _send_workspace(
     microsoft_send: MicrosoftSend | None,
     budget: _Budget,
     providers: ProviderSenders | None = None,
+    provider_only: bool | None = None,
+    until: float | None = None,
 ) -> bool:
-    """Sends what is due. True when Microsoft emails were left unsent for lack of time and none
-    of this workspace's went out: it was starved, so the next pass should start with it."""
+    """Sends what is due (`provider_only`: as `claim_due`'s `provider`; `until`: starts no more
+    provider sends after this moment, `time.monotonic`). True when Microsoft emails were left
+    unsent for lack of time and none of this workspace's went out: it was starved,
+    so the next pass should start with it."""
     held = 0
     async with workspace_session(sm, workspace_id) as s:
         if not await repo.has_due(s):
@@ -681,9 +703,10 @@ async def _send_workspace(
         if microsoft_send is not None and budget.exhausted():
             # No time left: don't claim the Microsoft emails at all (only to give them back).
             held = await repo.count_due_microsoft(s, batch)
-            rows = await repo.claim_due(s, batch, LEASE_SECONDS, microsoft=False)
+            rows = await repo.claim_due(s, batch, LEASE_SECONDS, microsoft=False,
+                                        provider=provider_only)  # fmt: skip
         else:
-            rows = await repo.claim_due(s, batch, LEASE_SECONDS)
+            rows = await repo.claim_due(s, batch, LEASE_SECONDS, provider=provider_only)
         message_ids = [r["message_id"] for r in rows if r["message_id"] is not None]
         file_rows = await file_repo.for_messages(s, message_ids) if message_ids else []
     files_of: dict[UUID, list[Row]] = {}
@@ -698,6 +721,15 @@ async def _send_workspace(
             receipt: SendReceipt | None = None
             microsoft_id: str | None = None
             by_provider = row["via"] == "provider"
+            if by_provider and until is not None and time.monotonic() >= until:
+                given_back.append(row)
+                continue
+            if int(row["attempts"]) > rules.MAX_ATTEMPTS:
+                # Tried enough times without ever reporting back (the worker stopped each time).
+                async with workspace_session(sm, workspace_id) as s:
+                    await _give_up(s, row, "It was tried too many times.")
+                result.failed += 1
+                continue
             if row["via"] == "microsoft" and microsoft_send is not None and budget.exhausted():
                 given_back.append(row)  # not tried, so not counted: released below
                 continue
@@ -728,6 +760,15 @@ async def _send_workspace(
                     receipt = await sender.send(email)
             except SendError as exc:
                 error = exc
+            except Exception as exc:
+                # Not the mail server's answer: this email can't be written (a bad address or
+                # header), or something here broke. Either way it is this email's failure: the
+                # ones after it are still sent, and it is not tried forever.
+                logger.exception("email not sent", extra={"workspace_id": workspace_id})
+                error = SendError(
+                    f"The email could not be prepared ({type(exc).__name__}).",
+                    permanent=isinstance(exc, (ValueError, LookupError, TypeError)),
+                )
             if by_provider:
                 result.provider_outcome("sent" if error is None else str(error.code or "other"))
             if by_provider and providers is not None and row["provider_id"] is not None:
@@ -792,6 +833,7 @@ async def send_due(
     microsoft_budget: float = MICROSOFT_SEND_BUDGET_SECONDS,
     start: int = 0,
     providers: ProviderSenders | None = None,
+    provider_only: bool | None = None,
 ) -> SendResult:
     """One pass over every workspace: sends what is due, each workspace under its own RLS.
     `store`: where the files sent with replies are read from. `scanning`: virus scan is
@@ -799,7 +841,8 @@ async def send_due(
     starts no more Microsoft sends (the rest wait for the next pass). `start`: the position in
     the workspace list to begin at, `SendResult.next_start` of the last pass: the first workspace
     left without any Microsoft send goes first next time, so a busy one can't keep the others'
-    Microsoft mail waiting every pass."""
+    Microsoft mail waiting every pass. `provider_only=False`: leaves the emails that go through
+    a workspace's own provider to `send_provider_mail`, so its slow server holds nobody up."""
     async with sm() as s, s.begin():
         # Sorted: the directory has no order of its own, and `start` is a position in the list.
         workspace_ids = sorted(await auth_repo.all_workspace_ids(s))
@@ -822,6 +865,7 @@ async def send_due(
                     microsoft_send,
                     budget,
                     providers,
+                    provider_only,
                 )
                 and not starved
             ):
@@ -834,12 +878,37 @@ async def send_due(
     return result
 
 
+async def send_provider_mail(
+    sm: Sessionmaker,
+    mailer: Mailer,
+    providers: ProviderSenders,
+    workspace_id: UUID,
+    *,
+    store: ObjectStore | None = None,
+    scanning: bool = False,
+    batch: int = BATCH,
+    seconds: float = PROVIDER_PASS_SECONDS,
+) -> SendResult:
+    """What is due through one workspace's own email providers. After `seconds` no more is
+    started: with the last send's own limit (3 minutes) it still ends inside the lease, so
+    no email is ever sent twice."""
+    result = SendResult()
+    await _send_workspace(
+        sm, mailer, store, workspace_id, result, batch, scanning, None, _Budget(0), providers,
+        provider_only=True, until=time.monotonic() + seconds,
+    )  # fmt: skip
+    return result
+
+
 # Failed emails (Admins: md 2B "Reliability", the dead-letter list)
+
+
+CHECK_SUBJECT_SHOWN = "CeDesk forwarding check"
 
 
 @dataclass(frozen=True)
 class FailedEmails:
-    emails: Sequence[Row]  # newest first
+    emails: Sequence[Mapping[Any, Any]]  # newest first
     next_cursor: str | None
 
 
@@ -856,7 +925,12 @@ async def failed_emails(
     async with workspace_session(sm, caller.workspace_id) as s:
         rows = await repo.failed(s, before=before, limit=limit + 1)
     page, next_cursor = paging.time_page(rows, limit, "failed_email")
-    return FailedEmails(emails=page, next_cursor=next_cursor)
+    # A forwarding check's code proves who reads a mailbox: it is only shown in that mailbox.
+    shown = [
+        {**r, "subject": CHECK_SUBJECT_SHOWN} if verify.code_in(str(r["subject"])) else r
+        for r in page
+    ]
+    return FailedEmails(emails=shown, next_cursor=next_cursor)
 
 
 @dataclass(frozen=True)

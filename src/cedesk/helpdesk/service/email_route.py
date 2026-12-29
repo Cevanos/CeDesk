@@ -11,6 +11,8 @@ server's own sender". They all call this instead, so a support address connected
   notice, transcript text): sent by SMTP from the server's own sender, shown with the support
   address's name, and a customer's answer goes to the support address (Reply-To).
 
+- an account email (a password link, a security alert): never through a workspace's own
+  provider, where an Admin of that provider could read it (`security_route`).
 - an address with an email provider (its own, or the workspace's default; email provider
   plan): From it, sent through that provider, conversation and system emails alike. Never
   another sender: when the provider fails, the email fails visibly.
@@ -101,3 +103,15 @@ async def system_route(s: AsyncSession, fallback: FallbackSender | None) -> Rout
     conversation): from the default support address, else the server's own sender."""
     default = default_address(await repo.list_addresses(s))
     return route_for(default, conversation=False, fallback=fallback)
+
+
+async def security_route(s: AsyncSession, fallback: FallbackSender | None) -> Route | None:
+    """The route for an email about somebody's account (a password link, a security alert).
+    The people who run the workspace's email provider can read what goes through it, and
+    could take the account over: such an email always goes by the server's own sender."""
+    route = await system_route(s, fallback)
+    if route is None or route.via != "provider":
+        return route
+    if fallback is not None:
+        return Route(fallback.address, route.name, reply_to=None)
+    return Route(route.address, route.name)

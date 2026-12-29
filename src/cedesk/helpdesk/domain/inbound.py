@@ -27,7 +27,17 @@ _ID = re.compile(r"<[^<>\s]{1,250}>")
 _LABEL = re.compile(r"\[T-(\d{1,9})\]")
 _TAG = re.compile(r"<[^>]*>")
 _BLOCK = re.compile(r"<(br|/p|/div|/li|/tr|/h[1-6])\b[^>]*>", re.IGNORECASE)
-_HIDDEN = re.compile(r"<(script|style|head)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_HIDDEN = re.compile(r"<(script|style|head)\b", re.IGNORECASE)
+_HIDDEN_END = {
+    name: re.compile(rf"</{name}\s*+>", re.IGNORECASE) for name in ("script", "style", "head")
+}
+HTML_MAX = 2_000_000  # characters of HTML read; the text kept is at most TEXT_MAX
+# Headers no real email comes near; Python's parser takes minutes over one made to be slow.
+HEADERS_MAX = 2_000  # in the whole email, its parts included
+HEADER_MAX = 100_000  # characters of one header (a To line with thousands of addresses)
+PART_HEADER_MAX = 4_000  # Content-Type and the like
+# PostgreSQL can't store NUL, nor half of a surrogate pair (a broken utf-7 or utf-16 part).
+_UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
 # Where a mail client starts the quoted earlier messages.
 _QUOTE_START = (
     re.compile(r"^on\b.{0,300}\bwrote:\s*$", re.IGNORECASE),  # Gmail, Apple Mail
@@ -53,6 +63,8 @@ class Inbound:
     in_reply_to: str | None = None
     references: list[str] = field(default_factory=list)
     auto: bool = False  # an auto-reply, bounce or mailing-list email
+    # The receiving mail service says the From address is forged (`dmarc=fail`).
+    forged: bool = False
     files: tuple[ReceivedFile, ...] = ()
 
     def stored(self) -> dict[str, object]:
@@ -87,10 +99,32 @@ def _addresses(values: list[str]) -> list[str]:
     return seen[:20]
 
 
+def _without_hidden(value: str) -> str:
+    """Without `<script>`, `<style>` and `<head>` and what is in them. One that never ends
+    is left, and looked for once: the time stays in line with the length."""
+    out: list[str] = []
+    at = 0
+    endless: set[str] = set()
+    while (start := _HIDDEN.search(value, at)) is not None:
+        name = start.group(1).lower()
+        end = None if name in endless else _HIDDEN_END[name].search(value, start.end())
+        if end is None:
+            endless.add(name)
+            out.append(value[at : start.end()])
+            at = start.end()
+        else:
+            out.append(value[at : start.start()])
+            at = end.end()
+    return "".join([*out, value[at:]])
+
+
 def html_to_text(value: str) -> str:
-    value = _HIDDEN.sub("", value)
-    value = _BLOCK.sub("\n", value)
-    value = html.unescape(_TAG.sub("", value))
+    value = _without_hidden(value[:HTML_MAX])
+    # After the last ">" no tag can end, so "<" is not looked up there: each "<" before it
+    # finds its ">" and is read once.
+    last = value.rfind(">") + 1
+    tagged, rest = value[:last], value[last:]
+    value = html.unescape(_TAG.sub("", _BLOCK.sub("\n", tagged)) + rest)
     lines = [line.strip() for line in value.splitlines()]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
@@ -284,21 +318,60 @@ def _body(msg: EmailMessage) -> str:
     return html_to_text(content) if part.get_content_type() == "text/html" else content
 
 
+def storable(text: str) -> str:
+    """Without the characters PostgreSQL refuses."""
+    return _UNSTORABLE.sub("", text)
+
+
+def _check_headers(msg: EmailMessage) -> None:
+    """Refuses headers made to keep the parser busy, before any of them is decoded."""
+    seen = 0
+    for part in msg.walk():
+        for name, value in part.raw_items():
+            seen += 1
+            limit = PART_HEADER_MAX if name.lower().startswith("content-") else HEADER_MAX
+            if seen > HEADERS_MAX or len(str(value)) > limit:
+                raise InboundError("The email's headers are too long.")
+
+
+def _forged(msg: EmailMessage) -> bool:
+    """A mail server on the way found that the From domain's own rules (DMARC) say this
+    email is not from it. Only a "fail" is read: a sender can write a false "pass" into the
+    email, but gains nothing by writing a "fail"."""
+    results = [str(v) for v in msg.get_all("Authentication-Results", [])[:20]]
+    return any(_DMARC_FAIL.search(value) for value in results)
+
+
+_DMARC_FAIL = re.compile(r"\bdmarc\s*+=\s*+fail\b", re.IGNORECASE)
+
+
 def parse(raw: bytes) -> Inbound:
+    """Raises `InboundError` when the email can't be read, whatever is wrong with it: one
+    bad email must never stop the ones after it."""
+    try:
+        return _parse(raw)
+    except InboundError:
+        raise
+    except Exception as exc:  # RecursionError too: headers nested thousands deep
+        raise InboundError(f"The email can't be read ({type(exc).__name__}).") from exc
+
+
+def _parse(raw: bytes) -> Inbound:
     try:
         msg = BytesParser(policy=policy.default).parsebytes(raw)
     except Exception as exc:  # the parser is lenient; this is only for the truly broken
         raise InboundError("Not an email.") from exc
     if not isinstance(msg, EmailMessage):
         raise InboundError("Not an email.")
+    _check_headers(msg)
     try:
-        name, raw_from = parseaddr(str(msg.get("From", "")))
-        to_values = [str(v) for v in msg.get_all("To", [])]
-        cc_values = [str(v) for v in msg.get_all("Cc", [])]
-        subject = " ".join(str(msg.get("Subject", "")).split())
-        message_ids = ids_in(str(msg.get("Message-ID", "")))
-        in_reply_to = ids_in(str(msg.get("In-Reply-To", "")))
-        references = ids_in(" ".join(str(v) for v in msg.get_all("References", [])))
+        name, raw_from = parseaddr(storable(str(msg.get("From", ""))))
+        to_values = [storable(str(v)) for v in msg.get_all("To", [])]
+        cc_values = [storable(str(v)) for v in msg.get_all("Cc", [])]
+        subject = " ".join(storable(str(msg.get("Subject", ""))).split())
+        message_ids = ids_in(storable(str(msg.get("Message-ID", ""))))
+        in_reply_to = ids_in(storable(str(msg.get("In-Reply-To", ""))))
+        references = ids_in(storable(" ".join(str(v) for v in msg.get_all("References", []))))
     except Exception as exc:  # a header the parser can't decode
         raise InboundError("The email's headers can't be read.") from exc
     sender = normalise_address(raw_from)
@@ -310,7 +383,7 @@ def parse(raw: bytes) -> Inbound:
         if message_ids
         else (f"<{hashlib.sha256(raw).hexdigest()[:40]}@cedesk.no-message-id>")
     )
-    text = visible_text(_body(msg))[:TEXT_MAX].strip() or "(no text)"
+    text = visible_text(storable(_body(msg)))[:TEXT_MAX].strip() or "(no text)"
     return Inbound(
         message_id=message_id,
         from_address=sender,
@@ -322,5 +395,6 @@ def parse(raw: bytes) -> Inbound:
         in_reply_to=in_reply_to[0] if in_reply_to else None,
         references=references[-MAX_IDS:],
         auto=_is_auto(msg, sender),
+        forged=_forged(msg),
         files=tuple(_files(msg)),
     )

@@ -20,7 +20,7 @@ Use a CSV file when your old help desk is not on the list, or when you only have
 
 ## Prepare the file
 
-Save it as UTF-8 CSV, up to 25 MB. Each row is one message. Rows with the same ticket_id form one ticket. Type the column names exactly as written here, with a header row.
+Save it as UTF-8 CSV, up to 25 MB and 500 columns. Each row is one message. Rows with the same ticket_id form one ticket. Type the column names exactly as written here, with a header row.
 
 Required columns:
 

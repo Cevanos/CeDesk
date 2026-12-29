@@ -63,6 +63,7 @@ async def camp_desk(client: AsyncClient, sm: Sm, *, verified: bool = True) -> di
     addr = ok(await client.post("/api/v1/email-addresses", headers=w["h"], json=body), 201)
     if verified:
         await sql(sm, w["ws"], "UPDATE hd_email_address SET forwarding_verified_at = now(), "
+                  "ownership_proved_at = now(), "
                   "dns_result = CAST(:d AS jsonb) WHERE id = :id",
                   d=json.dumps(DNS_OK), id=addr["id"])  # fmt: skip
         ok(await client.put(SETTINGS, headers=w["h"], json={"postal_address": POSTAL}))
@@ -114,7 +115,8 @@ async def test_nothing_is_sent_before_the_checks_pass(
     assert r.status_code == 422 and "postal address" in r.json()["error"]["message"]
     # Verified, but its domain's DNS isn't right yet.
     await sql(app_sessionmaker, w["ws"], "UPDATE hd_email_address SET "
-              "forwarding_verified_at = now() WHERE id = :id", id=w["address"]["id"])  # fmt: skip
+              "forwarding_verified_at = now(), ownership_proved_at = now() "
+              "WHERE id = :id", id=w["address"]["id"])  # fmt: skip
     c = ok(await client.get(f"{K}/{c['id']}", headers=w["h"]))
     assert any("SPF and DKIM" in p for p in c["problems"])
     await sql(app_sessionmaker, w["ws"], "UPDATE hd_email_address SET dns_result = "

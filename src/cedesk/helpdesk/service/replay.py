@@ -17,6 +17,8 @@ rule last, workflows after every rule).
 
 import logging
 import math
+import random
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -52,6 +54,8 @@ BUSY = "A replay is already running in this workspace. Wait for it, or cancel it
 NO_REPLAY = "Replay not found."
 NO_SANDBOX = "There is no sandbox. Make one first (it copies the live settings)."
 PAGES_PER_PASS = 2  # per worker tick, so one replay never holds the worker up for long
+PASS_SECONDS = 3.0  # ...and no longer than this, however slow its rules are
+ALL_SECONDS = 15.0  # every workspace together, per worker tick
 SUBJECT_MAX = 120
 
 
@@ -345,14 +349,15 @@ async def _try_ticket(
                                   **clash.stored()})  # fmt: skip
 
 
-async def _page(s: AsyncSession, replay_id: UUID) -> bool:
-    """One page of tickets, in the caller's transaction. True when the replay is over
+async def _page(s: AsyncSession, replay_id: UUID, until: float) -> bool:
+    """One page of tickets, in the caller's transaction, or as many of them as fit before
+    `until` (`time.monotonic`; at least one). True when the replay is over
     (done, or cancelled meanwhile)."""
     row = await repo.lock_running(s, replay_id)
     if row is None:  # cancelled
         return True
     if row["kind"] == rules.KIND_SANDBOX:
-        return await _sandbox_page(s, row)
+        return await _sandbox_page(s, row, until)
     tested = await _tested(s, row)
     tested_id = row["target_id"] if row["kind"] == "rule" else None
     others = [r for r in await automation.enabled_rules(s, tested.event)
@@ -371,10 +376,14 @@ async def _page(s: AsyncSession, replay_id: UUID) -> bool:
         include_resolved=row["include_resolved"],
     )
     now = datetime.now(UTC)
+    last = None
     for ticket in tickets:
+        if last is not None and time.monotonic() >= until:
+            break  # the rest from here on the next pass
         await _try_ticket(s, tested, others, order_of, targets, ticket["id"], now, tally)
-    last = tickets[-1] if tickets else None
-    done = not tickets or len(tickets) >= left or len(tickets) < rules.PAGE
+        last = ticket
+    all_read = last is None or last is tickets[-1]
+    done = all_read and (not tickets or len(tickets) >= left or len(tickets) < rules.PAGE)
     await repo.save_page(
         s, replay_id, counts=tally.counts(), samples=tally.samples,
         conflict_samples=tally.clashes,
@@ -460,7 +469,7 @@ async def _try_sides(
         })  # fmt: skip
 
 
-async def _sandbox_page(s: AsyncSession, row: Row) -> bool:
+async def _sandbox_page(s: AsyncSession, row: Row, until: float) -> bool:
     """One page of a sandbox replay (the row is locked and running). Same paging, cursor,
     lease and save as a rule replay; no conflicts, no waits."""
     sides = Sides.of(row)
@@ -475,10 +484,14 @@ async def _sandbox_page(s: AsyncSession, row: Row) -> bool:
         include_resolved=row["include_resolved"],
     )
     now = datetime.now(UTC)
+    last = None
     for ticket in tickets:
+        if last is not None and time.monotonic() >= until:
+            break  # the rest from here on the next pass
         await _try_sides(s, sides, targets, ticket["id"], now, tally)
-    last = tickets[-1] if tickets else None
-    done = not tickets or len(tickets) >= left or len(tickets) < rules.PAGE
+        last = ticket
+    all_read = last is None or last is tickets[-1]
+    done = all_read and (not tickets or len(tickets) >= left or len(tickets) < rules.PAGE)
     await repo.save_page(
         s, row["id"], counts=tally.counts(), samples=tally.samples, conflict_samples=[],
         cursor_at=last["created_at"] if last else row["cursor_at"],
@@ -489,20 +502,24 @@ async def _sandbox_page(s: AsyncSession, row: Row) -> bool:
 
 
 async def run_workspace(sm: Sessionmaker, workspace_id: UUID) -> int:
-    """Up to `PAGES_PER_PASS` pages of the workspace's replay. Returns the pages done."""
+    """Up to `PAGES_PER_PASS` pages of the workspace's replay, for about `PASS_SECONDS`.
+    Returns the pages done."""
     async with workspace_session(sm, workspace_id) as s:
         claimed = await repo.claim(s, rules.LEASE_SECONDS)
     if claimed is None:
         return 0
     replay_id = claimed["id"]
     pages = 0
+    until = time.monotonic() + PASS_SECONDS
     try:
         for _ in range(PAGES_PER_PASS):
             async with workspace_session(sm, workspace_id) as s:
-                over = await _page(s, replay_id)
+                over = await _page(s, replay_id, until)
             pages += 1
             if over:
                 return pages
+            if time.monotonic() >= until:
+                break
     except Gone as exc:
         async with workspace_session(sm, workspace_id) as s:
             await repo.fail(s, replay_id, str(exc))
@@ -520,9 +537,13 @@ async def run_workspace(sm: Sessionmaker, workspace_id: UUID) -> int:
 async def run_due(sm: Sessionmaker) -> int:
     """Every workspace (the worker, every tick). Returns the pages done."""
     async with sm() as s, s.begin():
-        workspace_ids = await auth_repo.all_workspace_ids(s)
+        workspace_ids = list(await auth_repo.all_workspace_ids(s))
+    random.shuffle(workspace_ids)  # so the time limit never stops the same ones
+    until = time.monotonic() + ALL_SECONDS
     pages = 0
     for workspace_id in workspace_ids:
+        if time.monotonic() >= until:
+            break
         try:
             pages += await run_workspace(sm, workspace_id)
         except Exception:  # one workspace's problem never stops the others

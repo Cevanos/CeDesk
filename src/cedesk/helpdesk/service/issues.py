@@ -86,7 +86,8 @@ async def possible_duplicates(
             visible_team=scope.visible_team(caller),
         )
         me = facts(ticket)
-        scored = [(facts(row), rules.score(me, facts(row))) for row in found]
+        others = [facts(row) for row in found]
+        scored = [(other, rules.score(me, other)) for other in others]
         pairs = await ai_duplicate_queue.pairs(s, caller.workspace_id, me, scored, again=again)
         _, views = await ai_gate.views(s, cevanos, caller)
     by_pair = {p.other_id: p for p in pairs}

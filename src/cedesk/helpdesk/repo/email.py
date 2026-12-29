@@ -14,7 +14,8 @@ Row = RowMapping
 
 _ADDRESS = (
     "SELECT id, address, name, signature, is_default, created_at, updated_at, "
-    "forwarding_verified_at, verify_sent_at, dkim_selector, dns_checked_at, dns_result, "
+    "forwarding_verified_at, ownership_proved_at, verify_sent_at, dkim_selector, "
+    "dns_checked_at, dns_result, "
     "(SELECT o.status FROM hd_email_out o WHERE o.id = a.verify_email_id) "
     "    AS verify_email_status, "
     "(SELECT o.last_error FROM hd_email_out o WHERE o.id = a.verify_email_id) "
@@ -121,10 +122,14 @@ async def set_verify_code(
 
 async def verify_by_code(session: AsyncSession, code_hash: str, since: datetime) -> Row | None:
     """Marks the address whose check carried this code (sent after `since`) as verified;
-    the code is used up."""
+    the code is used up. A check the server itself sent also proves the workspace reads that
+    mailbox; one sent through the workspace's own provider doesn't (it saw the code)."""
     result = await session.execute(
         text(
-            "UPDATE hd_email_address SET forwarding_verified_at = now(), verify_code_hash = NULL "
+            "UPDATE hd_email_address a SET forwarding_verified_at = now(), "
+            "verify_code_hash = NULL, ownership_proved_at = coalesce(ownership_proved_at, "
+            "(SELECT now() FROM hd_email_out o WHERE o.id = a.verify_email_id "
+            " AND o.via = 'smtp')) "
             "WHERE verify_code_hash = :h AND verify_sent_at > :since RETURNING id, address"
         ),
         {"h": code_hash, "since": since},
@@ -175,7 +180,8 @@ async def delete_address(session: AsyncSession, address_id: UUID) -> bool:
 
 async def customer_emails(session: AsyncSession, ticket_id: UUID) -> tuple[Any, Any, Any]:
     """The `email` of the customer's first message, of the first one with a CC, and of the
-    latest one (each None when there is none)."""
+    latest one (each None when there is none). A CC marked `cc_unproved` (see `email_in`)
+    is left out: nobody knows it is the customer who added it."""
     result = await session.execute(
         text(
             "SELECT "
@@ -183,7 +189,8 @@ async def customer_emails(session: AsyncSession, ticket_id: UUID) -> tuple[Any, 
             " AND email IS NOT NULL ORDER BY created_at, id LIMIT 1), "
             "(SELECT email FROM hd_message WHERE ticket_id = :t AND kind = 'customer' "
             " AND jsonb_array_length(CASE jsonb_typeof(email->'cc') WHEN 'array' "
-            " THEN email->'cc' ELSE '[]' END) > 0 ORDER BY created_at, id LIMIT 1), "
+            " THEN email->'cc' ELSE '[]' END) > 0 AND NOT email ? 'cc_unproved' "
+            " ORDER BY created_at, id LIMIT 1), "
             "(SELECT email FROM hd_message WHERE ticket_id = :t AND kind = 'customer' "
             " AND email IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1)"
         ),
@@ -225,8 +232,10 @@ async def enqueue(
     reply_to: str | None = None,
     via: str = "smtp",
     provider_id: UUID | None = None,
+    automatic: bool = False,
 ) -> UUID:
-    """`body_html`: an HTML part as well (ticket replies, a campaign's test email); None for
+    """`automatic`: no person wrote it (a rule, a workflow, auto-close): it is sent marked so.
+    `body_html`: an HTML part as well (ticket replies, a campaign's test email); None for
     the rest.
     `reply_to`, `via` and `provider_id`: from `route_for` (md section 5); the defaults are
     what every email did before Microsoft 365 addresses and email providers existed."""
@@ -234,9 +243,11 @@ async def enqueue(
         text(
             "INSERT INTO hd_email_out (workspace_id, ticket_id, message_id, from_address, "
             "from_name, to_addresses, cc_addresses, subject, body_text, header_message_id, "
-            "in_reply_to, references_ids, sensitive, body_html, reply_to, via, provider_id) "
+            "in_reply_to, references_ids, sensitive, body_html, reply_to, via, provider_id, "
+            "automatic) "
             "VALUES (:ws, :ticket, :message, :from_address, :from_name, :to, :cc, :subject, "
-            ":body, :mid, :in_reply_to, :refs, :sensitive, :html, :reply_to, :via, :provider) "
+            ":body, :mid, :in_reply_to, :refs, :sensitive, :html, :reply_to, :via, :provider, "
+            ":automatic) "
             "RETURNING id"
         ),
         {
@@ -257,18 +268,25 @@ async def enqueue(
             "reply_to": reply_to,
             "via": via,
             "provider": provider_id,
+            "automatic": automatic,
         },
     )
     return UUID(str(result.scalar_one()))
 
 
 async def claim_due(
-    session: AsyncSession, limit: int, lease_seconds: int, *, microsoft: bool = True
+    session: AsyncSession,
+    limit: int,
+    lease_seconds: int,
+    *,
+    microsoft: bool = True,
+    provider: bool | None = None,
 ) -> Sequence[Row]:
     """Takes up to `limit` emails that are due, counts the attempt, and pushes their next
     try `lease_seconds` ahead, so another worker (or this one after a crash) only picks them
     up again if this attempt never reports back. `microsoft=False` leaves the emails that go
-    through Microsoft unclaimed."""
+    through Microsoft unclaimed. `provider`: only the ones that go through a workspace's own
+    email provider (True), only the others (False), or all (None)."""
     result = await session.execute(
         text(
             "UPDATE hd_email_out o SET attempts = attempts + 1, "
@@ -276,11 +294,18 @@ async def claim_due(
             "FROM (SELECT id FROM hd_email_out WHERE status = 'pending' "
             "      AND next_attempt_at <= now() "
             "      AND (:microsoft OR via IS DISTINCT FROM 'microsoft') "
+            "      AND (CAST(:provider AS boolean) IS NULL "
+            "           OR (via = 'provider') = CAST(:provider AS boolean)) "
             "      ORDER BY next_attempt_at, id "
             "      LIMIT :limit FOR UPDATE SKIP LOCKED) due "
             "WHERE o.id = due.id RETURNING o.*"
         ),
-        {"limit": limit, "lease": lease_seconds, "microsoft": microsoft},
+        {
+            "limit": limit,
+            "lease": lease_seconds,
+            "microsoft": microsoft,
+            "provider": provider,
+        },
     )
     return result.mappings().all()
 
@@ -433,26 +458,47 @@ async def has_due(session: AsyncSession) -> bool:
 
 
 async def workspace_for_addresses(
-    session: AsyncSession, addresses: Sequence[str]
+    session: AsyncSession,
+    addresses: Sequence[str],
+    *,
+    only: UUID | None = None,
+    proven_only: bool = False,
 ) -> tuple[UUID, str] | None:
     """The first of `addresses` that is a support address, and its workspace. Reads the
-    global directory, so it works before any workspace is known."""
+    global directory, so it works before any workspace is known.
+
+    A workspace that proved it owns its address comes before one that only typed it, wherever
+    the addresses stand in the email. `only`: no other workspace is looked at.
+    `proven_only`: an address nobody proved receives nothing (servers with open sign-up)."""
     if not addresses:
         return None
     result = await session.execute(
         text(
-            "SELECT workspace_id, address FROM email_address_directory "
-            "WHERE address = ANY(:addresses) ORDER BY array_position(:addresses, address) LIMIT 1"
+            "SELECT workspace_id, address, proven FROM email_address_directory "
+            "WHERE address = ANY(:addresses) "
+            "AND (CAST(:only AS uuid) IS NULL OR workspace_id = CAST(:only AS uuid)) "
+            "AND (proven OR NOT :proven_only) "
+            "ORDER BY array_position(:addresses, address)"
         ),
-        {"addresses": list(addresses)},
+        {"addresses": list(addresses), "only": only, "proven_only": proven_only},
     )
-    row = result.first()
-    return None if row is None else (UUID(str(row[0])), str(row[1]))
+    rows = result.all()
+    if not rows:
+        return None
+    workspace = next((r[0] for r in rows if r[2]), rows[0][0])
+    address = next(r[1] for r in rows if r[0] == workspace)
+    return UUID(str(workspace)), str(address)
 
 
-async def is_support_address(session: AsyncSession, address: str) -> bool:
+async def is_support_address(session: AsyncSession, address: str, workspace_id: UUID) -> bool:
+    """A support address of this workspace, or one another workspace proved it owns. One that
+    another workspace only typed doesn't count: it could be anybody's."""
     result = await session.execute(
-        text("SELECT 1 FROM email_address_directory WHERE address = :a"), {"a": address}
+        text(
+            "SELECT 1 FROM email_address_directory WHERE address = :a "
+            "AND (proven OR workspace_id = :ws)"
+        ),
+        {"a": address, "ws": workspace_id},
     )
     return result.first() is not None
 

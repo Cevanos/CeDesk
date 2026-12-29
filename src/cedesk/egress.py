@@ -22,6 +22,7 @@ import ipaddress
 import re
 import socket
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -121,11 +122,18 @@ Resolver = Callable[[str], Awaitable[Sequence[str]]]
 Guard = Callable[[str], Awaitable[None]]
 
 
+# Lookups of names a workspace typed have threads of their own: a name server that never
+# answers holds a thread for many seconds, and the shared ones also check passwords.
+_LOOKUPS = ThreadPoolExecutor(max_workers=32, thread_name_prefix="cedesk-dns")
+
+
 async def resolve(host: str) -> Sequence[str]:
     """Every address `host` resolves to (the system resolver, off the event loop)."""
     loop = asyncio.get_running_loop()
     try:
-        found = await loop.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        found = await loop.run_in_executor(
+            _LOOKUPS, lambda: socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        )
     except socket.gaierror:
         return []
     return sorted({str(item[4][0]) for item in found})

@@ -61,24 +61,30 @@ _PLACEHOLDERS = {
     "ticket.requester.first_name": "customer.first_name",
     "ticket.requester.name": "customer.name",
 }  # fmt: skip
-_BRACES = re.compile(r"\{\{\s*([^{}]*?)\s*\}\}")
+# These patterns read text from a file an Admin uploads. Each is linear: no two parts that
+# can match the same characters stand next to each other (`*+` never gives anything back).
+_BRACES = re.compile(r"\{\{([^{}]*+)\}\}")
 _TAG_NAMES = (
     "a|abbr|b|blockquote|br|div|em|font|h[1-6]|hr|i|img|li|ol|p|pre|span|strong|"
     "table|tbody|td|th|thead|tr|u|ul"
 )
-_HTML = re.compile(rf"</?(?:{_TAG_NAMES})(?:\s[^<>]*?)?\s*/?>", re.IGNORECASE)
-_LINK = re.compile(r"<a\b(?P<attrs>[^<>]*)>(?P<text>.*?)</a\s*>", re.IGNORECASE | re.DOTALL)
+_HTML = re.compile(rf"</?(?:{_TAG_NAMES})(?:\s[^<>]*+|/)?>", re.IGNORECASE)
+_LINK_OPEN = re.compile(r"<a\b(?P<attrs>[^<>]*+)>", re.IGNORECASE)
+_LINK_CLOSE = re.compile(r"</a\s*+>", re.IGNORECASE)
 _HREF = re.compile(r"\bhref\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))", re.IGNORECASE)
 _IMG = re.compile(r"<img\b(?P<attrs>[^<>]*)/?>", re.IGNORECASE)
 _ALT = re.compile(r"\balt\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'=<>`]+))", re.IGNORECASE)
 _BREAK = re.compile(
-    r"<br\s*/?>|<hr(?:\s[^<>]*?)?\s*/?>|</(?:p|div|li|tr|h[1-6]|ul|ol)\s*>",
+    r"<br\s*+/?>|<hr(?:\s[^<>]*+|/)?>|</(?:p|div|li|tr|h[1-6]|ul|ol)\s*>",
     re.IGNORECASE,
 )
 _CELL = re.compile(r"</t[dh]\s*>", re.IGNORECASE)
-_LI = re.compile(r"<li(?:\s[^<>]*?)?\s*>", re.IGNORECASE)
+_LI = re.compile(r"<li(?:\s[^<>]*+)?>", re.IGNORECASE)
 _BLANKS = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
 _WORDS = re.compile(r'"([^"]+)"|(\S+)')
+# An email action longer than this (HTML included) is refused before it is read: far more
+# than any real one, whose text may be at most `rules.EMAIL_MAX`.
+EMAIL_SOURCE_MAX = 100_000
 _ALL_STATUSES = sorted(s.value for s in Status)
 
 
@@ -317,17 +323,18 @@ def _email(value: Any, notes: list[str]) -> dict[str, Any]:
     recipient, _subject, body = (_s(v) for v in value)
     if recipient != "requester_id":
         raise _Cannot("It emails someone other than the requester.")
+    if len(body) > EMAIL_SOURCE_MAX:
+        raise _Cannot(f"The email is longer than {EMAIL_SOURCE_MAX:,} characters.")
     if "{%" in body:
         raise _Cannot("The email uses template logic ({% %}) that CeDesk doesn't support.")
-    unknown = sorted({p for p in _BRACES.findall(body) if p not in _PLACEHOLDERS})
+    unknown = sorted({p.strip() for p in _BRACES.findall(body)} - _PLACEHOLDERS.keys())
     if unknown:
         raise _Cannot(
             "The email uses placeholders CeDesk doesn't have: " + ", ".join(unknown) + "."
         )
-    text = _BRACES.sub(lambda m: "{{" + _PLACEHOLDERS[m.group(1)] + "}}", body)
+    text = _BRACES.sub(lambda m: "{{" + _PLACEHOLDERS[m.group(1).strip()] + "}}", body)
     if _HTML.search(text):
-        had_link = bool(_LINK.search(text))
-        text = _LINK.sub(_plain_link, text)
+        text, had_link = _links(text)
         text = _IMG.sub(lambda match: _plain_image(match, notes), text)
         text = _LI.sub("\n- ", text)
         text = _CELL.sub("\t", text)
@@ -346,6 +353,21 @@ def _email(value: Any, notes: list[str]) -> dict[str, Any]:
     return {"kind": "send_email", "body": text}
 
 
+def _links(text: str) -> tuple[str, bool]:
+    """Each `<a ...>text</a>` as `_plain_link` writes it, and whether there was one. A link
+    with no end is left as it is, and so is every one after it (none of them has an end)."""
+    out: list[str] = []
+    at = 0
+    while (start := _LINK_OPEN.search(text, at)) is not None:
+        end = _LINK_CLOSE.search(text, start.end())
+        if end is None:
+            break
+        out += [text[at : start.start()],
+                _plain_link(start.group("attrs"), text[start.end() : end.start()])]  # fmt: skip
+        at = end.end()
+    return "".join([*out, text[at:]]), at > 0
+
+
 def _plain_image(match: re.Match[str], notes: list[str]) -> str:
     found = _ALT.search(match.group("attrs"))
     alt = next((value for value in found.groups() if value is not None), "") if found else ""
@@ -355,12 +377,12 @@ def _plain_image(match: re.Match[str], notes: list[str]) -> str:
     return ""
 
 
-def _plain_link(match: re.Match[str]) -> str:
-    found = _HREF.search(match.group("attrs"))
+def _plain_link(attrs: str, text: str) -> str:
+    found = _HREF.search(attrs)
     if found is None:
-        return match.group("text")
+        return text
     url = next(value for value in found.groups() if value is not None)
-    label = _HTML.sub("", match.group("text")).strip()
+    label = _HTML.sub("", text).strip()
     if html.unescape(label) == html.unescape(url):
         return label
     return f"{label} ({url})" if label else url

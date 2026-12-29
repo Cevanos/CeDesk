@@ -25,12 +25,23 @@ _RE = re.compile(r"^\s*(?:re|aw|sv)\s*:\s*", re.IGNORECASE)
 # Deliberately simple: one @, a dot in the domain, no spaces or angle brackets. The mail
 # server is the real judge; this only stops typos and header injection.
 _ADDRESS = re.compile(r"^[^@\s<>,;\"]+@[^@\s<>,;\"]+\.[^@\s<>,;\".]+$")
+# What an email header reads as something else than an address: a comment, a group, a quoted
+# or an encoded word ("=?utf-8?q?..."), a line break. Python's email library fails on some
+# of them when the email is written, long after the address was typed.
+_UNSAFE = re.compile(r"[\x00-\x20\x7f-\x9f()<>\[\]:;,\\\"\u2028\u2029]|=\?")
+
+
+def safe_in_header(address: str) -> bool:
+    """Whether an email can be written to (or from) this address as it is."""
+    return not _UNSAFE.search(address)
 
 
 def normalise_address(raw: str) -> str | None:
     """The address in lower case, or None when it does not look like one."""
     value = raw.strip().lower()
     if not 3 <= len(value) <= 254 or not _ADDRESS.match(value):
+        return None
+    if not safe_in_header(value):
         return None
     return value
 

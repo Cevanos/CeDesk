@@ -21,7 +21,7 @@ from cedesk.helpdesk.repo import security as repo
 from cedesk.helpdesk.repo import tickets as ticket_repo
 from cedesk.helpdesk.service.auth import Sessionmaker
 from cedesk.helpdesk.service.delivery import Event
-from cedesk.helpdesk.service.email_route import system_route
+from cedesk.helpdesk.service.email_route import security_route
 from cedesk.helpdesk.service.password_reset import Sender
 
 logger = logging.getLogger("cedesk.security")
@@ -46,7 +46,7 @@ class SecurityAlertHandler:
         by_id = event.payload.get("by")
         ws = event.workspace_id
         async with workspace_session(self._sm, ws) as s:
-            sender = await system_route(s, self._fallback)
+            sender = await security_route(s, self._fallback)
             if sender is None:
                 logger.warning(
                     "security alert not sent: no support address and no CEDESK_MAIL_FROM_ADDRESS",

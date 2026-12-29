@@ -204,7 +204,7 @@ def sender(kind: str, fake: FakeSmtp, monkeypatch: pytest.MonkeyPatch) -> smtp.S
     config = {"host": "smtp.sendgrid.net", "port": 587, "security": "starttls",
               "username": "apikey"}  # fmt: skip
     found = smtp.SmtpProvider(opened(kind, config, SG_KEY))
-    monkeypatch.setattr(found, "_connect", lambda: fake)
+    monkeypatch.setattr(found, "_connect", lambda deadline: fake)
     return found
 
 
@@ -401,7 +401,7 @@ def postmark_sender(fake: FakeSmtp, monkeypatch: pytest.MonkeyPatch) -> smtp.Smt
     config = {"host": "smtp.postmarkapp.com", "port": 587, "security": "starttls",
               "message_stream": "replies"}  # fmt: skip
     found = smtp.SmtpProvider(opened("postmark", config, PM_TOKEN))
-    monkeypatch.setattr(found, "_connect", lambda: fake)
+    monkeypatch.setattr(found, "_connect", lambda deadline: fake)
     return found
 
 

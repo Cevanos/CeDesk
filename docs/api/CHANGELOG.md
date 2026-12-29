@@ -3,6 +3,31 @@
 `openapi.json` next to this file is the API as served (`uv run cedesk openapi`). Every
 route is under `/api/v1`. Breaking changes only come in v2 (md 2B). Newest first.
 
+## 2026-12-29: Limits and email proof (behaviour change)
+
+Migration `0139_email_address_proof`: `hd_email_address.ownership_proved_at`,
+`email_address_directory.proven`, `hd_email_out.automatic`. Addresses that exist when it runs
+count as proved.
+
+- **JSON bodies over 1 MB** are answered `413 TooLarge`, before they are read whole. File
+  uploads, incoming email and signed webhooks keep their own limits.
+- **`GET email-addresses`** has two new fields: `ownership_proved`, and `needs_proof` (true
+  when the server is open for sign-up and the address isn't proved: it receives no email
+  yet). `POST email-addresses/{id}/forwarding-check` proves it once the check comes back. For
+  this, the server's own sender sends the check.
+- **Campaigns** need a proved From address.
+- **Password links and security alerts** are always sent by the server's own sender. Set
+  up the server's email (`CEDESK_MAIL_FROM_ADDRESS`, `CEDESK_SMTP_*`) before you update.
+- **Email addresses** with characters that don't belong in one (`=?`, spaces, line breaks) are
+  refused with `422`.
+- **Incoming email** whose sender fails DMARC only joins a ticket it answers by Message-ID,
+  not by `[T-1001]` in the subject. People in CC of an email matched by that number only are
+  not added to replies; the ticket says so.
+- **CSV imports** take up to 500 columns.
+- **Webhooks**: the whole delivery, with its DNS lookup, must fit in the time limit. A
+  compressed answer is not unpacked for the log. Many due deliveries of one webhook take turns
+  with the others.
+- **Rule replays** may take a few passes more: each pass has a time limit.
 ## 2026-12-28: Files on the public web form (additive)
 
 **Migration 0138** (`hd_portal_settings.web_form_files`, **off** by default). No file can be
