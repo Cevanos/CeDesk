@@ -12,7 +12,9 @@ Managing webhooks is Admin only (`manage_access`, as API keys): a webhook sends 
 out of CeDesk. Adding, changing, deleting and new secrets are audited (area `webhooks`).
 """
 
+import asyncio
 import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -43,7 +45,9 @@ NOT_FOUND = "Webhook not found."
 UNREADABLE_SECRET = "The secret can't be read: make a new one."  # noqa: S105 (a message)
 CURSOR = "webhook_delivery"
 BATCH = 50
-LEASE_SECONDS = 60
+LEASE_SECONDS = 60  # longer than a pass and its last try (10 s)
+PASS_SECONDS = 20.0
+EACH_AT_ONCE = 3  # deliveries of one webhook
 
 
 @dataclass(frozen=True)
@@ -404,44 +408,82 @@ class SendResult:
 async def send_due(
     sm: Sessionmaker, sealer: Sealer, client: WebhookClient, *, batch: int = BATCH
 ) -> SendResult:
-    """Each workspace's due deliveries: claimed with a lease (safe with several workers),
-    sent outside any transaction, then logged."""
+    """Every workspace's due deliveries, one workspace after the other (the worker runs
+    `send_workspace` in a lane instead, many at once)."""
     result = SendResult()
     async with sm() as s, s.begin():
         workspace_ids = await auth_repo.all_workspace_ids(s)
     for workspace_id in workspace_ids:
-        async with workspace_session(sm, workspace_id) as s:
-            due = await repo.claim_due(s, batch, LEASE_SECONDS)
-        for row in due:
-            delivery_id = UUID(str(row["id"]))
-            if not row["enabled"]:
-                got = Answer(None, 0, "The webhook is turned off.", None)
-                state = await _record(sm, workspace_id, delivery_id, 99, got, retry=False)
-            else:
-                try:
-                    secret = sealer.open(
-                        bytes(row["secret_sealed"]),
-                        bound_to=_bound(workspace_id, row["webhook_id"]),
-                    )
-                except CannotOpen:
-                    logger.warning("webhook secret can't be opened", extra={"event": "webhook"})
-                    got = Answer(None, 0, UNREADABLE_SECRET, None)
-                    state = await _record(sm, workspace_id, delivery_id, 99, got, retry=False)
-                else:
-                    got = await client.send(
-                        str(row["url"]), secret, delivery_id=str(delivery_id),
-                        event=str(row["event"]), body=dict(row["body"]),
-                    )  # fmt: skip
-                    state = await _record(
-                        sm, workspace_id, delivery_id, int(row["tries"]), got, retry=True
-                    )
-            if state == "delivered":
-                result.delivered += 1
-            elif state == "pending":
-                result.retrying += 1
-            else:
-                result.failed += 1
+        got = await send_workspace(sm, sealer, client, workspace_id, batch=batch)
+        result.delivered += got.delivered
+        result.retrying += got.retrying
+        result.failed += got.failed
     return result
+
+
+async def send_workspace(
+    sm: Sessionmaker, sealer: Sealer, client: WebhookClient, workspace_id: UUID, *,
+    batch: int = BATCH, seconds: float = PASS_SECONDS,
+) -> SendResult:  # fmt: skip
+    """A workspace's due deliveries: claimed with a lease (safe with several workers), sent
+    outside any transaction, then logged. Up to `EACH_AT_ONCE` at a time per webhook. After
+    `seconds` no more are started; the rest go back for the next pass, inside the lease."""
+    result = SendResult()
+    async with workspace_session(sm, workspace_id) as s:
+        due = await repo.claim_due(s, batch, LEASE_SECONDS)
+    if not due:
+        return result
+    until = time.monotonic() + seconds
+    slots: dict[Any, asyncio.Semaphore] = {
+        row["webhook_id"]: asyncio.Semaphore(EACH_AT_ONCE) for row in due
+    }
+    left: list[UUID] = []
+
+    async def one(row: Any) -> None:
+        async with slots[row["webhook_id"]]:
+            if time.monotonic() >= until:
+                left.append(UUID(str(row["id"])))
+                return
+            try:
+                state = await _deliver(sm, sealer, client, workspace_id, row)
+            except Exception:  # tried again when its lease runs out; the others go on
+                logger.exception("webhook delivery failed", extra={"workspace_id": workspace_id})
+                return
+        if state == "delivered":
+            result.delivered += 1
+        elif state == "pending":
+            result.retrying += 1
+        else:
+            result.failed += 1
+
+    await asyncio.gather(*(one(row) for row in due))
+    if left:
+        async with workspace_session(sm, workspace_id) as s:
+            await repo.release(s, left)
+    return result
+
+
+async def _deliver(
+    sm: Sessionmaker, sealer: Sealer, client: WebhookClient, workspace_id: UUID, row: Any
+) -> str:
+    """One try of one delivery, logged. Returns its new state."""
+    delivery_id = UUID(str(row["id"]))
+    if not row["enabled"]:
+        got = Answer(None, 0, "The webhook is turned off.", None)
+        return await _record(sm, workspace_id, delivery_id, 99, got, retry=False)
+    try:
+        secret = sealer.open(
+            bytes(row["secret_sealed"]), bound_to=_bound(workspace_id, row["webhook_id"])
+        )
+    except CannotOpen:
+        logger.warning("webhook secret can't be opened", extra={"event": "webhook"})
+        got = Answer(None, 0, UNREADABLE_SECRET, None)
+        return await _record(sm, workspace_id, delivery_id, 99, got, retry=False)
+    got = await client.send(
+        str(row["url"]), secret, delivery_id=str(delivery_id),
+        event=str(row["event"]), body=dict(row["body"]),
+    )  # fmt: skip
+    return await _record(sm, workspace_id, delivery_id, int(row["tries"]), got, retry=True)
 
 
 async def prune_everywhere(sm: Sessionmaker) -> int:

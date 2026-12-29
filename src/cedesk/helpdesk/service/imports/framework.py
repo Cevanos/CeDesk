@@ -878,7 +878,8 @@ async def upload_csv(
     if len(data) > MAX_BYTES:
         raise TooLarge("The file is larger than 25 MB.")
     try:
-        connector = CsvConnector(data, filename=name)
+        # In a thread: up to 25 MB are read, and the server answers others meanwhile.
+        connector = await asyncio.to_thread(CsvConnector, data, filename=name)
     except BadFile as exc:
         raise Invalid(str(exc)) from None
     ws, connection_id = caller.workspace_id, uuid4()

@@ -57,7 +57,8 @@ _WORD = re.compile(r"[^\W_]+")
 # "order 8392", "Order #A-1234", "order no. 77881", "#8392": letters and digits with at
 # least one digit, so "order status" or "#help" is no order number.
 _ORDER = re.compile(
-    r"\border(?:\s+(?:no\.?|number|id|ref))?\s*[:#]?\s*([a-z0-9][a-z0-9-]{2,23})"
+    # `++`, `*+`: a run of spaces is read once, so a text full of them stays quick
+    r"\border(?:\s++(?:no\.?|number|id|ref))?\s*+[:#]?\s*+([a-z0-9][a-z0-9-]{2,23})"
     r"|#([a-z0-9][a-z0-9-]{2,23})",
     re.IGNORECASE,
 )

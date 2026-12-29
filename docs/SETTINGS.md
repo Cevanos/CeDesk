@@ -167,7 +167,7 @@ processes.
 
 | Setting | Default | What it does | Read by | In compose |
 |---|---|---|---|---|
-| `CEDESK_SIGNUP_ENABLED` | `false` | Turns self-service sign-up on. Off: `GET /auth/signup-config` says so and the other sign-up routes answer 404. | api, worker | api, worker |
+| `CEDESK_SIGNUP_ENABLED` | `false` | Turns self-service sign-up on. Off: `GET /auth/signup-config` says so and the other sign-up routes answer 404. On: a support address added after that receives email only once its forwarding check has come back. | api, worker | api, worker |
 | `CEDESK_SIGNUP_DEFAULT_PLAN` | `free` | The cloud plan a new workspace starts on (one of `CEDESK_PLANS`; a name that isn't stops the API at start-up). Ignored on `self_hosted`. Empty: no plan. | api | api |
 | `CEDESK_SIGNUP_CAPTCHA_SITE_KEY` | (empty) | Cloudflare Turnstile site key the sign-up page shows. Set it with the secret, or neither. | api | api |
 | `CEDESK_SIGNUP_CAPTCHA_SECRET` | (empty: no CAPTCHA) | Cloudflare Turnstile secret each sign-up is checked with. Required on the cloud edition outside `dev`. Secret: never logged. | api | api |

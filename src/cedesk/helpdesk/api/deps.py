@@ -234,6 +234,20 @@ def limit_public_reads(request: Request) -> None:
 PublicLimit = Depends(limit_public_reads)
 
 
+# The limits above, for `cedesk.body_limit`: checked (not counted) before a body is read.
+_ADDRESS_LIMITS = {
+    limit_attempts: "attempts",
+    limit_form_posts: "form_attempts",
+    limit_votes: "vote_attempts",
+    limit_public_reads: "public_attempts",
+}
+
+
+def address_limit(call: object) -> str | None:
+    """The `app.state` name of the limiter this dependency counts in, if it is one."""
+    return next((name for limit, name in _ADDRESS_LIMITS.items() if limit is call), None)
+
+
 def within(limiter: SlidingWindowLimiter, key: str, what: str) -> None:
     """One more request against a per-member (or per-workspace) budget: 429 with
     Retry-After when it is used up."""

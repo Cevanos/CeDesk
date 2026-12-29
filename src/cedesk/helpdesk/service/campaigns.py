@@ -319,7 +319,9 @@ async def _problems(s: AsyncSession, c: Row, config: Config) -> list[str]:
         body=str(c["body"]),
         segment=c["segment_id"] is not None,
         sender=address is not None,
-        sender_verified=address is not None and address["forwarding_verified_at"] is not None,
+        sender_verified=address is not None
+        and address["forwarding_verified_at"] is not None
+        and address["ownership_proved_at"] is not None,
         dns_ok=address is not None and rules.dns_ok(address["dns_result"]),
         postal_address=await repo.get_settings(s) is not None,
     )
@@ -1028,6 +1030,12 @@ async def _send_campaign(
             await mailer.send(p.email)
         except SendError as exc:
             error = exc
+        except Exception as exc:  # this one can't be written: the others are still sent
+            logger.exception("campaign email not sent", extra={"workspace_id": workspace_id})
+            error = SendError(
+                f"The email could not be prepared ({type(exc).__name__}).",
+                permanent=isinstance(exc, (ValueError, LookupError, TypeError)),
+            )
         async with workspace_session(sm, workspace_id) as s:
             if error is None:
                 await repo.mark_sent(s, p.recipient_id)

@@ -71,7 +71,9 @@ def test_the_connection_goes_to_the_address_that_was_checked(
 
     monkeypatch.setattr(net.socket, "create_connection", connect)
     with pytest.raises(OSError, match="stop here"):
-        net.PinnedSMTP("mail.ok.test", 587, timeout=1, allow_private=False)
+        net.PinnedSMTP(
+            "mail.ok.test", 587, timeout=1, allow_private=False, deadline=net.Deadline(5)
+        )
     assert seen == [("8.8.8.8", 587)]
 
 

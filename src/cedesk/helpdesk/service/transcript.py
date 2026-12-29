@@ -80,7 +80,7 @@ async def send(
                     "This customer has no email address (a chat customer). Send it to an "
                     "address instead."
                 )
-        elif await email_repo.is_support_address(s, address):
+        elif await email_repo.is_support_address(s, address, caller.workspace_id):
             raise Invalid("That's a help desk support address. Send it to a person's address.")
         # A transcript is agent-initiated, goes to a person and may be answered: a Microsoft
         # address sends it through Microsoft, from the support address (as it always did).

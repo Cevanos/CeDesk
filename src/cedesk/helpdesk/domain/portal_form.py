@@ -16,6 +16,7 @@ from cedesk.helpdesk.domain.portal import FORM_PARTS_MAX
 
 FILES_FIELD = "files"
 _HEAD_MAX = 4096
+_CONTENT_TYPE_MAX = 500  # a long one takes the standard library seconds to read
 _UNREADABLE = "The form can't be read."
 
 
@@ -26,6 +27,8 @@ class PortalForm:
 
 
 def _boundary(content_type: str) -> bytes:
+    if len(content_type) > _CONTENT_TYPE_MAX:
+        raise ValueError(_UNREADABLE)
     boundary = None
     if content_type.lower().startswith("multipart/form-data"):
         try:

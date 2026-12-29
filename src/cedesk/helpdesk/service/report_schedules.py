@@ -410,7 +410,7 @@ async def _send_one(
             member["is_active"]
             and rules.may_receive(owner_access, member_access(member))
             and deliverable(address)
-            and not await email_repo.is_support_address(s, address)
+            and not await email_repo.is_support_address(s, address, workspace_id)
         ):
             eligible.append(address)
     if not eligible:

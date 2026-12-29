@@ -432,7 +432,7 @@ def reader(box: FakeBox, monkeypatch: pytest.MonkeyPatch) -> ImapProvider:
                                    inbound_config={"host": "imap.x.io", "port": 993,
                                                    "security": "ssl", "username": "a"},
                                    inbound_secret="p"))  # fmt: skip
-    monkeypatch.setattr(provider, "_open", lambda: box)
+    monkeypatch.setattr(provider, "_open", lambda deadline: box)
     return provider
 
 

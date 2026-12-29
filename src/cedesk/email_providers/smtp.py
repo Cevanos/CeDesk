@@ -6,7 +6,6 @@ threading headers and files are unchanged. The connection is pinned (`net`); err
 what they mean for the server's own sender (`cedesk.mail.smtp_error`), with a code.
 """
 
-import asyncio
 import re
 import smtplib
 import ssl
@@ -15,7 +14,7 @@ from email.message import EmailMessage
 from typing import Any
 
 from cedesk.email_providers.base import Opened, TestResult
-from cedesk.email_providers.net import PinnedSMTP, PinnedSMTPSSL, Refused
+from cedesk.email_providers.net import Deadline, PinnedSMTP, PinnedSMTPSSL, Refused, in_thread
 from cedesk.helpdesk.domain.email_providers import (
     MAX_EMAIL_BYTES,
     POSTMARK_METADATA,
@@ -26,7 +25,11 @@ from cedesk.helpdesk.domain.email_providers import (
 )
 from cedesk.mail import OutgoingEmail, SendError, SendReceipt, build, smtp_error
 
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 30  # one answer of the server
+# One email in all: this many times the timeout, plus its size at a slow line's speed.
+TOTAL_TIMEOUTS = 2.5
+BYTES_PER_SECOND = 200_000
+TOTAL_MAX_SECONDS = 180.0
 # SendGrid's answer to the message: "250 Ok: queued as <X-Message-Id>" (unverified: the
 # provider contract test pins it). Its events name the message by that id.
 _QUEUED_AS = re.compile(rb"queued as ([A-Za-z0-9_.-]{6,100})")
@@ -54,15 +57,20 @@ class SmtpProvider:
         if self.kind is Kind.postmark:  # the server token is the username and the password
             self.username = self.password
 
-    def _connect(self) -> smtplib.SMTP:
+    def _deadline(self, size: int = 0) -> Deadline:
+        seconds = self.timeout * TOTAL_TIMEOUTS + size / BYTES_PER_SECOND
+        return Deadline(min(seconds, TOTAL_MAX_SECONDS))
+
+    def _connect(self, deadline: Deadline) -> smtplib.SMTP:
         context = ssl.create_default_context()
         smtp: smtplib.SMTP
         if self.security is Security.ssl:
             smtp = PinnedSMTPSSL(self.host, self.port, timeout=self.timeout,
-                                 allow_private=self.allow_private, context=context)  # fmt: skip
+                                 allow_private=self.allow_private, context=context,
+                                 deadline=deadline)  # fmt: skip
         else:
             smtp = PinnedSMTP(self.host, self.port, timeout=self.timeout,
-                              allow_private=self.allow_private)  # fmt: skip
+                              allow_private=self.allow_private, deadline=deadline)  # fmt: skip
             if self.security is Security.starttls:
                 smtp.starttls(context=context)
         if self.username:
@@ -82,10 +90,20 @@ class SmtpProvider:
         return msg
 
     def _send(self, msg: EmailMessage) -> SendReceipt | None:
-        if self.max_bytes is not None and len(msg.as_bytes()) > self.max_bytes:
+        size = len(msg.as_bytes())
+        if self.max_bytes is not None and size > self.max_bytes:
             raise _too_large()
+        with self._deadline(size) as deadline:
+            try:
+                return self._talk(msg, deadline)
+            except SendError as exc:
+                if deadline.hit and not exc.permanent:
+                    raise SendError("The mail server took too long.", code="timeout") from exc
+                raise
+
+    def _talk(self, msg: EmailMessage, deadline: Deadline) -> SendReceipt | None:
         try:
-            with self._connect() as smtp:
+            with self._connect(deadline) as smtp:
                 smtp.send_message(msg)
                 reply = getattr(smtp, "last_reply", b"")
         except Refused as exc:
@@ -123,11 +141,11 @@ class SmtpProvider:
         return smtp_error(exc)
 
     async def send(self, email: OutgoingEmail) -> SendReceipt | None:
-        return await asyncio.to_thread(lambda: self._send(self._prepare(email)))
+        return await in_thread(lambda: self._send(self._prepare(email)))
 
     def _test(self) -> TestResult:
         try:
-            with self._connect() as smtp:
+            with self._deadline() as deadline, self._connect(deadline) as smtp:
                 smtp.noop()
         except Refused:
             return TestResult(ok=False, code=ErrorCode.config_invalid)
@@ -138,4 +156,4 @@ class SmtpProvider:
 
     async def test(self) -> TestResult:
         """Connects, starts TLS and signs in; sends nothing."""
-        return await asyncio.to_thread(self._test)
+        return await in_thread(self._test)

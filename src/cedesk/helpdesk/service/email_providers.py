@@ -1142,6 +1142,11 @@ class PollResult:
     failed: int = 0
 
 
+def _reader(options: Options) -> Reader:
+    # A private mail server only for a Custom provider on a developer's machine.
+    return lambda o: ImapProvider(o, allow_private=options.allow_private and o.kind == Kind.smtp)
+
+
 async def poll_mailboxes(
     sm: Sessionmaker,
     sealer: Sealer,
@@ -1155,22 +1160,47 @@ async def poll_mailboxes(
 ) -> PollResult:
     """One pass: every workspace's IMAP providers that are due. A mailbox that fails waits
     longer each time (up to an hour); one that refuses the sign-in shows it."""
-    # A private mail server only for a Custom provider on a developer's machine.
-    read: Reader = reader or (lambda o: ImapProvider(
-        o, allow_private=options.allow_private and o.kind == Kind.smtp))  # fmt: skip
+    read: Reader = reader or _reader(options)
     async with sm() as s, s.begin():
         workspace_ids = await auth_repo.all_workspace_ids(s)
     result = PollResult()
     for workspace_id in workspace_ids:
         try:
-            async with workspace_session(sm, workspace_id) as s:
-                rows = await repo.claim_imap(s, IMAP_LEASE_SECONDS)
-            for row in rows:
-                await _poll_one(sm, sealer, read, row, every_seconds=every_seconds,
-                                max_bytes=max_bytes, store=store, file_max_bytes=file_max_bytes,
-                                result=result)  # fmt: skip
+            got = await poll_workspace(
+                sm, sealer, options, workspace_id, every_seconds=every_seconds,
+                max_bytes=max_bytes, store=store, file_max_bytes=file_max_bytes, reader=read,
+            )  # fmt: skip
         except Exception:
             logger.exception("mailbox pass failed", extra={"workspace_id": workspace_id})
+            continue
+        result.received += got.received
+        result.skipped += got.skipped
+        result.failed += got.failed
+    return result
+
+
+async def poll_workspace(
+    sm: Sessionmaker,
+    sealer: Sealer,
+    options: Options,
+    workspace_id: UUID,
+    *,
+    every_seconds: int,
+    max_bytes: int,
+    store: ObjectStore | None = None,
+    file_max_bytes: int = 0,
+    reader: Reader | None = None,
+) -> PollResult:
+    """The workspace's mailboxes that are due (the worker's lane runs this, many workspaces
+    at once, so a slow mail server only holds up its own)."""
+    read: Reader = reader or _reader(options)
+    result = PollResult()
+    async with workspace_session(sm, workspace_id) as s:
+        rows = await repo.claim_imap(s, IMAP_LEASE_SECONDS)
+    for row in rows:
+        await _poll_one(sm, sealer, read, row, every_seconds=every_seconds,
+                        max_bytes=max_bytes, store=store, file_max_bytes=file_max_bytes,
+                        result=result)  # fmt: skip
     return result
 
 

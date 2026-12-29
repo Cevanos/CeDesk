@@ -65,10 +65,11 @@ Plan 5.1 adds (each one's side effect is done by the service, in the same transa
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from functools import cached_property
 from typing import Any
 from uuid import UUID
 
@@ -89,6 +90,7 @@ MAX_PARTS = 10  # conditions, and actions, per rule
 MAX_WORDS = 50
 MAX_WORD = 100
 NAME_MAX = 80
+TEXT_READ_MAX = 200_000  # characters of a ticket that text conditions read
 EMAIL_MAX = 5000  # an automatic email's text
 NOTE_MAX = 200  # notify_supervisors' note
 MAX_MINUTES = 525_600  # a year: snooze and time_since
@@ -737,6 +739,31 @@ class Facts:
     ai_changed: frozenset[str] = frozenset()
     ai_trigger: str | None = None
     ai_resolvable: bool = False  # Phase 3 (C29)
+    # Which words of the text conditions are in `text`, when they were looked up at once
+    # (`words_in`); a word not looked up is searched for when a condition asks.
+    looked_up: frozenset[str] = frozenset()
+    said: frozenset[str] = frozenset()
+
+    @cached_property
+    def _lower(self) -> str:
+        return self.text.lower()
+
+    def says_any(self, words: Iterable[str]) -> bool:
+        return any(w in self.said if w in self.looked_up else w in self._lower for w in words)
+
+
+def read_part(text: str) -> str:
+    """What text conditions read of a ticket: all of it, or the start and the end of a very
+    long one (`TEXT_READ_MAX` characters; a customer can write without end)."""
+    if len(text) <= TEXT_READ_MAX:
+        return text
+    half = TEXT_READ_MAX // 2
+    return f"{text[:half]} {text[-half:]}"
+
+
+def words_in(text: str, words: Iterable[str]) -> frozenset[str]:
+    lower = text.lower()
+    return frozenset(w for w in words if w in lower)
 
 
 @dataclass(frozen=True)
@@ -1278,8 +1305,7 @@ def stored_action(a: Action) -> dict[str, Any]:
 
 def matches(condition: Condition, facts: Facts, state: State) -> bool:
     if isinstance(condition, TextContainsAny):
-        text = facts.text.lower()
-        return any(word in text for word in condition.words)
+        return facts.says_any(condition.words)
     if isinstance(condition, ChannelIn):
         return facts.channel in condition.channels
     if isinstance(condition, ToAddressContains):
@@ -1585,7 +1611,7 @@ def why(condition: Condition, facts: Facts, state: State) -> str:
     """What the ticket actually has, in a few plain words, for test mode ("the ticket is
     not snoozed"). Says the fact, not the verdict, so it reads right for a pass or a fail."""
     if isinstance(condition, TextContainsAny):
-        hit = any(word in facts.text.lower() for word in condition.words)
+        hit = facts.says_any(condition.words)
         return "the message has one of the words" if hit else "the message has none of the words"
     if isinstance(condition, ChannelIn):
         return f"the channel is {_name(facts.channel)}"

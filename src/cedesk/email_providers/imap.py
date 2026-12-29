@@ -12,7 +12,6 @@ never the mailbox's history.
 - An email over `max_bytes` is skipped (counted) and never fetched.
 """
 
-import asyncio
 import imaplib
 import re
 import ssl
@@ -21,10 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cedesk.email_providers.base import Opened, TestResult
-from cedesk.email_providers.net import PinnedIMAP4, PinnedIMAP4SSL, Refused
+from cedesk.email_providers.net import Deadline, PinnedIMAP4, PinnedIMAP4SSL, Refused, in_thread
 from cedesk.helpdesk.domain.email_providers import ErrorCode, Security
 
-TIMEOUT_SECONDS = 30
+TIMEOUT_SECONDS = 30  # one answer of the server
+TOTAL_TIMEOUTS = 2.5  # one pass in all, as many times the timeout
 BATCH = 50
 _SIZE = re.compile(rb"UID (\d+) RFC822\.SIZE (\d+)|RFC822\.SIZE (\d+) UID (\d+)")
 
@@ -68,31 +68,38 @@ class ImapProvider:
         self.timeout = timeout
         self.batch = batch
 
-    def _open(self) -> imaplib.IMAP4:
+    def _deadline(self) -> Deadline:
+        return Deadline(self.timeout * TOTAL_TIMEOUTS)
+
+    def _open(self, deadline: Deadline) -> imaplib.IMAP4:
         try:
             box: imaplib.IMAP4
             if self.security is Security.ssl:
                 box = PinnedIMAP4SSL(self.host, self.port, timeout=self.timeout,
                                      allow_private=self.allow_private,
-                                     context=ssl.create_default_context())  # fmt: skip
+                                     context=ssl.create_default_context(),
+                                     deadline=deadline)  # fmt: skip
             else:
                 box = PinnedIMAP4(self.host, self.port, timeout=self.timeout,
-                                  allow_private=self.allow_private)  # fmt: skip
+                                  allow_private=self.allow_private, deadline=deadline)  # fmt: skip
         except Refused as exc:
             raise MailboxFailed(ErrorCode.config_invalid) from exc
         except TimeoutError as exc:
             raise MailboxFailed(ErrorCode.timeout) from exc
-        except OSError as exc:
-            raise MailboxFailed(ErrorCode.provider_unavailable) from exc
+        except (OSError, imaplib.IMAP4.error) as exc:
+            raise MailboxFailed(_late(deadline)) from exc
         try:
             box.login(self.username, self.password)
             status, _ = box.select(f'"{self.folder}"', readonly=True)
         except imaplib.IMAP4.error as exc:
             _close(box)
-            raise MailboxFailed(_login_failed(str(exc))) from exc
+            # Cut off, or the connection broke: not a wrong password.
+            broke = deadline.hit or isinstance(exc, imaplib.IMAP4.abort)
+            code = _late(deadline) if broke else _login_failed(str(exc))
+            raise MailboxFailed(code) from exc
         except OSError as exc:
             _close(box)
-            raise MailboxFailed(ErrorCode.provider_unavailable) from exc
+            raise MailboxFailed(_late(deadline)) from exc
         if status != "OK":
             _close(box)
             raise MailboxFailed(ErrorCode.config_invalid)
@@ -109,7 +116,12 @@ class ImapProvider:
         return None
 
     def _fetch(self, cursor: Cursor | None, max_bytes: int) -> Fetched:
-        box = self._open()
+        with self._deadline() as deadline:
+            return self._read(cursor, max_bytes, deadline)
+
+    def _read(self, cursor: Cursor | None, max_bytes: int, deadline: Deadline) -> Fetched:
+        box = self._open(deadline)
+        out: Fetched | None = None
         try:
             validity = self._number(box, "UIDVALIDITY") or 0
             uid_next = self._number(box, "UIDNEXT")
@@ -145,10 +157,10 @@ class ImapProvider:
                     out.emails.append((uid, raw))
                 out.cursor = Cursor(validity, uid)
             return out
-        except imaplib.IMAP4.error as exc:
-            raise MailboxFailed(ErrorCode.provider_unavailable) from exc
-        except OSError as exc:
-            raise MailboxFailed(ErrorCode.provider_unavailable) from exc
+        except (OSError, imaplib.IMAP4.error) as exc:
+            if out is not None and out.cursor != cursor:
+                return out  # what was read counts; the next pass goes on from there
+            raise MailboxFailed(_late(deadline)) from exc
         finally:
             _close(box)
 
@@ -166,18 +178,23 @@ class ImapProvider:
         return None
 
     async def fetch(self, cursor: Cursor | None, max_bytes: int) -> Fetched:
-        return await asyncio.to_thread(self._fetch, cursor, max_bytes)
+        return await in_thread(lambda: self._fetch(cursor, max_bytes))
 
     def _test(self) -> TestResult:
         try:
-            _close(self._open())
+            with self._deadline() as deadline:
+                _close(self._open(deadline))
         except MailboxFailed as exc:
             return TestResult(ok=False, code=exc.code)
         return TestResult(ok=True)
 
     async def test(self) -> TestResult:
         """Connects, signs in and opens the folder; reads nothing."""
-        return await asyncio.to_thread(self._test)
+        return await in_thread(self._test)
+
+
+def _late(deadline: Deadline) -> ErrorCode:
+    return ErrorCode.timeout if deadline.hit else ErrorCode.provider_unavailable
 
 
 def _login_failed(text: str) -> ErrorCode:

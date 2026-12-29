@@ -15,6 +15,7 @@ from datetime import timedelta
 from uuid import UUID
 
 from cedesk.helpdesk.domain import attachments as file_rules
+from cedesk.helpdesk.domain.email import safe_in_header
 
 CODE_LIFETIME = timedelta(minutes=10)
 CODE_TRIES = 5  # wrong codes before that code stops working
@@ -40,7 +41,7 @@ class BadSetting(ValueError):
 def normalise_email(email: str) -> str | None:
     """Lower-case and trimmed, or None when it isn't an email address."""
     value = email.strip().lower()
-    if len(value) > 254 or not EMAIL.match(value):
+    if len(value) > 254 or not EMAIL.match(value) or not safe_in_header(value):
         return None
     return value
 

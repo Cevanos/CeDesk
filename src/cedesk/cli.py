@@ -8,6 +8,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from uuid import UUID
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -332,6 +333,7 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.domain import signup as signup_rules
     from cedesk.helpdesk.domain.import_lifecycle import Mode as ImportMode
     from cedesk.helpdesk.domain.limits import parse_plans
+    from cedesk.helpdesk.repo.auth import all_workspace_ids
     from cedesk.helpdesk.service import limits as plan_limits
     from cedesk.helpdesk.service.agent import expire_everywhere as expire_proposals
     from cedesk.helpdesk.service.ai_autonomy import expire_everywhere as expire_ai_suggestions
@@ -362,7 +364,7 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.cevanos import CevanosHandler, ChatPoller
     from cedesk.helpdesk.service.csat import CsatHandler
     from cedesk.helpdesk.service.delivery import Handler, deliver_due
-    from cedesk.helpdesk.service.email import send_due
+    from cedesk.helpdesk.service.email import send_due, send_provider_mail
     from cedesk.helpdesk.service.email_in import poll
     from cedesk.helpdesk.service.handover_insights import HANDLERS as handover_handlers
     from cedesk.helpdesk.service.handover_insights import run_due as run_handover_insights
@@ -417,7 +419,8 @@ def _worker(once: bool) -> int:
     from cedesk.helpdesk.service.triage_backfill import run_everywhere as run_triage_backfills
     from cedesk.helpdesk.service.webhooks import WebhookFanout
     from cedesk.helpdesk.service.webhooks import prune_everywhere as prune_webhooks
-    from cedesk.helpdesk.service.webhooks import send_due as send_webhooks
+    from cedesk.helpdesk.service.webhooks import send_workspace as send_webhooks
+    from cedesk.lanes import WorkspaceLane
     from cedesk.mail import MailboxError, make_mailbox, make_mailer
     from cedesk.microsoft_client import make_microsoft
     from cedesk.push_client import FcmClient, PushConfigError
@@ -504,12 +507,59 @@ def _worker(once: bool) -> int:
             if settings.email_providers_enabled
             else None
         )
-        mailboxes_at = 0.0
         # Slack alerts for Urgent and High tickets, when the workspace installed the app.
         handlers.append(
             SlackAlertHandler(sm, sealer, make_post, slack_bound, app_url=settings.app_url)
         )
         webhook_client = WebhookClient()
+
+        # Work that waits on a server a workspace named (its webhooks, its mail server) runs in
+        # lanes beside this loop, each workspace on its own: a slow one holds nobody up.
+        async def workspaces() -> list[UUID]:
+            async with sm() as s, s.begin():
+                return list(await all_workspace_ids(s))
+
+        async def webhooks_of(workspace_id: UUID) -> None:
+            hooks = await send_webhooks(sm, sealer, webhook_client, workspace_id)
+            if hooks.delivered or hooks.retrying or hooks.failed:
+                logger.info(
+                    f"webhooks: {hooks.delivered} delivered, {hooks.retrying} "
+                    f"retrying, {hooks.failed} failed",
+                    extra={"event": "webhook", "workspace_id": workspace_id},
+                )
+
+        async def provider_mail_of(workspace_id: UUID) -> None:
+            assert providers is not None
+            sent = await send_provider_mail(
+                sm, mailer, providers, workspace_id, store=store, scanning=scanner is not None
+            )
+            if sent.by_provider:  # sent, and failures by code
+                counts = ", ".join(f"{n} {k}" for k, n in sorted(sent.by_provider.items()))
+                logger.info(f"email providers: {counts}",
+                            extra={"event": "email_provider", "workspace_id": workspace_id,
+                                   "outcomes": sent.by_provider})  # fmt: skip
+
+        async def mailboxes_of(workspace_id: UUID) -> None:
+            read = await providers_service.poll_workspace(
+                sm, sealer, provider_options, workspace_id,
+                every_seconds=settings.email_provider_imap_seconds,
+                max_bytes=settings.inbound_email_max_bytes, store=store,
+                file_max_bytes=settings.attachment_max_bytes,
+            )  # fmt: skip
+            if read.received or read.failed or read.skipped:
+                logger.info(
+                    f"provider mailboxes: {read.received} emails in, "
+                    f"{read.skipped} too large, {read.failed} not read",
+                    extra={"event": "email_in", "workspace_id": workspace_id},
+                )
+
+        every = settings.worker_interval_seconds
+        lanes = [WorkspaceLane("webhooks", workspaces, webhooks_of, every=every)]
+        if providers is not None:
+            lanes += [
+                WorkspaceLane("provider mail", workspaces, provider_mail_of, every=every),
+                WorkspaceLane("provider mailboxes", workspaces, mailboxes_of, every=10),
+            ]
         chats = ChatPoller(sm, cevanos, batch=settings.cevanos_poll_batch)
         importers = make_importers(
             settings.secret_key.get_secret_value(),
@@ -570,6 +620,7 @@ def _worker(once: bool) -> int:
                 lane = asyncio.create_task(sign_up_codes, name="signup-mail")
         # Tickets made before SLA was wired (or while the SLA code had a bug) get their
         # stored due time, so `sort=sla` is right after every deploy without a manual step.
+        side_lanes = [] if once else [asyncio.create_task(x.run(), name=x.name) for x in lanes]
         try:
             await refresh_everywhere(sm)
         except Exception:
@@ -595,31 +646,16 @@ def _worker(once: bool) -> int:
                         )
                 if mailbox is not None:
                     try:
-                        received = await poll(sm, mailbox, store, settings.attachment_max_bytes)
+                        received = await poll(
+                            sm, mailbox, store, settings.attachment_max_bytes,
+                            require_proof=settings.signup_enabled,
+                        )  # fmt: skip
                     except MailboxError as exc:
                         received = []
                         logger.warning("mailbox not read", extra={"error": str(exc)})
                     if received:
                         outcomes = ", ".join(sorted(r.outcome.value for r in received))
                         logger.info(f"emails in: {outcomes}", extra={"event": "email_in"})
-                if providers is not None and time.monotonic() - mailboxes_at >= 10:
-                    mailboxes_at = time.monotonic()
-                    try:
-                        read = await providers_service.poll_mailboxes(
-                            sm, sealer, provider_options,
-                            every_seconds=settings.email_provider_imap_seconds,
-                            max_bytes=settings.inbound_email_max_bytes, store=store,
-                            file_max_bytes=settings.attachment_max_bytes,
-                        )  # fmt: skip
-                    except Exception:
-                        logger.exception("provider mailbox pass failed")
-                    else:
-                        if read.received or read.failed or read.skipped:
-                            logger.info(
-                                f"provider mailboxes: {read.received} emails in, "
-                                f"{read.skipped} too large, {read.failed} not read",
-                                extra={"event": "email_in"},
-                            )
                 if scanner is not None:  # before sending: emailed files must be clean
                     scanned = await scan_due(sm, store, scanner)
                     if scanned.infected or scanned.failed:
@@ -671,6 +707,8 @@ def _worker(once: bool) -> int:
                     microsoft_send=microsoft_mailer.send if microsoft_mailer else None,
                     start=send_from,
                     providers=providers,
+                    # In their own lane; with providers off they fail here, at once.
+                    provider_only=False if providers is not None else None,
                 )
                 send_from = result.next_start
                 if result.sent or result.retrying or result.failed:
@@ -679,11 +717,9 @@ def _worker(once: bool) -> int:
                         f"{result.failed} failed, {result.deferred} deferred",
                         extra={"event": "email"},
                     )
-                if result.by_provider:  # through email providers: sent, and failures by code
-                    counts = ", ".join(f"{n} {k}" for k, n in sorted(result.by_provider.items()))
-                    logger.info(f"email providers: {counts}",
-                                extra={"event": "email_provider",
-                                       "outcomes": result.by_provider})  # fmt: skip
+                if once:  # what waits on the workspaces' own servers, one pass each
+                    for side in lanes:
+                        await side.once()
                 # Campaign emails (plan phase 6) after the ticket emails, so a reply never
                 # waits behind a campaign; each workspace within its per-minute limit.
                 try:
@@ -707,17 +743,6 @@ def _worker(once: bool) -> int:
                     logger.exception("push pass failed")
                 if banners:
                     logger.info(f"push: {banners} banners", extra={"event": "push"})
-                try:
-                    hooks = await send_webhooks(sm, sealer, webhook_client)
-                except Exception:
-                    logger.exception("webhook pass failed")
-                else:
-                    if hooks.delivered or hooks.retrying or hooks.failed:
-                        logger.info(
-                            f"webhooks: {hooks.delivered} delivered, {hooks.retrying} "
-                            f"retrying, {hooks.failed} failed",
-                            extra={"event": "webhook"},
-                        )
                 # Workflow runs whose wait is over (feature-gap plan 5.3). Every tick, not every
                 # minute, so a wait ends within seconds of its time; the query is indexed.
                 try:
@@ -1002,6 +1027,11 @@ def _worker(once: bool) -> int:
                     upload_check.cancel()
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     await upload_check
+            for side_lane in side_lanes:
+                side_lane.cancel()
+            for side_lane in side_lanes:
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await side_lane
             if lane is not None:
                 lane.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

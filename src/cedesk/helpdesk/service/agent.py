@@ -18,6 +18,7 @@ The worker expires proposals nobody decided in 24 hours (`expire_everywhere`).
 The Cevanos AI flow and its credits are untouched: this needs no Cevanos connection.
 """
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -160,6 +161,16 @@ async def agent_ticket(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> Age
         rows = await repo.conversation(s, ticket_id, rules.MESSAGES_SHOWN)
         card = await repo.customer_card(s, detail["contact_id"])
         await _audit(s, caller, "read", label(int(detail["number"])), ticket_id)
+    erased = card is not None and card["erased_at"] is not None
+    # In a thread: long messages take a while to read, and the server answers others meanwhile.
+    ticket, lines = await asyncio.to_thread(_without_secrets, detail, rows)
+    return AgentTicket(ticket, lines, None if erased else card)
+
+
+def _without_secrets(
+    detail: Row, rows: Sequence[Row]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The ticket and its messages (`rows` newest first), oldest first, sensitive values out."""
     secrets = secrets_in([str(detail["subject"] or ""), *(str(m["body"] or "") for m in rows)])
     lines = [
         {
@@ -171,8 +182,7 @@ async def agent_ticket(sm: Sessionmaker, caller: Caller, ticket_id: UUID) -> Age
         }
         for m in reversed(rows)
     ]
-    erased = card is not None and card["erased_at"] is not None
-    return AgentTicket(_scrubbed(detail, secrets), lines, None if erased else card)
+    return _scrubbed(detail, secrets), lines
 
 
 async def propose(

@@ -5,7 +5,7 @@ topic: channels
 order: 2
 summary: Prove customer email reaches CeDesk, and that your domain is set up so your replies are not marked as spam.
 status: draft
-updated: 2026-11-24
+updated: 2026-12-28
 who: Admins
 plan: All workspaces
 routes:
@@ -26,6 +26,8 @@ Two checks make sure email works both ways. **Forwarding** proves that mail sent
 3. Select **Send check**.
 
 CeDesk emails the address a one-time code from itself, to itself. When it comes back in, Forwarding turns verified. The check email never makes a ticket. A check works for 7 days. You can send another a minute after the last one.
+
+On a server where anyone can sign up, a new address receives no customer email until its check has come back. Campaigns need the check on every server.
 
 ## Check the DNS records
 
@@ -56,5 +58,6 @@ Under **Deliverability**, Forwarding says it is verified and each DNS record say
 |--------------|-----|------------|
 | Forwarding stays "Not checked yet" | The check email did not come back. | Check the forwarding rule at your mail provider and send again. |
 | The check email failed to send | The mail service refused it, for example your domain is not verified there. | Verify the domain with your mail service. |
+| Customer email to a new address makes no tickets | Anyone can sign up on this server, and the address is not proved yet. | Set up the forwarding rule and select **Send check**. |
 | A second check is refused | The last one was sent under a minute ago. | Wait a minute. |
 | DKIM is "wrong" | No selector, or the record is missing. | Type the selector from your mail provider and add its DKIM record. |

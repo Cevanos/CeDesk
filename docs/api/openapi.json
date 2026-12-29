@@ -14750,7 +14750,7 @@
           "email"
         ],
         "summary": "Email the address a one-time code to check it forwards to CeDesk (Admin)",
-        "description": "The email comes from the address itself, to itself. When it comes back in (forwarding, or the mailbox CeDesk reads), `forwarding_verified` turns true; it never makes a ticket. 409 when the last check was sent under a minute ago.",
+        "description": "The email comes from the address itself (from the server's own sender when the address uses an email provider), to the address. When it comes back in (forwarding, or the mailbox CeDesk reads), `forwarding_verified` turns true; it never makes a ticket. 409 when the last check was sent under a minute ago.",
         "operationId": "forwarding_check_api_v1_email_addresses__address_id__forwarding_check_post",
         "security": [
           {
@@ -39826,6 +39826,18 @@
               }
             ],
             "title": "Forwarding Verified At"
+          },
+          "ownership_proved": {
+            "type": "boolean",
+            "title": "Ownership Proved",
+            "description": "The workspace showed it reads this mailbox: a forwarding check the server sent came back. Campaigns need it.",
+            "default": true
+          },
+          "needs_proof": {
+            "type": "boolean",
+            "title": "Needs Proof",
+            "description": "Emails to this address are NOT taken in yet: on this server anyone can sign up, so an address receives email only after its forwarding check came back. Show the forwarding check as a step the Admin must do. Email that comes in through the workspace's own provider or Microsoft 365 is not held back.",
+            "default": false
           },
           "forwarding_check_sent_at": {
             "anyOf": [

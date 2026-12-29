@@ -450,8 +450,9 @@ _PAN = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
 _PASSWORD = re.compile(
     r"(?i)\b(?:password|passcode|passwort|contraseña|mot de passe|pwd"
     r"|(?<!address )(?<!area )(?<!postal )pin)"  # a postal PIN code is not a secret
-    r"\s*(?:(?:is|was)\b\s*[:=-]?|[:=-])\s*"
-    r"(?:(?:still|the|an?)\s+)*"
+    # `*+`: a run of spaces is read once, never tried again in pieces (time stays linear)
+    r"\s*+(?:(?:is|was)\b\s*+[:=-]?|[:=-])\s*+"
+    r"(?:(?:still|the|an?)\s++)*"
     r"(?!\[[a-z ]+ removed\])"  # never CeDesk's own "[… removed]"
     # "my password is not working" holds no password
     r"(?!(?:not|no|wrong|incorrect|invalid|expired|working|being|still|the|an?|please|reset"
@@ -491,10 +492,12 @@ def sensitive_spans(text: str) -> list[tuple[str, int, int]]:
 
 
 def redacted(text: str, spans: Sequence[tuple[str, int, int]]) -> str:
-    out = text
-    for kind, start, end in sorted(spans, key=lambda s: -s[1]):
-        out = out[:start] + f"[{kind.replace('_', ' ')} removed]" + out[end:]
-    return out
+    out: list[str] = []
+    at = 0
+    for kind, start, end in sorted(spans, key=lambda s: s[1]):
+        out += [text[at:start], f"[{kind.replace('_', ' ')} removed]"]
+        at = end
+    return "".join([*out, text[at:]])
 
 
 def secrets_in(texts: Iterable[str]) -> list[tuple[str, str]]:
@@ -517,11 +520,36 @@ def outbound(text: str, secrets: Sequence[tuple[str, str]] = ()) -> str:
     `sensitive_spans` finds taken out. Not for text a person is about to send."""
     out = redact(text)[0]
     out = redacted(out, sensitive_spans(out))
-    for kind, value in secrets:
-        out = re.sub(
-            rf"(?<![\w-]){re.escape(value)}(?![\w-])", f"[{kind.replace('_', ' ')} removed]", out
-        )
-    return out
+    return redacted(out, _repeats(out, secrets)) if secrets else out
+
+
+_WORD_START = re.compile(r"(?<![\w-])")
+_WORD_CHAR = re.compile(r"[\w-]")
+
+
+def _repeats(text: str, secrets: Sequence[tuple[str, str]]) -> list[tuple[str, int, int]]:
+    """Where the values of `secrets` stand on their own in `text`. One pass with the values
+    looked up by how they start, so the time does not grow with (values) x (text). Matches
+    that overlap are taken out as one."""
+    kinds = {value: kind for kind, value in secrets}  # each at least 3 characters
+    lengths: dict[str, set[int]] = {}
+    for value in kinds:
+        lengths.setdefault(value[:3], set()).add(len(value))
+    by_start = {start: sorted(sizes, reverse=True) for start, sizes in lengths.items()}
+    found: list[tuple[str, int, int]] = []
+    for m in _WORD_START.finditer(text):
+        at = m.start()
+        for length in by_start.get(text[at : at + 3], ()):  # the longest first
+            value, end = text[at : at + length], at + length
+            if value not in kinds or _WORD_CHAR.match(text, end):
+                continue
+            if found and at < found[-1][2]:
+                kind, start, before = found[-1]
+                found[-1] = (kind, start, max(before, end))
+            else:
+                found.append((kinds[value], at, end))
+            break
+    return found
 
 
 def merge_sensitive(

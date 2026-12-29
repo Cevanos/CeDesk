@@ -20,6 +20,7 @@ its line number and left out; it never stops the import.
 import csv
 import hashlib
 import io
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -42,6 +43,7 @@ from cedesk.helpdesk.domain.portal import normalise_email
 
 MAX_BYTES = 25 * 1024 * 1024
 MAX_ROWS = 200_000
+MAX_COLUMNS = 500
 REQUIRED = (
     "ticket_id", "subject", "requester_email", "message_from", "message_body",
     "message_created_at",
@@ -99,6 +101,16 @@ def _column(name: str | None) -> str:
     return (name or "").strip().lower().replace(" ", "_")
 
 
+def _check_width(text: str) -> None:
+    """Checked before anything else is read: every row costs as much as the header is wide."""
+    try:
+        header = next((row for row in csv.reader(io.StringIO(text, newline="")) if row), [])
+    except csv.Error:
+        return  # `_check_quotes` says what is wrong
+    if len(header) > MAX_COLUMNS:
+        raise BadFile(f"The file has more than {MAX_COLUMNS} columns.")
+
+
 def _check_quotes(text: str) -> None:
     """A quote that is never closed makes the rest of the file one cell, without an error:
     a last line of our own is then read as part of that cell instead of as a row."""
@@ -154,13 +166,14 @@ class CsvConnector:
             text = data.decode("utf-8-sig").replace("\x00", "")  # Postgres refuses NUL
         except UnicodeDecodeError:
             raise BadFile("The file isn't UTF-8. Save it as CSV (UTF-8).") from None
+        _check_width(text)
         _check_quotes(text)
         # newline="": a line may end in \r\n, \n or a lone \r, and a quoted field keeps its own.
         reader = csv.DictReader(io.StringIO(text, newline=""))
         drafts: dict[str, _Draft] = {}
         try:
             names = [_column(name) for name in reader.fieldnames or []]
-            twice = sorted({n for n in names if n and names.count(n) > 1})
+            twice = sorted(n for n, times in Counter(names).items() if n and times > 1)
             if twice:
                 raise BadFile("Two columns have the same header: " + ", ".join(twice) + ".")
             missing = [c for c in REQUIRED if c not in names]

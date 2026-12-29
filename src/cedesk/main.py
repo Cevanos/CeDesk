@@ -18,6 +18,7 @@ from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from cedesk import logs
+from cedesk.body_limit import BodyLimit
 from cedesk.captcha import Turnstile
 from cedesk.cevanos_client import make_cevanos
 from cedesk.db import make_engine, make_sessionmaker
@@ -111,6 +112,7 @@ from cedesk.helpdesk.api import triage as triage_api
 from cedesk.helpdesk.api import two_factor as two_factor_api
 from cedesk.helpdesk.api import views as views_api
 from cedesk.helpdesk.api import webhooks as webhooks_api
+from cedesk.helpdesk.api.deps import address_limit
 from cedesk.helpdesk.api.multipart import UploadSlots
 from cedesk.helpdesk.domain import agent as agent_rules
 from cedesk.helpdesk.domain import bulk as bulk_rules
@@ -149,6 +151,7 @@ HTTP_CODES = {
     404: "NotFound",
     405: "MethodNotAllowed",
     409: "Conflict",
+    413: "TooLarge",
     422: "Invalid",
     429: "TooManyAttempts",
     503: "Unavailable",
@@ -325,6 +328,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.captcha = Turnstile(secret.get_secret_value()) if secret else None
     # Sign-up passwords hashed at once (each Argon2 hash takes about 64 MB).
     app.state.signup_hash_slots = asyncio.Semaphore(settings.signup_hash_slots)
+
+    # Added first, so it is the innermost: it sees the route the router chose.
+    app.add_middleware(BodyLimit, limited_by=address_limit)
 
     @app.middleware("http")
     async def request_log(request: Request, call_next: Any) -> Response:

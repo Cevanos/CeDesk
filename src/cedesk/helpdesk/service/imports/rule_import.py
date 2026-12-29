@@ -8,6 +8,7 @@ refused with every reason, or report only. Drafts are only ever saved DISABLED i
 Sandbox (`sandbox.add_drafts`); publishing stays the Sandbox's deploy, by an Admin.
 """
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -140,7 +141,8 @@ async def convert_and_place(
         types = {str(r["name"]).lower(): r["id"] for r in await catalog.list_types(s)}
         fields = frozenset(str(r["key"]) for r in await field_repo.all_fields(s))
     targets = rule_convert.Targets(source.groups, teams, types, fields)
-    entries = _convert(source, targets)
+    # In a thread: a file may hold 2,000 rules, and the server answers others meanwhile.
+    entries = await asyncio.to_thread(_convert, source, targets)
     candidates = [
         Candidate(i, e.item.title, e.item.event, e.item.conditions, e.item.actions, e.item.timer)
         for i, e in enumerate(entries)
