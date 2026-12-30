@@ -134,16 +134,15 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
 
   const finish = useFinishImportOAuth();
 
-  // Back from the vendor's sign-in page: ?import_oauth=<result>&source=<id>&connection=<id>.
+  // Back from the vendor's sign-in page: ?import_oauth=<result>&source=<id>[&connection=<id>].
+  // The outcome of a connection is read from the server's answer.
   // `finish` carries a one-time code in the #fragment: post it once, with the usual sign-in.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const result = params.get("import_oauth");
     if (!result) return;
     const sourceId = params.get("source");
-    const connection = params.get("connection");
-    const pending =
-      result === "finish" ? parseOAuthFinish(window.location.search, window.location.hash) : null;
+    const pending = parseOAuthFinish(window.location.search, window.location.hash);
     // Clean the address bar first so the code never stays in history or a copied link.
     for (const k of ["import_oauth", "source", "connection"]) params.delete(k);
     const rest = params.toString();
@@ -151,23 +150,17 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
     const def = SOURCES.find((x) => x.id === sourceId);
     if (!def) return;
 
-    const show = (r: string, connectionId: string | null) => {
-      if (r === "connected" && connectionId) {
-        toast.success(oauthResultMessage(r, def.label));
-        setStage({ name: "plan", connectionId, source: def.id, account: null });
-        return;
-      }
+    const showNotice = (r: string) =>
       setStage({
         name: "connect",
         source: def,
         notice: oauthResultMessage(r, def.label),
         pickOrg: r === "pick_org",
       });
-    };
 
     if (result === "finish") {
       if (!pending) {
-        show("expired", null);
+        showNotice("expired");
         return;
       }
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time read of the URL after the redirect
@@ -180,20 +173,33 @@ function Wizard({ onHistory }: { onHistory: () => void }) {
           location: pending.location,
         },
         {
-          onSuccess: (r) => show(r.result, r.connectionId ?? pending.connection),
+          onSuccess: (r) => {
+            if (r.result === "connected" && r.connectionId) {
+              toast.success(oauthResultMessage(r.result, def.label));
+              setStage({
+                name: "plan",
+                connectionId: r.connectionId,
+                source: def.id,
+                account: null,
+              });
+              return;
+            }
+            showNotice(r.result);
+          },
           onError: (e) => {
             if (e instanceof ApiError && e.status === 403) {
               toast.error("You can't change settings.");
               setStage({ name: "source" });
               return;
             }
-            show("try_again", null);
+            showNotice("try_again");
           },
         },
       );
       return;
     }
-    show(result, connection);
+    // "connected" is only shown after the finish request.
+    showNotice(result === "connected" ? "try_again" : result);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, on landing
   }, []);
 
