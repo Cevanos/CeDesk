@@ -619,10 +619,10 @@ async def test_a_check_that_keeps_failing_goes_back_to_the_admin(
     await send(up, w, upload, list(files.values()))
     assert (await complete(up, w["admin"], upload["id"])).status_code == 202
     for _ in range(upload_service.CHECK_ATTEMPTS):
-        await upload_service.check_due(sm, importers_of(up), budget=0.5)
+        await upload_service.check_due(sm, importers_of(up))
         state = ok(await up.get(f"{UP}/{upload['id']}", headers=w["admin"]))
         assert state["state"] == "checking"
-    await upload_service.check_due(sm, importers_of(up), budget=0.5)
+    await upload_service.check_due(sm, importers_of(up))
     state = ok(await up.get(f"{UP}/{upload['id']}", headers=w["admin"]))
     assert state["state"] == "receiving"
     assert "couldn't be checked" in json.dumps(state["problems"])
