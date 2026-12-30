@@ -24,15 +24,20 @@ export type DocPage = {
 export type DocSection = { slug: string; title: string; description: string; count: string };
 export type DocLink = { href: string; title: string; summary: string };
 
+const ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  "#39": "'",
+  "#x27": "'",
+};
+// One pass, so `&amp;lt;` stays the text `&lt;`.
 const decode = (s: string) =>
-  s
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
-const strip = (s: string) =>
-  decode(s.replace(/<[^>]+>/g, ""))
+  s.replace(/&(amp|lt|gt|quot|#39|#x27);/g, (m, name: string) => ENTITIES[name] ?? m);
+/** The plain text of a piece of HTML. No `<` from a tag survives, closed or not. */
+export const strip = (s: string) =>
+  decode(s.replace(/<[^>]*(>|$)/g, ""))
     .replace(/\s+/g, " ")
     .trim();
 // The generator wrote some separators as a broken character; show a middle dot / dash.

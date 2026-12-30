@@ -13,6 +13,8 @@ describe("safeNext", () => {
     "//evil.example",
     "/\\evil.example",
     "javascript:alert(1)",
+    "/\t/evil.example",
+    "/\n/evil.example",
     "",
     null,
     undefined,
