@@ -137,6 +137,7 @@ from cedesk.helpdesk.service.report_engine import ReportSlots
 from cedesk.helpdesk.service.stream import Slots
 from cedesk.microsoft_client import make_microsoft
 from cedesk.ratelimit import SlidingWindowLimiter
+from cedesk.ratelimit_shared import SharedWindowLimiter, make_client
 from cedesk.scanning import make_scanner
 from cedesk.settings import Edition, Settings, get_settings
 from cedesk.storage import make_store
@@ -263,9 +264,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         gorgias_export=settings.import_gorgias_export,
         oauth_apps=import_oauth_apps(settings),
     )
-    app.state.attempts = SlidingWindowLimiter(
-        settings.sign_in_limit, settings.sign_in_window_seconds
-    )
+    # With a store configured, every API process counts these together.
+    if settings.redis_url is None:
+        app.state.attempts = SlidingWindowLimiter(
+            settings.sign_in_limit, settings.sign_in_window_seconds
+        )
+    else:
+        app.state.attempts = SharedWindowLimiter(
+            make_client(settings.redis_url.get_secret_value()),
+            "sign-in",
+            settings.sign_in_limit,
+            settings.sign_in_window_seconds,
+        )
     # Wrong keys on Caddy's TLS check (plan 4.2) have their own budget, so a caller guessing
     # the key can never use up anyone's sign-ins.
     app.state.tls_attempts = SlidingWindowLimiter(

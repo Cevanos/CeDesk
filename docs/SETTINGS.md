@@ -123,12 +123,14 @@ that header only from `CEDESK_FORWARDED_ALLOW_IPS` (default: this machine and Do
 private networks; never `*`, which lets a client choose its own address). It is a
 uvicorn flag set by compose, not an app setting.
 
-Over a limit: 429 with `Retry-After`. Counted in each API process.
+Over a limit: 429 with `Retry-After`. Counted in each API process, except the sign-in limit
+when `CEDESK_REDIS_URL` is set.
 
 | Setting | Default | What it does | Read by | In compose |
 |---|---|---|---|---|
 | `CEDESK_SIGN_IN_LIMIT` | `20` | Sign-in and password-change attempts per IP per window. | api | no |
 | `CEDESK_SIGN_IN_WINDOW_SECONDS` | `300` | That window. | api | no |
+| `CEDESK_REDIS_URL` | (none: counted in memory) | Only for several API processes: a Redis-compatible store (Redis, Valkey, KiviDB) they share the sign-in limit through, e.g. `redis://:password@redis:6379/0` (`rediss://` for TLS). It holds the addresses that tried, for one window. If it can't be reached, sign-in keeps working and each process counts in memory. | api | no |
 | `CEDESK_FORM_LIMIT` | `10` | Public web form posts per IP per window. | api | no |
 | `CEDESK_FORM_WINDOW_SECONDS` | `600` | That window. | api | no |
 | `CEDESK_VOTE_LIMIT` | `60` | Help article votes per IP per window. | api | no |
