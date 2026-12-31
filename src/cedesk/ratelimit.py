@@ -3,7 +3,8 @@
 Used on sign-in and password change, on top of the per-account lockout: that lockout stops
 guessing one account, this stops one address trying many accounts, locking people out on
 purpose, or flooding the slow password check. It lives in the API process, so with several
-API processes each counts on its own (fine for one server; use a shared store when scaled).
+API processes each counts on its own (fine for one server). `ratelimit_shared.py` is the
+sign-in limit's version that several processes share.
 """
 
 import time

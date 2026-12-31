@@ -83,6 +83,11 @@ class Settings(BaseSettings):
         default=20, ge=1, description="Sign-in or password-change attempts per IP per window."
     )
     sign_in_window_seconds: int = Field(default=300, ge=1)
+    redis_url: SecretStr | None = Field(
+        default=None,
+        description="A Redis-compatible store that several API processes share the sign-in "
+        "limit through, e.g. redis://:password@redis:6379/0. Empty: each counts in memory.",
+    )
     form_limit: int = Field(
         default=10, ge=1, description="Public web form posts per IP per window (md C2)."
     )
